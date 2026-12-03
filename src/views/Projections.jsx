@@ -309,6 +309,29 @@ function Metrics({ p }) {
                 : p.minBurnIsOverride ? 'using your own figure' : 'from your leanest stretches'} />
           </dl>
         </Explain>
+        <Explain title="Where Committed and Saved come from">
+          <Formula>
+            committed = the savings contributions you have set up, added together
+            <br />saved = savings balance at the end of last month − the month before
+          </Formula>
+          <dl className="mt-2 space-y-1">
+            {p.committedDetail.rows.map((r) => (
+              <Row key={r.name} k={r.name} v={r.value == null ? '—' : fmt(r.value)} note={r.how} />
+            ))}
+            {!p.committedDetail.rows.length && (
+              <p className="text-slate-500">{p.committedDetail.reason}</p>
+            )}
+            <Row k="= Committed" v={r.committed == null ? '—' : fmt(r.committed)} strong />
+            <Row k="Saved" v={p.saved == null ? '—' : fmtSigned(p.saved)}
+              note={p.saved == null ? 'needs a savings balance for both months'
+                : `${monthLabel(addMonths(p.savedMonth.y, p.savedMonth.m, -1))} → ${monthLabel(p.savedMonth)}`}
+              strong />
+          </dl>
+          <p className="mt-2 text-[11px] text-slate-500">
+            Saved is what actually landed in the savings account, so it can differ from what you
+            committed to.
+          </p>
+        </Explain>
       </Card>
     </>
   )
@@ -431,9 +454,100 @@ function AnchorSheet({ open, onClose, anchor, onSave, today, completeList }) {
 
 // ------------------------------------------------------------------ chart
 
-function Chart({ p, today, horizon }) {
-  const series = p.series
-  if (!series) {
+// Display helpers for the chart. Exported so the smoke test can pin them down;
+// none of them is used on a write path.
+
+// Round, readable axis: ticks on 1/2/5 steps, floor and ceiling on a tick, and
+// a floor below zero only when the forecast line actually dips there.
+export function chartScale({ series, plan, savings, horizonMonths, today }) {
+  const end = series.at(-1)
+  // Only missions that are drawn and reachable may set the scale. One
+  // unreachable 'fantasy' target would otherwise flatten every other line;
+  // those dots are pinned to the top edge instead.
+  const planMax = Math.max(0, ...(plan || [])
+    .filter((g) => g.targetDate && monthsUntil(g.targetDate, today) <= horizonMonths)
+    .map((g) => g.targetAmount))
+  const raw = Math.max(planMax * 1.2, (end.green ?? 0) * 1.1, (savings || 0) * 1.5, 1000)
+  const top = Math.pow(10, Math.floor(Math.log10(raw))) / 2
+  const hi = Math.ceil(raw / top) * top
+
+  const lows = series.map((d) => d.saw).filter((v) => v != null)
+  const lo = Math.max(Math.min(0, ...lows), -hi * 0.5)
+
+  const f = (hi - lo) / 5
+  const pow = Math.pow(10, Math.floor(Math.log10(f)))
+  const q = f / pow
+  const step = (q <= 1 ? 1 : q <= 2 ? 2 : q <= 2.5 ? 2.5 : q <= 5 ? 5 : 10) * pow
+  const yMax = Math.ceil(hi / step) * step
+  const yMin = Math.floor(lo / step) * step
+  const ticks = []
+  for (let v = yMin; v <= yMax + step / 2; v += step) ticks.push(Math.round(v * 100) / 100)
+  return { yMin, yMax, ticks }
+}
+
+// 12k, -17.5k, 1.2M. Negatives keep their sign instead of printing raw.
+export function fmtTick(v) {
+  const a = Math.abs(v)
+  const s = a >= 1e6 ? `${Math.round(a / 1e5) / 10}M` : a >= 1000 ? `${Math.round(a / 100) / 10}k` : String(a)
+  return v < 0 ? `-${s}` : s
+}
+
+// The dot's colour, using the same names as the legend and the same figure as
+// the mission's row: on track (what it needs each month is covered by what is
+// already committed), needs more (reachable, but not at the committed rate), out
+// of reach (the app's own verdict). "Needs each month" already allows for
+// earlier missions drawing on the same pot when missions are stacked.
+export function dotZone(g, committed) {
+  if (g.reachable === false) return 'out'
+  return committed != null && g.required != null && g.required <= committed ? 'on' : 'more'
+}
+
+// Labels sit above their dot. A label moves below its dot when the space above
+// holds another dot's marker or label. Positions are fractions of the plot (0-1);
+// a label is about 0.2 wide and 0.1 tall.
+export function labelPositions(pts) {
+  const placed = []
+  const out = new Map()
+  const rect = (p, pos) => ({ x0: p.nx - 0.1, x1: p.nx + 0.1, y0: pos === 'top' ? p.ny : p.ny - 0.1, y1: pos === 'top' ? p.ny + 0.1 : p.ny })
+  const hits = (p, pos) => {
+    const r = rect(p, pos)
+    return pts.some((q) => q !== p && q.nx >= r.x0 && q.nx <= r.x1 && q.ny >= r.y0 && q.ny <= r.y1) ||
+      placed.some((q) => {
+        const o = rect(q, q.pos)
+        return o.x0 < r.x1 && r.x0 < o.x1 && o.y0 < r.y1 && r.y0 < o.y1
+      })
+  }
+  for (const p of [...pts].sort((x, y) => x.nx - y.nx)) {
+    const pos = !hits(p, 'top') ? 'top' : !hits(p, 'bottom') ? 'bottom' : 'top'
+    placed.push({ ...p, pos })
+    out.set(p.id, pos)
+  }
+  return out
+}
+
+const ZONES = {
+  on: { color: C_GREEN, text: '#a7f3d0', name: 'On track', shape: 'circle' },
+  more: { color: C_BLUE, text: '#bae6fd', name: 'Needs more', shape: 'diamond' },
+  out: { color: C_RED, text: '#fca5a5', name: 'Out of reach', shape: 'triangle' },
+}
+
+// Colour plus shape, so the meaning does not rest on colour alone.
+function Mark({ shape, color, cx, cy, size = 5 }) {
+  const common = { fill: color, stroke: '#0f172a', strokeWidth: 1.5 }
+  if (shape === 'diamond') {
+    return <rect x={cx - size + 0.5} y={cy - size + 0.5} width={size * 2 - 1} height={size * 2 - 1}
+      transform={`rotate(45 ${cx} ${cy})`} {...common} />
+  }
+  if (shape === 'triangle') {
+    return <polygon points={`${cx},${cy - size - 1} ${cx + size + 1},${cy + size - 1} ${cx - size - 1},${cy + size - 1}`} {...common} />
+  }
+  return <circle cx={cx} cy={cy} r={size} {...common} />
+}
+
+// Exported for the hook-count test. The wrapper owns no hooks. It used to return early and then call useMemo, so
+// the hook count changed when a savings balance first appeared and React threw.
+export function Chart({ p, today, horizon }) {
+  if (!p.series) {
     return (
       <Card className="mt-4 p-5 text-center">
         <div className="text-3xl">🏦</div>
@@ -443,20 +557,17 @@ function Chart({ p, today, horizon }) {
       </Card>
     )
   }
+  return <ChartBody p={p} today={today} horizon={horizon} />
+}
 
+function ChartBody({ p, today, horizon }) {
+  const series = p.series
   const dots = p.missions.rows.filter((g) => g.targetDate)
   const labels = dotLabels(dots)
 
-  // The y-axis is clamped to something readable. The red boundary may leave the
-  // top of the chart at long horizons -- that is honest, and better than
-  // squashing every mission onto the floor.
-  const yMax = useMemo(() => {
-    const missionMax = Math.max(0, ...dots.map((g) => g.targetAmount))
-    const end = series.at(-1)
-    const raw = Math.max(missionMax * 1.2, (end.green ?? 0) * 1.1, (p.savings || 0) * 1.5, 1000)
-    const step = Math.pow(10, Math.floor(Math.log10(raw))) / 2
-    return Math.ceil(raw / step) * step
-  }, [series, dots, p.savings])
+  const { yMin, yMax, ticks: yTicks } = useMemo(() => chartScale({
+    series, plan: p.missions.plan, savings: p.savings, horizonMonths: p.horizonMonths, today,
+  }), [series, p.missions.plan, p.savings, p.horizonMonths, today])
 
   const data = useMemo(() => series.map((d) => {
     const g = d.green == null ? null : Math.min(d.green, yMax)
@@ -469,16 +580,24 @@ function Chart({ p, today, horizon }) {
     }
   }), [series, yMax])
 
+  const drawn = dots
+    .map((g) => ({ g, x: Math.max(0, monthsUntil(g.targetDate, today)) }))
+    .filter((d) => d.x <= p.horizonMonths)
+  const pos = labelPositions(drawn.map(({ g, x }) => ({
+    id: g.id, nx: x / p.horizonMonths,
+    ny: (Math.min(g.targetAmount, yMax) - yMin) / (yMax - yMin),
+  })))
+
   const ticks = []
   for (let t = 0; t <= p.horizonMonths; t += 12) ticks.push(t)
   const shortHistory = p.complete < 24
 
   return (
     <Card className="mt-3 p-4">
-      <div className="mb-2 flex flex-wrap gap-3">
-        <Key color={C_GREEN}>On track</Key>
-        <Key color={C_BLUE}>Needs more</Key>
-        <Key color={C_RED}>Out of reach</Key>
+      <div className="mb-2 flex flex-wrap gap-x-3 gap-y-1">
+        <Key color={C_GREEN} shape="circle">On track</Key>
+        <Key color={C_BLUE} shape="diamond">Needs more</Key>
+        <Key color={C_RED} shape="triangle">Out of reach</Key>
         <Key color={C_SAW}>Forecast</Key>
       </div>
 
@@ -487,8 +606,10 @@ function Chart({ p, today, horizon }) {
           <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis dataKey="t" type="number" domain={[0, p.horizonMonths]} ticks={ticks}
             tick={tickStyle} tickFormatter={(t) => (t === 0 ? 'now' : `+${Math.round(t / 12)}y`)} />
-          <YAxis domain={[0, yMax]} tick={tickStyle} width={44}
-            tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : v)} />
+          {/* allowDataOverflow keeps the red boundary (and a deep dip in the
+              forecast) from stretching the axis; they are clipped at the edge. */}
+          <YAxis domain={[yMin, yMax]} ticks={yTicks} allowDataOverflow tick={tickStyle} width={44}
+            tickFormatter={fmtTick} />
 
           <Area dataKey="zGreen" stackId="z" stroke="none" fill={C_GREEN} fillOpacity={0.12} isAnimationActive={false} />
           <Area dataKey="zBlue" stackId="z" stroke="none" fill={C_BLUE} fillOpacity={0.10} isAnimationActive={false} />
@@ -499,18 +620,19 @@ function Chart({ p, today, horizon }) {
           <Line dataKey="saw" stroke={C_SAW} strokeWidth={2.5} dot={false} isAnimationActive={false}
             strokeDasharray={horizon === 10 ? '2 3' : undefined} />
 
+          {yMin < 0 && <ReferenceLine y={0} stroke="#64748b" strokeDasharray="2 3" />}
           <ReferenceLine x={0} stroke="#475569" />
           <ReferenceDot x={0} y={p.savings} r={4} fill="#e2e8f0" stroke="none" />
 
-          {dots.map((g) => {
-            const x = Math.max(0, monthsUntil(g.targetDate, today))
-            if (x > p.horizonMonths) return null
+          {drawn.map(({ g, x }) => {
+            // Anything above the scale (an unreachable target) is pinned to the top edge with an arrow.
             const over = g.targetAmount > yMax
+            const z = ZONES[dotZone(g, p.rates?.committed)]
             return (
               <ReferenceDot key={g.id} x={x} y={Math.min(g.targetAmount, yMax)} r={5}
-                fill={g.reachable ? C_GREEN : C_RED} stroke="#0f172a" strokeWidth={1.5}
-                label={{ value: `${labels.get(g.id)}${over ? ' ↑' : ''}`, position: 'top',
-                  fill: g.reachable ? '#a7f3d0' : '#fca5a5', fontSize: 10, fontWeight: 700 }} />
+                shape={(pt) => <Mark shape={z.shape} color={z.color} cx={pt.cx} cy={pt.cy} />}
+                label={{ value: `${labels.get(g.id)}${over ? ' ↑' : ''}`, position: pos.get(g.id) || 'top',
+                  fill: z.text, fontSize: 10, fontWeight: 700 }} />
             )
           })}
 
@@ -541,10 +663,17 @@ function Chart({ p, today, horizon }) {
   )
 }
 
-function Key({ color, children }) {
+function Key({ color, shape, children }) {
   return (
     <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase text-slate-400">
-      <span className="h-2.5 w-2.5 rounded-sm" style={{ background: color }} />{children}
+      {shape ? (
+        <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true">
+          <Mark shape={shape} color={color} cx={6} cy={6} size={4} />
+        </svg>
+      ) : (
+        <span className="h-2.5 w-2.5 rounded-sm" style={{ background: color }} />
+      )}
+      {children}
     </span>
   )
 }
@@ -559,12 +688,13 @@ function ChartTip({ active, payload, savings }) {
       <span className="ml-auto font-mono text-slate-200">{v == null ? '—' : fmt(v)}</span>
     </div>
   )
+  // The two boundary lines are named for the zones they close, as in the legend.
   return (
-    <div className="min-w-[168px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs">
+    <div className="min-w-[200px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs">
       <div className="mb-1 font-bold text-slate-300">{monthLabel(d)}</div>
       {line(C_SAW, 'Forecast', d.saw)}
-      {line(C_GREEN, 'At commitment', d.green)}
-      {line(C_RED, 'At your leanest', d.red)}
+      {line(C_GREEN, 'On track up to', d.green)}
+      {line(C_RED, 'Needs more up to', d.red)}
       {d.saw != null && (
         <div className="mt-1.5 border-t border-slate-800 pt-1.5 font-mono text-slate-400">
           {fmtSigned(d.saw - savings)} vs today
@@ -709,7 +839,7 @@ function MissionRow({ g, r, today, onOpen, onToggle }) {
   )
 }
 
-function MissionSheet({ g, open, onClose, today }) {
+export function MissionSheet({ g, open, onClose, today }) {
   const { addMission, saveMission, deleteMission } = useData()
   const isNew = !g
   const isOpen = isNew ? !!open : !!g
@@ -728,8 +858,11 @@ function MissionSheet({ g, open, onClose, today }) {
   if (!isOpen || !form) return null
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
+  // The list has to include the mission's own year even when that is in the past,
+  // or the select shows the wrong year while the form still holds the real one.
   const years = []
-  for (let k = today.y; k <= today.y + 12; k++) years.push(k)
+  for (let k = Math.min(form.year, today.y); k <= Math.max(form.year, today.y + 12); k++) years.push(k)
+  const inPast = midx(Number(form.year), Number(form.month)) < midx(today.y, today.m)
 
   const save = async () => {
     const fields = {
@@ -769,6 +902,13 @@ function MissionSheet({ g, open, onClose, today }) {
             {years.map((yy) => <option key={yy} value={yy}>{yy}</option>)}
           </select>
         </div>
+        {inPast && (
+          <p className="mt-2 text-xs font-bold text-amber-300">
+            {!isNew && g.status !== 'active'
+              ? `That month has already passed, so this ${N.singular} will stay ${g.status === 'achieved' ? 'achieved' : g.status === 'abandoned' ? 'dropped' : 'lapsed'}. Pick this month or later to put it back in play.`
+              : `That month has already passed.`}
+          </p>
+        )}
       </Field>
 
       {!isNew && g.status === 'active' && (
@@ -1004,9 +1144,12 @@ function Formula({ children }) {
 
 function Row({ k, v, note, strong }) {
   return (
+    // The label and the note may both wrap; only the figure is fixed. A long note
+    // (a list of skipped accounts) used to squeeze the label to nothing and push
+    // the page sideways.
     <div className="flex items-baseline gap-2">
-      <dt className={`min-w-0 flex-1 truncate ${strong ? 'font-bold text-slate-200' : 'text-slate-400'}`}>{k}</dt>
-      {note && <dd className="shrink-0 text-[10px] text-slate-600">{note}</dd>}
+      <dt className={`min-w-0 flex-1 break-words ${strong ? 'font-bold text-slate-200' : 'text-slate-400'}`}>{k}</dt>
+      {note && <dd className="min-w-0 max-w-[55%] break-words text-right text-[10px] text-slate-600">{note}</dd>}
       <dd className={`shrink-0 font-mono ${strong ? 'font-bold text-slate-100' : 'text-slate-300'}`}>{v}</dd>
     </div>
   )

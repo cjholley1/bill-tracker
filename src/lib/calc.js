@@ -1,4 +1,5 @@
 import { PROPERTY_CATEGORIES } from './status'
+import { sumCents } from './money'
 import { trailingMonths, monthKey, cmpMonth } from './dates'
 
 export const forMonth = (instances, y, m) =>
@@ -7,20 +8,21 @@ export const forMonth = (instances, y, m) =>
 // Sign is derived from `type`, never trusted from the stored value. One row
 // saved with the wrong sign used to flip a whole month's net from red to green.
 export function monthTotals(list) {
-  let income = 0, expense = 0
+  let income = 0, expense = 0 // integer cents, so sums do not drift
+  const cents = (n) => Math.round(Math.abs(n) * 100)
   for (const i of list) {
-    if (i.type === 'Income') income += Math.abs(i.amount)
-    else if (i.type === 'Expense') expense += i.isCredit ? Math.abs(i.amount) : -Math.abs(i.amount)
+    if (i.type === 'Income') income += cents(i.amount)
+    else if (i.type === 'Expense') expense += i.isCredit ? cents(i.amount) : -cents(i.amount)
   }
-  return { income, expense, net: income + expense }
+  return { income: income / 100, expense: expense / 100, net: (income + expense) / 100 }
 }
 
 export function billProgress(list) {
   const bills = list.filter((i) => i.type === 'Expense' && i.amount !== 0 && !i.isCredit)
   const paid = bills.filter((i) => i.paid)
-  const paidAmt = paid.reduce((s, i) => s + Math.abs(i.amount), 0)
-  const totalAmt = bills.reduce((s, i) => s + Math.abs(i.amount), 0)
-  return { count: bills.length, paidCount: paid.length, paidAmt, totalAmt, remainingAmt: totalAmt - paidAmt }
+  const paidAmt = sumCents(paid.map((i) => Math.abs(i.amount)))
+  const totalAmt = sumCents(bills.map((i) => Math.abs(i.amount)))
+  return { count: bills.length, paidCount: paid.length, paidAmt, totalAmt, remainingAmt: sumCents([totalAmt, -paidAmt]) }
 }
 
 // map of "YYYY-MM" -> instance list
@@ -77,4 +79,23 @@ export function propertyStats(instances, propName, today) {
   const noi = cashflow - mortgage // add debt service back out
   return { income, expense, cashflow, mortgage, noi, rentMonths, months: months.length,
     cashflowMonthly: cashflow / (months.length || 1) }
+}
+
+/**
+ * Active templates the app cannot put an amount on -- the "needs an amount" list.
+ * Skips transfers (zero by design), templates flagged episodic, and bills whose
+ * last real amount is more than a year old (almost certainly stopped; they stay
+ * in the Templates list). `lastYm` is a function from template key to the
+ * year*12+month of its last non-zero row, or undefined if it never had one.
+ */
+export const REVIEW_STALE_MONTHS = 12
+export function needsAmountList(templates, { effectiveAmount, lastYm, nowYm }) {
+  return (templates || []).filter((t) => {
+    if (!t.active || t.type === 'Balance' || t.type === 'Transfer' || t.category === 'Transfer') return false
+    if (t.amount || t.episodic === true) return false
+    if (t.frequency === 'oneoff' || t.frequency === 'manual') return false
+    if (effectiveAmount(t)) return false
+    const last = lastYm(t.key)
+    return !(last != null && nowYm - last > REVIEW_STALE_MONTHS)
+  })
 }

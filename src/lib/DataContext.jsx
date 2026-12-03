@@ -6,6 +6,7 @@ import { monthKey, todayParts, cmpMonth, addMonths } from './dates'
 import { occurrencesIn, advanceNextDue, instanceId, adhocInstanceId, isAdhoc, isIntervalFreq } from './frequency'
 import { accountKindOf, isContribution, midx } from './projections'
 import { configureCategories } from './status'
+import { needsAmountList } from './calc'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -148,13 +149,14 @@ export function DataProvider({ children }) {
 
   // Active bills the app can't fill in on its own -- shown to the user rather
   // than silently guessed at.
+  // Display only: nothing writes from this list. See needsAmountList for what it skips.
   const needsReview = useMemo(() => {
     if (!templates) return []
-    return templates.filter((t) =>
-      t.active && t.type !== 'Balance' && !t.amount &&
-      t.frequency !== 'oneoff' && t.frequency !== 'manual' &&
-      !effectiveAmount(t))
-  }, [templates, effectiveAmount])
+    const t = todayParts()
+    return needsAmountList(templates, {
+      effectiveAmount, nowYm: t.y * 12 + t.m, lastYm: (key) => history.get(key)?.ym,
+    })
+  }, [templates, effectiveAmount, history])
 
   // What actually landed in savings in a given month: the contribution rows the
   // user ticked off. Unticked ones are not assumed to have gone through.

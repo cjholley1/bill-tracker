@@ -1,19 +1,27 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isConfigured } from './firebase'
 import { useData } from './lib/DataContext'
 import { useToday } from './lib/useToday'
 import { NavBar } from './components/NavBar'
 import { UndoToast } from './components/UndoToast'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { useBackLayer } from './components/useBackLayer'
 import { Login } from './views/Login'
 import { Month } from './views/Month'
-import { Plan } from './views/Plan'
-import { Projections } from './views/Projections'
-import { Trends } from './views/Trends'
 import { More } from './views/More'
-import { Matrix } from './views/Matrix'
-import { Templates } from './views/Templates'
-import { Properties } from './views/Properties'
-import { Subscriptions } from './views/Subscriptions'
+
+// Everything but the first screens loads on demand, so the first load carries
+// neither the charts library nor views that may never be opened. The service
+// worker precaches every chunk, so they still open offline.
+const Plan = lazy(() => import('./views/Plan').then((m) => ({ default: m.Plan })))
+const Projections = lazy(() => import('./views/Projections').then((m) => ({ default: m.Projections })))
+const Trends = lazy(() => import('./views/Trends').then((m) => ({ default: m.Trends })))
+const Matrix = lazy(() => import('./views/Matrix').then((m) => ({ default: m.Matrix })))
+const Templates = lazy(() => import('./views/Templates').then((m) => ({ default: m.Templates })))
+const Properties = lazy(() => import('./views/Properties').then((m) => ({ default: m.Properties })))
+const Subscriptions = lazy(() => import('./views/Subscriptions').then((m) => ({ default: m.Subscriptions })))
+
+const TAB_LABEL = { month: 'Month', plan: 'Plan', projections: 'Projections', trends: 'Trends', more: 'More' }
 
 export default function App() {
   const { user, ready, error, materializeMonth, templates, categorySignature } = useData()
@@ -23,6 +31,33 @@ export default function App() {
   const [editTemplateKey, setEditTemplateKey] = useState(null)
   const [ym, setYm] = useState({ y: today.y, m: today.m })
   const [pinned, setPinned] = useState(false) // user navigated away from "now"
+  // Where a sub-page was opened from, so closing it goes back there (Month for
+  // "Edit recurring bill", Projections for a link out of it) instead of the More menu.
+  const [returnTo, setReturnTo] = useState('more')
+
+  // One place that changes screen. It remembers where each screen was scrolled
+  // so a way back lands where the user left, and starts anything new at the top.
+  const here = useRef({ tab, subPage })
+  here.current = { tab, subPage }
+  const scrolls = useRef({})
+  const scrollTo = useRef(0)
+  const keyOf = (t, p) => (p ? `more/${p}` : t)
+  const go = (next, { back = false } = {}) => {
+    scrolls.current[keyOf(here.current.tab, here.current.subPage)] = window.scrollY
+    scrollTo.current = back ? scrolls.current[keyOf(next.tab, next.subPage)] || 0 : 0
+    setTab(next.tab)
+    setSubPage(next.subPage)
+  }
+  useLayoutEffect(() => {
+    window.scrollTo(0, scrollTo.current)
+    scrollTo.current = 0
+  }, [tab, subPage])
+
+  // Android back: a page that is not the first screen is one history entry, a
+  // sub-page another. Back closes the top one; back from Month leaves the app.
+  const goBackFromSub = () => go({ tab: returnTo, subPage: null }, { back: true })
+  useBackLayer(tab !== 'month', () => go({ tab: 'month', subPage: null }, { back: true }), { early: true })
+  useBackLayer(!!subPage, goBackFromSub, { early: true })
 
   // Follow the calendar into a new month unless the user has deliberately
   // stepped to another one. A PWA resumed weeks later used to sit on the month
@@ -43,8 +78,9 @@ export default function App() {
   if (error && !ready) return <ErrorNotice error={error} />
   if (!ready) return <Splash label="Loading your data…" />
 
-  const openTemplate = (key) => { setEditTemplateKey(key); setTab('more'); setSubPage('templates') }
-  const changeTab = (id) => { setTab(id); setSubPage(null) }
+  const openSub = (page, from) => { setReturnTo(from); go({ tab: 'more', subPage: page }) }
+  const openTemplate = (key) => { setEditTemplateKey(key); openSub('templates', tab) }
+  const changeTab = (id) => { setReturnTo('more'); go({ tab: id, subPage: null }) }
   const changeMonth = (next) => {
     setPinned(!(next.y === today.y && next.m === today.m))
     setYm(next)
@@ -53,30 +89,40 @@ export default function App() {
   let view
   if (tab === 'month') view = (
     <Month ym={ym} setYm={changeMonth} onEditTemplate={openTemplate}
-      onNeedsReview={() => { setTab('more'); setSubPage('templates') }} />
+      onNeedsReview={() => openSub('templates', 'month')} />
   )
   else if (tab === 'plan') view = <Plan />
   else if (tab === 'projections') view = (
-    <Projections onNavigate={(page) => { setTab('more'); setSubPage(page) }} />
+    <Projections onNavigate={(page) => openSub(page, 'projections')} />
   )
   else if (tab === 'trends') view = <Trends />
   else if (subPage === 'matrix') view = <Matrix />
-  else if (subPage === 'templates') view = <Templates editKey={editTemplateKey} onClearEditKey={() => setEditTemplateKey(null)} />
+  else if (subPage === 'templates') view = <Templates editKey={editTemplateKey} onClearEditKey={() => {
+      setEditTemplateKey(null)
+      // Opened from a bill on another screen: closing the sheet goes back there.
+      if (editTemplateKey && returnTo !== 'more') goBackFromSub()
+    }} />
   else if (subPage === 'properties') view = <Properties />
   else if (subPage === 'subscriptions') view = <Subscriptions />
-  else view = <More onNavigate={setSubPage} />
+  else view = <More onNavigate={(page) => openSub(page, 'more')} />
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
       {tab === 'more' && subPage && (
         <div className="mx-auto max-w-xl px-4 pt-3">
-          <button onClick={() => setSubPage(null)} className="text-sm font-bold text-sky-400">‹ Back to More</button>
+          <button onClick={goBackFromSub} className="text-sm font-bold text-sky-400">‹ Back to {TAB_LABEL[returnTo]}</button>
         </div>
       )}
       {error && <SyncWarning error={error} />}
       {/* Keyed on the stored category groups: if they change, the views start
           over rather than keep lists they worked out from the old ones. */}
-      <div key={categorySignature}>{view}</div>
+      <div key={categorySignature}>
+        <ErrorBoundary key={`${tab}/${subPage}`} onHome={() => changeTab('month')}>
+          <Suspense fallback={<div className="px-4 pt-8 text-center text-sm font-bold text-slate-500">Loading…</div>}>
+            {view}
+          </Suspense>
+        </ErrorBoundary>
+      </div>
       <UndoToast />
       <NavBar tab={tab} onChange={changeTab} />
     </div>

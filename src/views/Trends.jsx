@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
   ResponsiveContainer, LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis,
-  Tooltip, CartesianGrid, ReferenceLine,
+  Tooltip, CartesianGrid, ReferenceLine, LabelList,
 } from 'recharts'
 import { useData } from '../lib/DataContext'
 import { trailingMonths, monthKey, MONTHS } from '../lib/dates'
@@ -10,8 +10,13 @@ import { fmt, fmtSigned } from '../lib/money'
 import { byMonth, monthTotals } from '../lib/calc'
 import { PROPERTY_CATEGORIES, CATEGORY_EMOJI } from '../lib/status'
 import { Card } from '../components/ui'
+import {
+  categoryTotals, axisMoney, checkingBalance, monthsBackToFirst, readRange, writeRange,
+} from '../lib/trends'
 
-const RANGES = [['12m', 12], ['24m', 24], ['All', 120]]
+// 'All' has no fixed length: it reaches back to the first month that holds data.
+const RANGES = [['12m', 12], ['24m', 24], ['All', null]]
+const RANGE_KEYS = RANGES.map(([k]) => k)
 
 const tickStyle = { fill: '#64748b', fontSize: 10 }
 // itemStyle is not optional: recharts colors tooltip rows from the series' own
@@ -24,6 +29,9 @@ const tooltipStyle = {
   labelStyle: { color: '#94a3b8' },
   itemStyle: { color: '#e2e8f0' },
 }
+// recharts paints a light-gray (#ccc) full-height slab behind a tapped bar unless
+// told otherwise, which hides the bar on this dark card. Bar charts take this one.
+const barTooltipStyle = { ...tooltipStyle, cursor: { fill: '#1e293b', opacity: 0.5 } }
 const money = (v) => fmtSigned(v)
 const label = ({ y, m }) => `${MONTHS[m - 1]} ${String(y).slice(2)}`
 
@@ -48,12 +56,14 @@ function monthCashFlow(map, y, m) {
 }
 
 export function Trends() {
-  const { instances } = useData()
+  const { instances, templates } = useData()
   const today = useToday()
-  const [rangeKey, setRangeKey] = useState('12m')
-  const n = RANGES.find(([k]) => k === rangeKey)[1]
+  const [rangeKey, setRangeKey] = useState(() => readRange(RANGE_KEYS))
+  const pickRange = (k) => { setRangeKey(k); writeRange(k) }
 
   const map = useMemo(() => byMonth(instances), [instances])
+  const n = RANGES.find(([k]) => k === rangeKey)[1] ?? monthsBackToFirst([...map.keys()], today)
+  const templateByKey = useMemo(() => new Map(templates.map((t) => [t.key, t])), [templates])
 
   const months = useMemo(() => {
     const all = trailingMonths(n, today).filter(({ y, m }) => map.has(monthKey(y, m)))
@@ -64,13 +74,13 @@ export function Trends() {
     const list = map.get(monthKey(ym.y, ym.m)) || []
     const real = list.filter((i) => i.category !== 'Transfer' && i.type !== 'Balance')
     const t = monthTotals(real)
-    const checking = list.filter((i) => i.type === 'Balance' && /checking/i.test(i.name))
-      .reduce((s, i) => s + i.amount, 0)
+    const chk = checkingBalance(list, templateByKey)
     const rentals = list.filter((i) => PROPERTY_CATEGORIES.includes(i.category))
     const rt = monthTotals(rentals)
     return { name: label(ym), net: Math.round(t.net), income: Math.round(t.income),
-      spend: Math.round(t.expense), checking: Math.round(checking), rentals: Math.round(rt.net) }
-  }), [months, map])
+      spend: Math.round(t.expense), rentals: Math.round(rt.net),
+      checking: chk ? Math.round(chk.value) : null, checkingEst: !!chk?.estimated }
+  }), [months, map, templateByKey])
 
   const avgs = useMemo(() => {
     const t12 = trailingMonths(12, today).filter(({ y, m }) => map.has(monthKey(y, m)))
@@ -86,13 +96,7 @@ export function Trends() {
 
   const catAvg = useMemo(() => {
     const t12 = trailingMonths(12, today).filter(({ y, m }) => map.has(monthKey(y, m)))
-    const sums = new Map()
-    for (const ym of t12) {
-      for (const i of map.get(monthKey(ym.y, ym.m)) || []) {
-        if (i.type !== 'Expense' || i.category === 'Transfer') continue
-        sums.set(i.category, (sums.get(i.category) || 0) + Math.abs(i.amount))
-      }
-    }
+    const sums = categoryTotals(t12.map((ym) => map.get(monthKey(ym.y, ym.m))), isSpend)
     const k = t12.length || 1
     return [...sums.entries()].map(([cat, s]) => ({ name: cat, value: Math.round(s / k) }))
       .sort((a, b) => b.value - a.value)
@@ -132,17 +136,9 @@ export function Trends() {
   const movers = useMemo(() => {
     const win = trailingMonths(24, today)
     const avgByCat = (ws) => {
-      const sums = new Map()
-      let k = 0
-      for (const ym of ws) {
-        const list = map.get(monthKey(ym.y, ym.m))
-        if (!list) continue
-        k++
-        for (const i of list) {
-          if (!isSpend(i)) continue
-          sums.set(i.category, (sums.get(i.category) || 0) + Math.abs(i.amount))
-        }
-      }
+      const lists = ws.map((ym) => map.get(monthKey(ym.y, ym.m))).filter(Boolean)
+      const k = lists.length
+      const sums = categoryTotals(lists, isSpend)
       const avg = new Map()
       for (const [c, s] of sums) avg.set(c, s / (k || 1))
       return { avg, n: k }
@@ -166,14 +162,6 @@ export function Trends() {
     <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-extrabold text-slate-100">📈 Trends</h1>
-        <div className="flex gap-1 rounded-xl bg-slate-800 p-1">
-          {RANGES.map(([k]) => (
-            <button key={k} onClick={() => setRangeKey(k)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold ${rangeKey === k ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
-              {k}
-            </button>
-          ))}
-        </div>
       </div>
 
       <Card className="mt-4 grid grid-cols-3 divide-x divide-slate-800 text-center">
@@ -240,7 +228,7 @@ export function Trends() {
           <BarChart data={yoy.rows} barGap={2} barCategoryGap="18%">
             <CartesianGrid stroke="#1e293b" vertical={false} />
             <XAxis dataKey="name" tick={{ ...tickStyle, fontSize: 9 }} interval={0} />
-            <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+            <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
             <Tooltip content={<YoyTooltip />} cursor={{ fill: '#1e293b', opacity: 0.5 }} />
             <Bar dataKey="prior" name="12 mo before" fill={C_PRIOR} radius={[4, 4, 0, 0]} />
             <Bar dataKey="now" name="Last 12 mo" fill={C_NOW} radius={[4, 4, 0, 0]} />
@@ -263,13 +251,32 @@ export function Trends() {
         </p>
       </Card>
 
-      <ChartCard title="🏦 Checking balance">
+      <div className="mt-4 flex items-center justify-between gap-2 px-1">
+        <div className="text-[10px] font-bold uppercase leading-tight text-slate-500">
+          Range for the next 3 charts
+        </div>
+        <div className="flex shrink-0 gap-1 rounded-xl bg-slate-800 p-1">
+          {RANGES.map(([k]) => (
+            <button key={k} onClick={() => pickRange(k)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold ${rangeKey === k ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+              {k}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <ChartCard title="🏦 Checking balance" footer={
+        series.some((d) => d.checkingEst) && (
+          <div className="text-[10px] text-slate-600">Hollow dots are estimates carried forward until a real balance is typed.</div>
+        )}>
         <LineChart data={series}>
           <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
-          <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-          <Tooltip {...tooltipStyle} formatter={money} />
-          <Line type="monotone" dataKey="checking" name="Total checking" stroke="#38bdf8" strokeWidth={2.5} dot={false} />
+          <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
+          <Tooltip {...tooltipStyle}
+            formatter={(v, _name, item) => (item?.payload?.checkingEst ? `${money(v)} (estimated)` : money(v))} />
+          <Line type="monotone" dataKey="checking" name="Total checking" stroke="#38bdf8" strokeWidth={2.5}
+            connectNulls={false} dot={<EstimateDot />} activeDot={{ r: 4 }} />
         </LineChart>
       </ChartCard>
 
@@ -277,8 +284,8 @@ export function Trends() {
         <BarChart data={series}>
           <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
-          <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-          <Tooltip {...tooltipStyle} formatter={money} />
+          <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
+          <Tooltip {...barTooltipStyle} formatter={money} />
           <ReferenceLine y={0} stroke="#475569" />
           <Bar dataKey="net" name="Net">
             {series.map((d, i) => <Cell key={i} fill={d.net >= 0 ? '#34d399' : '#f87171'} />)}
@@ -290,8 +297,8 @@ export function Trends() {
         <BarChart data={series}>
           <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
-          <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-          <Tooltip {...tooltipStyle} formatter={money} />
+          <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
+          <Tooltip {...barTooltipStyle} formatter={money} />
           <ReferenceLine y={0} stroke="#475569" />
           <Bar dataKey="rentals" name="Rentals net">
             {series.map((d, i) => <Cell key={i} fill={d.rentals >= 0 ? '#34d399' : '#f87171'} />)}
@@ -300,11 +307,13 @@ export function Trends() {
       </ChartCard>
 
       <ChartCard title="📊 Avg monthly spend by category (12mo)" height={Math.max(180, catAvg.length * 28)}>
-        <BarChart data={catAvg} layout="vertical" margin={{ left: 8 }}>
-          <XAxis type="number" tick={tickStyle} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+        <BarChart data={catAvg} layout="vertical" margin={{ left: 8, right: 36 }}>
+          <XAxis type="number" tick={tickStyle} tickFormatter={axisMoney} />
           <YAxis type="category" dataKey="name" tick={{ ...tickStyle, fontSize: 11 }} width={92} />
-          <Tooltip {...tooltipStyle} formatter={(v) => fmt(v)} />
-          <Bar dataKey="value" name="Avg /mo" fill="#f87171" radius={[0, 6, 6, 0]} />
+          <Tooltip {...barTooltipStyle} formatter={(v) => fmt(v)} />
+          <Bar dataKey="value" name="Avg /mo" fill="#f87171" radius={[0, 6, 6, 0]}>
+            <LabelList dataKey="value" position="right" formatter={axisMoney} fill="#94a3b8" fontSize={10} />
+          </Bar>
         </BarChart>
       </ChartCard>
     </div>
@@ -320,6 +329,18 @@ function ChartCard({ title, children, height = 210, legend, footer }) {
       {footer && <div className="mt-2">{footer}</div>}
     </Card>
   )
+}
+
+// A month whose balance is a carried-forward guess is drawn hollow; recorded
+// months get no marker so the line itself stays clean.
+// Hollow dot for an estimated month. A recorded month also gets a small solid
+// dot: with gaps on both sides the line has nothing to connect to and would
+// otherwise not be drawn at all.
+function EstimateDot({ cx, cy, payload }) {
+  if (cx == null || cy == null || payload?.checking == null) return null
+  return payload.checkingEst
+    ? <circle cx={cx} cy={cy} r={3.5} fill="#0f172a" stroke="#38bdf8" strokeWidth={2} />
+    : <circle cx={cx} cy={cy} r={1.75} fill="#38bdf8" stroke="none" />
 }
 
 function Key({ color, children }) {

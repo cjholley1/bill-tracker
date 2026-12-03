@@ -1,11 +1,20 @@
 // "$1,234" -- absolute value, for bill cards where sign is implied by context
 export const fmt = (n) => '$' + Math.round(Math.abs(n || 0)).toLocaleString()
 
-// "-$1,234" / "$1,234" -- signed, for cash-flow numbers
-export const fmtSigned = (n) => (n < 0 ? '-' : '') + fmt(n)
+// "-$1,234" / "$1,234" -- signed, for cash-flow numbers. The sign follows the
+// ROUNDED figure, so -$0.40 reads "$0", not a red "-$0".
+export const isNegative = (n) => n < 0 && Math.round(Math.abs(n)) > 0
+export const fmtSigned = (n) => (isNegative(n) ? '-' : '') + fmt(n)
 
 export const fmtCents = (n) =>
   '$' + Math.abs(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+// Whole dollars when the amount is whole, cents when it is not ("$100", "$10.40"),
+// so a row and a total built from rows always agree.
+export const fmtExact = (n) => (Number.isInteger(Math.round(Math.abs(n || 0) * 100) / 100) ? fmt(n) : fmtCents(n))
+
+// Sum in integer cents so repeated float additions cannot drift.
+export const sumCents = (xs) => xs.reduce((s, x) => s + Math.round((x || 0) * 100), 0) / 100
 
 // Parse user input: "$1,234.56", "(50)", or "=1200/12+5" style math.
 // Returns a number or null if unparseable.

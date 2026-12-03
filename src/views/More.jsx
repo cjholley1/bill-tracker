@@ -1,5 +1,6 @@
 import { useData } from '../lib/DataContext'
 import { Card, Toggle } from '../components/ui'
+import { BUILD_ID } from '../components/buildInfo'
 
 const ITEMS = [
   { id: 'templates', icon: '🧾', title: 'Bills & Income', sub: 'Manage the recurring list, frequency, dormant' },
@@ -23,7 +24,7 @@ export function More({ onNavigate }) {
               <span className="block font-bold text-slate-100">{it.title}</span>
               <span className="block text-xs text-slate-500">{it.sub}</span>
             </span>
-            <span className="text-slate-600">›</span>
+            <span aria-hidden="true" className="text-slate-600">›</span>
           </button>
         ))}
       </Card>
@@ -35,7 +36,7 @@ export function More({ onNavigate }) {
           onChange={(v) => savePrefs({ autoMarkAutopay: v })}
           label="Auto-mark autopay bills paid after due date"
         />
-        <p className="mt-1 text-xs text-slate-600">
+        <p className="mt-1 text-xs text-slate-400">
           When on, you only ever touch the manual-pay bills. Un-marking one by hand always wins.
         </p>
       </Card>
@@ -48,7 +49,8 @@ export function More({ onNavigate }) {
         </button>
       </Card>
 
-      <p className="mt-6 text-center text-xs text-slate-700">Bill Tracker v2 · built from the Old Stale Bill Tracker</p>
+      <p className="mt-6 text-center text-xs text-slate-500">Bill Tracker v2 · built from the Old Stale Bill Tracker</p>
+      <p className="mt-1 text-center text-xs text-slate-500">Build {BUILD_ID}</p>
     </div>
   )
 }

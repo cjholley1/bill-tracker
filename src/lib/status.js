@@ -5,7 +5,8 @@ import { cmpMonth } from './dates.js'
 //   overdue       red     -- manual bill, past due, unpaid
 //   due-soon      amber   -- manual bill, due within 3 days
 //   autopay-soon  blue    -- autopay debiting within 3 days (bank watch)
-//   autopay-late  blue    -- autopay whose date passed but not confirmed
+//   autopay-late  amber   -- autopay whose date passed but not confirmed (shown as CONFIRM?)
+//   needs-amount  gray    -- display only (displayStatus): an unpaid $0 placeholder
 //   upcoming      gray    -- not due yet
 //   received      green   -- income, received
 //   expected      gray    -- income, not yet received
@@ -32,6 +33,38 @@ export function instanceStatus(inst, y, m, today) {
   return 'upcoming'
 }
 
+// A bill the page can act on: a real expense with an amount to pay. A $0 row is a
+// placeholder waiting for a figure, and a credit is money coming back.
+// displayStatus below applies the same rule to the chips and cards.
+export const isActionable = (inst) =>
+  inst?.type === 'Expense' && !inst.isCredit && !!inst.amount
+
+// Whole days from today to a due day in a LATER month, from real dates, so the
+// last days of a month can see the first days of the next one.
+function daysUntil(y, m, dueDay, today) {
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate()
+  const due = Date.UTC(y, m - 1, Math.min(dueDay, last))
+  return Math.round((due - Date.UTC(today.y, today.m - 1, today.day)) / 86400000)
+}
+
+/**
+ * What to SHOW for a row. instanceStatus is left exactly as it was; this wraps it
+ * for the screens (cards, chips) with two display-only differences:
+ *   - an unpaid expense with no amount is 'needs-amount', never overdue/upcoming
+ *   - a bill in a later month that falls within 3 days of today gets the same
+ *     due-soon / autopay-soon status as one in this month
+ */
+export function displayStatus(inst, y, m, today) {
+  const base = instanceStatus(inst, y, m, today)
+  if (inst?.type !== 'Expense' || inst.isCredit || inst.paid) return base
+  if (!inst.amount) return 'needs-amount'
+  if (base === 'upcoming' && inst.dueDay != null && cmpMonth(y, m, today.y, today.m) > 0
+      && daysUntil(y, m, inst.dueDay, today) <= 3) {
+    return inst.autopay ? 'autopay-soon' : 'due-soon'
+  }
+  return base
+}
+
 export const STATUS_STYLE = {
   paid:           { bar: 'bg-emerald-500', text: 'text-emerald-400', chip: 'bg-emerald-500/15 text-emerald-400', label: 'PAID' },
   received:       { bar: 'bg-emerald-500', text: 'text-emerald-400', chip: 'bg-emerald-500/15 text-emerald-400', label: 'RECEIVED' },
@@ -39,7 +72,8 @@ export const STATUS_STYLE = {
   overdue:        { bar: 'bg-red-500',     text: 'text-red-400',     chip: 'bg-red-500/15 text-red-400',         label: 'OVERDUE' },
   'due-soon':     { bar: 'bg-amber-400',   text: 'text-amber-300',   chip: 'bg-amber-400/15 text-amber-300',     label: 'DUE SOON' },
   'autopay-soon': { bar: 'bg-sky-400',     text: 'text-sky-300',     chip: 'bg-sky-400/15 text-sky-300',         label: 'AUTOPAY' },
-  'autopay-late': { bar: 'bg-sky-600',     text: 'text-sky-400',     chip: 'bg-sky-500/15 text-sky-400',         label: 'AUTOPAY' },
+  'autopay-late': { bar: 'bg-amber-500',   text: 'text-amber-300',   chip: 'bg-amber-400/15 text-amber-300',     label: 'CONFIRM?' },
+  'needs-amount': { bar: 'bg-slate-700',   text: 'text-slate-400',   chip: 'bg-slate-500/15 text-slate-400',     label: 'NO AMOUNT' },
   upcoming:       { bar: 'bg-slate-600',   text: 'text-slate-400',   chip: 'bg-slate-500/15 text-slate-400',     label: 'UPCOMING' },
   expected:       { bar: 'bg-slate-600',   text: 'text-slate-400',   chip: 'bg-slate-500/15 text-slate-400',     label: 'EXPECTED' },
   'not-due':      { bar: 'bg-slate-800',   text: 'text-slate-600',   chip: 'bg-slate-700/40 text-slate-500',     label: 'NOT DUE' },

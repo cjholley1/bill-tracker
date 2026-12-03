@@ -8,8 +8,18 @@ import { Card, Chip, Sheet, Btn } from '../components/ui'
 
 // Anything filed under Subscription, plus the usual streaming suspects that
 // tend to get filed as plain bills.
-const NAME_HINTS = /netflix|hulu|disney|prime|audible|kindle|youtube|spotify|paramount|peacock|hbo|max|apple|roku/i
-const isSubscription = (t) => t.category === 'Subscription' || NAME_HINTS.test(t.name || '')
+// Service names match at the start of a word, so "YouTubeTV" and "HBOMax" count.
+// Everyday words ("max", "prime", "apple") must stand alone, so CarMax does not.
+// A name that reads like a card, loan or policy payment is a bill, not a subscription.
+const NAME_HINTS = /\b(netflix|hulu|disney|audible|kindle|youtube|spotify|paramount|peacock|hbo|roku|appletv|primevideo)|\b(prime|max|apple)\b/i
+const NOT_SUB = /\b(card|visa|mastercard|amex|loan|mortgage|heloc|insurance)\b/i
+export const isSubscription = (t) =>
+  t.category === 'Subscription' || (NAME_HINTS.test(t.name || '') && !NOT_SUB.test(t.name || ''))
+
+// A cancelled subscription only counts as money saved if it was still billing
+// within the last year; one that stopped in 2019 is not this year's saving.
+export const SAVED_WINDOW_MONTHS = 12
+export const countsAsSaved = (s) => s.monthsSince != null && s.monthsSince <= SAVED_WINDOW_MONTHS
 
 // Charges per year, used to put every frequency on a comparable $/month footing.
 const PER_YEAR = { monthly: 12, biweekly: 26, semimonthly: 24, quarterly: 4, semiannual: 2, annual: 1 }
@@ -106,7 +116,7 @@ export function Subscriptions() {
   }, [templates, byTemplate, today])
 
   const monthly = active.reduce((s, x) => s + x.perMonth, 0)
-  const saved = dormant.reduce((s, x) => s + x.perMonth, 0)
+  const saved = dormant.filter(countsAsSaved).reduce((s, x) => s + x.perMonth, 0)
   const creeping = active.filter((s) => s.creep)
   const stalled = active.filter((s) => s.stale)
 
@@ -165,7 +175,7 @@ export function Subscriptions() {
             </span>
           </button>
           <p className="mb-2 px-1 text-xs text-slate-600">
-            That's {fmt(saved * 12)} a year you already clawed back.
+            That's {fmt(saved * 12)} a year you already clawed back (only ones that billed in the last 12 months).
           </p>
           {showDormant && (
             <Card className="divide-y divide-slate-800 opacity-80">
@@ -183,7 +193,7 @@ export function Subscriptions() {
                   </div>
                   <div className="shrink-0 text-right">
                     <div className="font-mono text-sm font-bold text-slate-500 line-through">{fmtCents(s.price)}</div>
-                    <div className="text-[10px] font-bold uppercase text-emerald-500">saved</div>
+                    {countsAsSaved(s) && <div className="text-[10px] font-bold uppercase text-emerald-500">saved</div>}
                   </div>
                 </button>
               ))}

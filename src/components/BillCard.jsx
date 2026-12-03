@@ -1,10 +1,10 @@
-import { instanceStatus, STATUS_STYLE, CATEGORY_EMOJI } from '../lib/status'
-import { fmt } from '../lib/money'
+import { displayStatus, STATUS_STYLE, CATEGORY_EMOJI } from '../lib/status'
+import { fmtExact } from '../lib/money'
 import { MONTHS } from '../lib/dates'
 
 // One bill/income row: colored status bar, tap-circle to mark paid, tap body to edit
 export function BillCard({ inst, y, m, today, onTogglePaid, onOpen, compact = false }) {
-  const status = instanceStatus(inst, y, m, today)
+  const status = displayStatus(inst, y, m, today)
   const st = STATUS_STYLE[status]
   const isDone = status === 'paid' || status === 'received'
   const isCredit = status === 'credit'
@@ -13,15 +13,17 @@ export function BillCard({ inst, y, m, today, onTogglePaid, onOpen, compact = fa
       status === 'overdue' ? 'border-red-500/50' :
       status === 'due-soon' ? 'border-amber-400/40' :
       status === 'autopay-soon' ? 'border-sky-400/40' :
+      status === 'autopay-late' ? 'border-amber-400/40' :
       isCredit ? 'border-emerald-400/40' :
       'border-slate-800'} ${isDone && compact ? 'opacity-60' : ''}`}>
       <div className={`w-1.5 shrink-0 ${st.bar}`} />
       <button
         onClick={(e) => { e.stopPropagation(); onTogglePaid(inst, !inst.paid) }}
         className="flex w-12 shrink-0 items-center justify-center"
-        aria-label={inst.paid ? 'mark unpaid' : 'mark paid'}
+        aria-label={`Paid: ${inst.name}`}
+        aria-pressed={!!inst.paid}
       >
-        <span className={`flex h-7 w-7 items-center justify-center rounded-full border-2 text-sm font-black transition ${
+        <span aria-hidden="true" className={`flex h-7 w-7 items-center justify-center rounded-full border-2 text-sm font-black transition ${
           inst.paid ? 'border-emerald-500 bg-emerald-500 text-slate-950' : 'border-slate-600 text-transparent active:border-emerald-400'}`}>
           ✓
         </span>
@@ -42,9 +44,9 @@ export function BillCard({ inst, y, m, today, onTogglePaid, onOpen, compact = fa
         <div className="shrink-0 text-right">
           <div className={`font-mono text-base font-bold ${
             inst.type === 'Income' || isCredit ? 'text-emerald-400' : isDone ? 'text-slate-500' : 'text-slate-100'}`}>
-            {isCredit ? '+' : ''}{fmt(inst.amount)}
+            {isCredit ? '+' : ''}{fmtExact(inst.amount)}
           </div>
-          <div className={`text-[10px] font-black tracking-wide ${st.text}`}>{st.label}</div>
+          <div className={`text-[11px] font-black tracking-wide ${st.text}`}>{st.label}</div>
         </div>
       </button>
     </div>
@@ -69,13 +71,13 @@ export function NotDueCard({ template, next, onOpen }) {
       <div className="flex min-w-0 flex-1 items-center justify-between gap-2 py-2 pr-3">
         <div className="min-w-0">
           <div className="truncate text-sm font-medium text-slate-500">{template.name}</div>
-          <div className="text-xs text-slate-600">
+          <div className="text-xs text-slate-400">
             {CATEGORY_EMOJI[template.category] || ''} {template.category}
           </div>
         </div>
         <div className="shrink-0 text-right">
           <div className="font-mono text-sm text-slate-600">—</div>
-          <div className="text-[10px] font-black tracking-wide text-slate-600">
+          <div className="text-[11px] font-black tracking-wide text-slate-400">
             {next ? `NEXT ${MONTHS[next.month - 1]} ${String(next.year).slice(2)}` : 'NOT SCHEDULED'}
           </div>
         </div>

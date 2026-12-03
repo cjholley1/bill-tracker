@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { todayParts } from '../lib/dates'
-import { fmt, fmtSigned } from '../lib/money'
+import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, propertyStats } from '../lib/calc'
 import { Card, Chip, Sheet, Field, TextInput, Toggle, Btn } from '../components/ui'
 
@@ -43,7 +43,7 @@ export function Properties() {
         <div className="text-xs font-black uppercase tracking-widest text-slate-500">Portfolio · trailing 12 months</div>
         <div className="mt-2 grid grid-cols-3 text-center">
           <div>
-            <div className={`font-mono text-lg font-black ${portfolio.cf >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtSigned(portfolio.cf)}</div>
+            <div className={`font-mono text-lg font-black ${isNegative(portfolio.cf) ? 'text-red-400' : 'text-emerald-400'}`}>{fmtSigned(portfolio.cf)}</div>
             <div className="text-[10px] font-bold uppercase text-slate-500">Net cash flow</div>
           </div>
           <div>
@@ -86,9 +86,13 @@ function KPI({ label, value, tone = 'text-slate-100' }) {
 
 function PropertyCard({ p, onEdit }) {
   const s = p.stats
-  const expRatio = s.income > 0 ? Math.round(((-(s.expense - s.mortgage)) / s.income) * 100) : null
-  const capRate = p.estValue > 0 ? ((s.noi / p.estValue) * 100).toFixed(1) : null
-  const coc = p.cashInvested > 0 ? ((s.cashflow / p.cashInvested) * 100).toFixed(1) : null
+  // Ratios only mean something for an income property; the family home has no rent to divide by.
+  const expRatio = p.isRental && s.income > 0 ? Math.round(((-(s.expense - s.mortgage)) / s.income) * 100) : null
+  const capRate = p.isRental && p.estValue > 0 ? ((s.noi / p.estValue) * 100).toFixed(1) : null
+  const coc = p.isRental && p.cashInvested > 0 ? ((s.cashflow / p.cashInvested) * 100).toFixed(1) : null
+  // Name only what is actually missing: cap rate needs the value, equity needs value and balance.
+  const missing = [p.estValue == null && 'est. value', p.mortgageBalance == null && 'mortgage balance'].filter(Boolean)
+  const unlocks = p.isRental && p.estValue == null ? 'equity & cap rate' : 'equity'
   return (
     <Card className="p-4">
       <div className="flex items-start justify-between">
@@ -97,16 +101,17 @@ function PropertyCard({ p, onEdit }) {
             {p.name} {p.isRental ? '' : <span className="ml-1 text-xs font-bold text-slate-500">PRIMARY</span>}
           </div>
           <div className="text-xs text-slate-500">
-            {p.mortgageHolder && `${p.mortgageHolder} · `}{p.interestRate ? `${p.interestRate}%` : ''}
-            {p.insuranceCarrier && ` · ${p.insuranceCarrier}`}
+            {[p.mortgageHolder, p.interestRate ? `${p.interestRate}%` : null, p.insuranceCarrier].filter(Boolean).join(' · ')}
           </div>
         </div>
         <button onClick={onEdit} className="rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-slate-300 active:bg-slate-700">✏️ Edit</button>
       </div>
 
       <div className="mt-3 grid grid-cols-3 gap-2">
-        <KPI label="Cash flow /mo (T12)" value={fmtSigned(s.cashflow / 12)}
-          tone={s.cashflow >= 0 ? 'text-emerald-400' : 'text-red-400'} />
+        {p.isRental
+          ? <KPI label="Cash flow /mo (T12)" value={fmtSigned(s.cashflow / 12)}
+              tone={s.cashflow >= 0 ? 'text-emerald-400' : 'text-red-400'} />
+          : <KPI label="Carrying cost /mo (T12)" value={fmt(Math.max(0, -s.expense) / 12)} />}
         {p.isRental && <KPI label="Rent collected" value={`${s.rentMonths}/${s.months} mo`}
           tone={s.rentMonths >= s.months - 1 ? 'text-emerald-400' : 'text-amber-300'} />}
         {expRatio != null && <KPI label="Op expense ratio" value={`${expRatio}%`}
@@ -116,9 +121,9 @@ function PropertyCard({ p, onEdit }) {
         {coc && <KPI label="Cash-on-cash" value={`${coc}%`} tone="text-sky-300" />}
       </div>
 
-      {(p.estValue == null || p.mortgageBalance == null) && (
+      {missing.length > 0 && (
         <p className="mt-2 text-[10px] text-slate-600">
-          Add est. value + mortgage balance to unlock equity & cap rate.
+          Add {missing.join(' + ')} to unlock {unlocks}.
         </p>
       )}
       {p.notes && <p className="mt-2 text-xs text-slate-400">📝 {p.notes}</p>}

@@ -85,3 +85,63 @@ describe('category groups come from stored data, not from code', () => {
     expect(isRental({ type: 'Expense', category: 'Elm Street' })).toBe(false)
   })
 })
+
+// ---------------------------------------------------------------- display status
+describe('displayStatus: what the screens show', () => {
+  const { instanceStatus, displayStatus, isActionable, STATUS_STYLE } = status
+  const exp = (extra) => ({ type: 'Expense', amount: 100, paid: false, dueDay: 1, ...extra })
+
+  it('an unpaid $0 placeholder is never overdue (the write-path status is untouched)', () => {
+    const row = exp({ amount: 0, dueDay: 1 })
+    const today = { y: 2026, m: 12, day: 15 }
+    expect(instanceStatus(row, 2026, 12, today)).toBe('overdue') // unchanged for any caller that relies on it
+    expect(displayStatus(row, 2026, 12, today)).toBe('needs-amount')
+    expect(displayStatus(row, 2026, 11, today)).toBe('needs-amount')
+    expect(displayStatus(exp({ amount: 0, autopay: true }), 2026, 12, today)).toBe('needs-amount')
+  })
+  it('a paid $0 row and a credit keep their normal status', () => {
+    const today = { y: 2026, m: 12, day: 15 }
+    expect(displayStatus(exp({ amount: 0, paid: true }), 2026, 12, today)).toBe('paid')
+    expect(displayStatus(exp({ amount: 0, isCredit: true }), 2026, 12, today)).toBe('credit')
+  })
+  it('isActionable is expense, non-credit, non-zero', () => {
+    expect(isActionable(exp({}))).toBe(true)
+    expect(isActionable(exp({ amount: 0 }))).toBe(false)
+    expect(isActionable(exp({ isCredit: true }))).toBe(false)
+    expect(isActionable({ type: 'Income', amount: 50 })).toBe(false)
+  })
+  it('instanceStatus is unchanged for real bills', () => {
+    const today = { y: 2026, m: 12, day: 15 }
+    expect(instanceStatus(exp({ dueDay: 1 }), 2026, 12, today)).toBe('overdue')
+    expect(instanceStatus(exp({ dueDay: 16 }), 2026, 12, today)).toBe('due-soon')
+    expect(instanceStatus(exp({ dueDay: 1 }), 2027, 1, today)).toBe('upcoming')
+  })
+  it('on Dec 30 a Jan 1 bill is due soon and a Jan 2 autopay is autopay-soon', () => {
+    const today = { y: 2026, m: 12, day: 30 }
+    expect(displayStatus(exp({ dueDay: 1 }), 2027, 1, today)).toBe('due-soon')
+    expect(displayStatus(exp({ dueDay: 2, autopay: true }), 2027, 1, today)).toBe('autopay-soon')
+  })
+  it('the 3-day rule uses real dates across the boundary', () => {
+    const today = { y: 2026, m: 12, day: 31 }
+    expect(displayStatus(exp({ dueDay: 3 }), 2027, 1, today)).toBe('due-soon')   // 3 days away
+    expect(displayStatus(exp({ dueDay: 4 }), 2027, 1, today)).toBe('upcoming')   // 4 days away
+  })
+  it('a bill 4+ days into next month stays upcoming; February clamps the 31st', () => {
+    const today = { y: 2026, m: 12, day: 30 }
+    expect(displayStatus(exp({ dueDay: 5 }), 2027, 1, today)).toBe('upcoming')
+    const feb = { y: 2027, m: 1, day: 30 }
+    expect(displayStatus(exp({ dueDay: 31 }), 2027, 2, feb)).toBe('upcoming') // Feb 28 is 29 days out
+  })
+  it('a paid bill in next month shows paid, and months further out are not pulled in', () => {
+    const today = { y: 2026, m: 12, day: 30 }
+    expect(displayStatus(exp({ dueDay: 1, paid: true }), 2027, 1, today)).toBe('paid')
+    expect(displayStatus(exp({ dueDay: 1 }), 2027, 3, today)).toBe('upcoming')
+  })
+  it('a missed autopay is its own CONFIRM? state, not a normal AUTOPAY', () => {
+    const today = { y: 2026, m: 12, day: 2 }
+    const s = displayStatus(exp({ autopay: true, dueDay: 10 }), 2026, 11, today)
+    expect(s).toBe('autopay-late')
+    expect(STATUS_STYLE[s].label).toBe('CONFIRM?')
+    expect(STATUS_STYLE['autopay-soon'].label).toBe('AUTOPAY')
+  })
+})

@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useData, DEFAULT_ENVELOPES } from '../lib/DataContext'
 import { todayParts, trailingMonths, monthKey, MONTHS_FULL } from '../lib/dates'
-import { fmt, fmtSigned } from '../lib/money'
+import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, monthTotals, byMonth } from '../lib/calc'
 import { Card, Btn, Sheet, Field, TextInput } from '../components/ui'
 
@@ -10,7 +10,12 @@ const weekly = (n) => n * 12 / 52
 export function Plan() {
   const { instances, plan, savePlan } = useData()
   const today = todayParts()
-  const [basis, setBasis] = useState('typical') // 'typical' | 'month'
+  // 'typical' | 'month', remembered across tab switches like Projections does
+  const [basis, setBasis] = useState(() => {
+    const v = localStorage.getItem('bt.planBasis')
+    return v === 'month' ? 'month' : 'typical'
+  })
+  useEffect(() => { localStorage.setItem('bt.planBasis', basis) }, [basis])
   const [editSheet, setEditSheet] = useState(false)
 
   const envelopes = plan?.envelopes?.length ? plan.envelopes : DEFAULT_ENVELOPES
@@ -68,7 +73,7 @@ export function Plan() {
             <div className="text-[10px] font-bold uppercase text-slate-500">Bills</div>
           </div>
           <div>
-            <div className={`font-mono font-black text-lg ${src.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtSigned(src.net)}</div>
+            <div className={`font-mono font-black text-lg ${isNegative(src.net) ? 'text-red-400' : 'text-emerald-400'}`}>{fmtSigned(src.net)}</div>
             <div className="text-[10px] font-bold uppercase text-slate-500">Remainder</div>
           </div>
         </div>

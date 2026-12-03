@@ -114,3 +114,126 @@ describe('Projections renders', () => {
     expect(html).not.toContain('Back to the last 12 months')
   })
 })
+
+// ---------------------------------------------------------------- chart display
+
+const { chartScale, fmtTick, dotZone, labelPositions, Chart, MissionSheet } = await import('./Projections.jsx')
+const { projectionSeries, missionMath } = await import('../lib/projections.js')
+const React = await import('react')
+
+const day = { y: 2026, m: 8, day: 4 }
+const mk = (id, targetAmount, year, month) => ({ id, description: id, targetAmount, targetDate: { year, month }, checked: true, status: 'active' })
+
+describe('chart scale (synthetic household)', () => {
+  const plan = [mk('Trip', 12000, 2027, 6), mk('Roof', 8000, 2028, 4)]
+  const series = projectionSeries({ savings: 30000, committed: 500, maxPossible: 3000, plan, horizonMonths: 60, today: day })
+
+  it('is not stretched by the red boundary, and its ticks are round', () => {
+    const { yMax, yMin, ticks } = chartScale({ series, plan, savings: 30000, horizonMonths: 60, today: day })
+    // Red reaches 210k at month 60; the axis must stay near the forecast, not follow it.
+    expect(yMax).toBeLessThanOrEqual(100000)
+    expect(yMin).toBe(0)
+    expect(ticks[0]).toBe(0)
+    expect(ticks.at(-1)).toBe(yMax)
+    const step = ticks[1] - ticks[0]
+    expect([1, 2, 2.5, 5].includes(step / Math.pow(10, Math.floor(Math.log10(step))))).toBe(true)
+  })
+
+  it('is not set by an unreachable mission (it is not in the plan) or one dated past the horizon', () => {
+    const base = chartScale({ series, plan, savings: 30000, horizonMonths: 60, today: day })
+    const far = [...plan, mk('Far', 400000, 2040, 1)]
+    expect(chartScale({ series, plan: far, savings: 30000, horizonMonths: 60, today: day })).toEqual(base)
+    // The island is unreachable, so missionMath leaves it out of `plan`; passing the plan alone is the contract.
+    expect(base.yMax).toBeLessThan(900000)
+  })
+
+  it('goes below zero only when the forecast does, with a round negative tick', () => {
+    const drain = [mk('Big', 60000, 2026, 12)]
+    const s = projectionSeries({ savings: 30000, committed: 500, maxPossible: 3000, plan: drain, horizonMonths: 60, today: day })
+    const { yMin, ticks } = chartScale({ series: s, plan: drain, savings: 30000, horizonMonths: 60, today: day })
+    expect(yMin).toBeLessThan(0)
+    expect(ticks).toContain(0)
+    expect(yMin).toBe(ticks[0])
+  })
+
+  it('prints negative ticks with a sign, not raw', () => {
+    expect(fmtTick(-17500)).toBe('-17.5k')
+    expect(fmtTick(-500)).toBe('-500')
+    expect(fmtTick(0)).toBe('0')
+    expect(fmtTick(200000)).toBe('200k')
+    expect(fmtTick(2500)).toBe('2.5k')
+    expect(fmtTick(1500000)).toBe('1.5M')
+  })
+})
+
+describe('chart dots', () => {
+  it('colours by what the mission needs each month against what is committed', () => {
+    expect(dotZone({ required: 400, reachable: true }, 500)).toBe('on')
+    expect(dotZone({ required: 500, reachable: true }, 500)).toBe('on')
+    expect(dotZone({ required: 501, reachable: true }, 500)).toBe('more')
+    expect(dotZone({ required: 9000, reachable: false }, 500)).toBe('out')
+  })
+  it('treats no commitment as needs-more, never as on track', () => {
+    expect(dotZone({ required: 0, reachable: true }, null)).toBe('more')
+  })
+  it('agrees with the mission rows when missions are stacked on one pot', () => {
+    // Two missions a month apart, nothing saved, 1000/mo committed. Stacked, the
+    // second needs the pot to cover both, so it cannot read on-track just because
+    // its own target sits under the committed line.
+    const rates = { committed: 1000, maxPossible: 5000 }
+    const mk = (id, month) => ({ id, name: id, targetAmount: 12000, checked: true, status: 'active', targetDate: { year: day.y + 1, month } })
+    const { rows } = missionMath([mk('a', day.m), mk('b', day.m + 1 > 12 ? 1 : day.m + 1)], 0, rates, 'cumulative', day)
+    const zones = rows.map((g) => dotZone(g, rates.committed))
+    expect(rows.every((g) => (g.required <= rates.committed) === (dotZone(g, rates.committed) === 'on'))).toBe(true)
+    expect(zones).toContain('more')
+  })
+  it('keeps labels above their dots unless two would collide', () => {
+    const far = labelPositions([{ id: 'a', nx: 0.1, ny: 0.2 }, { id: 'b', nx: 0.7, ny: 0.2 }])
+    expect([far.get('a'), far.get('b')]).toEqual(['top', 'top'])
+    const near = labelPositions([{ id: 'a', nx: 0.30, ny: 0.2 }, { id: 'b', nx: 0.34, ny: 0.24 }])
+    expect(new Set([near.get('a'), near.get('b')]).size).toBe(2)
+    // A dot sitting where the label would go pushes the label below.
+    const under = labelPositions([{ id: 'a', nx: 0.30, ny: 0.2 }, { id: 'b', nx: 0.34, ny: 0.25 }])
+    expect(under.get('a')).toBe('bottom')
+  })
+})
+
+describe('Chart hooks', () => {
+  // renderToString renders once, so it cannot see a hook-order change. Count the
+  // hooks Chart itself calls in each state instead: they must match, or React
+  // throws when a savings balance first appears while the screen is open.
+  const hookCount = (props) => {
+    const internals = React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher
+    const prev = internals.current
+    const calls = []
+    internals.current = new Proxy({}, {
+      get: (_, name) => (...a) => { calls.push(String(name)); return typeof a[0] === 'function' && name === 'useMemo' ? a[0]() : undefined },
+    })
+    try { Chart(props) } finally { internals.current = prev }
+    return calls.length
+  }
+  it('calls the same number of hooks with and without a series', () => {
+    const series = projectionSeries({ savings: 1000, committed: 100, maxPossible: 500, plan: [], horizonMonths: 36, today: day })
+    const without = hookCount({ p: { series: null }, today: day, horizon: 3 })
+    const withIt = hookCount({ p: { series, missions: { rows: [], plan: [] }, savings: 1000, horizonMonths: 36, complete: 30 }, today: day, horizon: 3 })
+    expect(withIt).toBe(without)
+  })
+})
+
+describe('mission sheet', () => {
+  const sheet = (g) => {
+    ctx.current = { ...base }
+    return renderToString(<MissionSheet g={g} today={{ y: 2027, m: 1, day: 5 }} onClose={() => {}} />)
+  }
+  it('offers the mission\'s own past year so a re-date is not silently lost, and says the date has passed', () => {
+    const html = sheet({ id: 'm', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2026, month: 11 }, status: 'lapsed', checked: false })
+    expect(html).toContain('<option value="2026"')
+    expect(html).toContain('already passed')
+    expect(html).toMatch(/<option value="2026" selected|selected="" value="2026"|value="2026"[^>]*selected/)
+  })
+  it('stays quiet and starts at this year for a future date', () => {
+    const html = sheet({ id: 'm', description: 'Harbor Flat deposit', targetAmount: 3000, targetDate: { year: 2027, month: 6 }, status: 'active', checked: true })
+    expect(html).not.toContain('<option value="2026"')
+    expect(html).not.toContain('already passed')
+  })
+})

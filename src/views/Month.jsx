@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { useToday } from '../lib/useToday'
 import { cmpMonth, addMonths, MONTHS_FULL, MONTHS } from '../lib/dates'
-import { fmt, fmtSigned, parseAmount } from '../lib/money'
+import { fmt, fmtSigned, fmtExact, isNegative, sumCents, parseAmount } from '../lib/money'
 import { forMonth, monthTotals, billProgress, missedBills } from '../lib/calc'
-import { instanceStatus, CATEGORY_ORDER, CATEGORY_EMOJI, GROUP_CATEGORIES } from '../lib/status'
+import { displayStatus, CATEGORY_ORDER, CATEGORY_EMOJI, GROUP_CATEGORIES } from '../lib/status'
 import { occurrencesIn, nextDueAfter } from '../lib/frequency'
 import { BillCard, NotDueCard } from '../components/BillCard'
 import { EditInstanceSheet } from '../components/EditInstanceSheet'
@@ -29,20 +29,21 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
   const isCurrent = rel === 0
 
   const missed = useMemo(() => missedBills(instances, today), [instances, today])
-  const missedTotal = missed.reduce((s, i) => s + Math.abs(i.amount), 0)
+  const missedTotal = sumCents(missed.map((i) => Math.abs(i.amount)))
 
   const statuses = useMemo(() => {
     const map = new Map()
-    for (const i of monthList) map.set(i.id, instanceStatus(i, y, m, today))
+    for (const i of monthList) map.set(i.id, displayStatus(i, y, m, today))
     return map
   }, [monthList, y, m, today])
 
   const alerts = useMemo(() => {
     const of = (s) => monthList.filter((i) => statuses.get(i.id) === s)
-    const bank = [...of('autopay-soon'), ...of('autopay-late')]
     return {
       overdue: of('overdue'), dueSoon: of('due-soon'),
-      bankTotal: bank.reduce((s, i) => s + Math.abs(i.amount), 0),
+      // only debits actually coming up; a date that already passed is not "within 3 days"
+      bankTotal: sumCents(of('autopay-soon').map((i) => Math.abs(i.amount))),
+      confirm: of('autopay-late'),
     }
   }, [monthList, statuses])
 
@@ -73,7 +74,7 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
               {missed.length} unpaid {missed.length === 1 ? 'bill' : 'bills'} from earlier months
             </span>
             <span className="block truncate text-xs text-red-300/80">
-              {fmt(missedTotal)} · {missed.slice(0, 2).map((i) => `${i.name} (${MONTHS[i.month - 1]})`).join(', ')}
+              {fmtExact(missedTotal)} · {missed.slice(0, 2).map((i) => `${i.name} (${MONTHS[i.month - 1]})`).join(', ')}
               {missed.length > 2 ? ` +${missed.length - 2} more` : ''}
             </span>
           </span>
@@ -103,7 +104,7 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
       <Card className="mt-3 p-4">
         <div className="flex items-end justify-between">
           <div>
-            <div className="text-3xl font-black text-slate-100">{fmt(prog.remainingAmt)}</div>
+            <div className="text-3xl font-black text-slate-100">{fmtExact(prog.remainingAmt)}</div>
             <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
               {rel < 0 ? 'was left unpaid' : 'left to pay this month'}
             </div>
@@ -116,11 +117,12 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
         <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-800">
           <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
         </div>
-        {(alerts.overdue.length > 0 || alerts.dueSoon.length > 0 || alerts.bankTotal > 0) && (
+        {(alerts.overdue.length > 0 || alerts.dueSoon.length > 0 || alerts.bankTotal > 0 || alerts.confirm.length > 0) && (
           <div className="mt-3 flex flex-wrap gap-2">
             {alerts.overdue.length > 0 && <Chip tone="red">⚠️ {alerts.overdue.length} OVERDUE</Chip>}
             {alerts.dueSoon.length > 0 && <Chip tone="amber">🔔 {alerts.dueSoon.length} DUE SOON</Chip>}
             {alerts.bankTotal > 0 && <Chip tone="blue">🏦 {fmt(alerts.bankTotal)} debits ≤3 days</Chip>}
+            {alerts.confirm.length > 0 && <Chip tone="amber">❓ {alerts.confirm.length} AUTOPAY TO CONFIRM</Chip>}
           </div>
         )}
         <div className="mt-3 grid grid-cols-3 border-t border-slate-800 pt-3 text-center">
@@ -133,10 +135,10 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
             <div className="text-[10px] font-bold uppercase text-slate-500">Expenses</div>
           </div>
           <div>
-            <div className={`font-mono text-sm font-bold ${totals.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+            <div className={`font-mono text-sm font-bold ${isNegative(totals.net) ? 'text-red-400' : 'text-emerald-400'}`}>
               {fmtSigned(totals.net)}
             </div>
-            <div className="text-[10px] font-bold uppercase text-slate-500">Cash left</div>
+            <div className="text-[10px] font-bold uppercase text-slate-500">Net this month</div>
           </div>
         </div>
       </Card>
@@ -319,7 +321,7 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
                 {CATEGORY_EMOJI[cat] || '📁'} {cat}
               </div>
               {isProp && (
-                <div className={`font-mono text-xs font-bold ${sub.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                <div className={`font-mono text-xs font-bold ${isNegative(sub.net) ? 'text-red-400' : 'text-emerald-400'}`}>
                   {fmtSigned(sub.net)}/mo
                 </div>
               )}
