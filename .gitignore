@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dev-dist/
+.DS_Store
+*.local
+
+# personal financial data stays out of the repo
+seed/
+live/
+
+# household-specific config that feeds Firestore, never the repo
+private/

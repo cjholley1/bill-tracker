@@ -1,0 +1,418 @@
+import { useMemo, useState } from 'react'
+import {
+  ResponsiveContainer, LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis,
+  Tooltip, CartesianGrid, ReferenceLine,
+} from 'recharts'
+import { useData } from '../lib/DataContext'
+import { trailingMonths, monthKey, MONTHS } from '../lib/dates'
+import { useToday } from '../lib/useToday'
+import { fmt, fmtSigned } from '../lib/money'
+import { byMonth, monthTotals } from '../lib/calc'
+import { PROPERTY_CATEGORIES, CATEGORY_EMOJI } from '../lib/status'
+import { Card } from '../components/ui'
+
+const RANGES = [['12m', 12], ['24m', 24], ['All', 120]]
+
+const tickStyle = { fill: '#64748b', fontSize: 10 }
+// itemStyle is not optional: recharts colors tooltip rows from the series' own
+// fill/stroke and falls back to BLACK when there isn't one. The bar charts below
+// color per-Cell rather than on the <Bar>, so their readouts came out black on
+// the near-black panel (1.18:1). Naming the color keeps every row legible no
+// matter how a series is filled.
+const tooltipStyle = {
+  contentStyle: { background: '#0f172a', border: '1px solid #334155', borderRadius: 12, fontSize: 12 },
+  labelStyle: { color: '#94a3b8' },
+  itemStyle: { color: '#e2e8f0' },
+}
+const money = (v) => fmtSigned(v)
+const label = ({ y, m }) => `${MONTHS[m - 1]} ${String(y).slice(2)}`
+
+// Year-over-year pair: current window keeps the app's spend red, the year-ago
+// window is a recessive gray so it reads as the baseline, not a rival series.
+const C_NOW = '#f87171'
+const C_PRIOR = '#64748b'
+
+const isCashFlow = (i) => i.category !== 'Transfer' && i.type !== 'Balance'
+const isSpend = (i) => i.type === 'Expense' && i.category !== 'Transfer'
+
+// "+$412" / "-$212"
+const signed = (v) => (v > 0 ? `+${fmt(v)}` : fmtSigned(v))
+const pctOf = (delta, base) => (base > 0 ? Math.round((delta / base) * 100) : null)
+const pctText = (p) => `${p > 0 ? '+' : ''}${p}%`
+
+function monthCashFlow(map, y, m) {
+  const list = map.get(monthKey(y, m))
+  if (!list) return null
+  const t = monthTotals(list.filter(isCashFlow))
+  return { income: t.income, spend: Math.abs(t.expense), net: t.net }
+}
+
+export function Trends() {
+  const { instances } = useData()
+  const today = useToday()
+  const [rangeKey, setRangeKey] = useState('12m')
+  const n = RANGES.find(([k]) => k === rangeKey)[1]
+
+  const map = useMemo(() => byMonth(instances), [instances])
+
+  const months = useMemo(() => {
+    const all = trailingMonths(n, today).filter(({ y, m }) => map.has(monthKey(y, m)))
+    return all
+  }, [n, map, today])
+
+  const series = useMemo(() => months.map((ym) => {
+    const list = map.get(monthKey(ym.y, ym.m)) || []
+    const real = list.filter((i) => i.category !== 'Transfer' && i.type !== 'Balance')
+    const t = monthTotals(real)
+    const checking = list.filter((i) => i.type === 'Balance' && /checking/i.test(i.name))
+      .reduce((s, i) => s + i.amount, 0)
+    const rentals = list.filter((i) => PROPERTY_CATEGORIES.includes(i.category))
+    const rt = monthTotals(rentals)
+    return { name: label(ym), net: Math.round(t.net), income: Math.round(t.income),
+      spend: Math.round(t.expense), checking: Math.round(checking), rentals: Math.round(rt.net) }
+  }), [months, map])
+
+  const avgs = useMemo(() => {
+    const t12 = trailingMonths(12, today).filter(({ y, m }) => map.has(monthKey(y, m)))
+    let inc = 0, exp = 0
+    for (const ym of t12) {
+      const t = monthTotals((map.get(monthKey(ym.y, ym.m)) || [])
+        .filter((i) => i.category !== 'Transfer' && i.type !== 'Balance'))
+      inc += t.income; exp += t.expense
+    }
+    const k = t12.length || 1
+    return { income: inc / k, spend: exp / k, net: (inc + exp) / k, n: t12.length }
+  }, [map, today])
+
+  const catAvg = useMemo(() => {
+    const t12 = trailingMonths(12, today).filter(({ y, m }) => map.has(monthKey(y, m)))
+    const sums = new Map()
+    for (const ym of t12) {
+      for (const i of map.get(monthKey(ym.y, ym.m)) || []) {
+        if (i.type !== 'Expense' || i.category === 'Transfer') continue
+        sums.set(i.category, (sums.get(i.category) || 0) + Math.abs(i.amount))
+      }
+    }
+    const k = t12.length || 1
+    return [...sums.entries()].map(([cat, s]) => ({ name: cat, value: Math.round(s / k) }))
+      .sort((a, b) => b.value - a.value)
+  }, [map, today])
+
+  // This month beside the same month a year ago.
+  const vsLast = useMemo(() => ({
+    now: monthCashFlow(map, today.y, today.m),
+    then: monthCashFlow(map, today.y - 1, today.m),
+  }), [map, today])
+
+  // Last 12 complete months against the 12 before them, lined up Jan-vs-Jan.
+  const yoy = useMemo(() => {
+    const win = trailingMonths(24, today)
+    const prior = win.slice(0, 12)
+    const rows = win.slice(12).map((ym, idx) => {
+      const p = prior[idx]
+      const a = monthCashFlow(map, ym.y, ym.m)
+      const b = monthCashFlow(map, p.y, p.m)
+      return {
+        name: MONTHS[ym.m - 1],
+        now: a ? Math.round(a.spend) : null,
+        prior: b ? Math.round(b.spend) : null,
+        nowLabel: label(ym), priorLabel: label(p),
+      }
+    })
+    // Total only months present in BOTH windows -- a short history would
+    // otherwise weigh 12 months of spend against 3 and read as a huge jump.
+    const paired = rows.filter((r) => r.now != null && r.prior != null)
+    const sum = (k) => paired.reduce((s, r) => s + r[k], 0)
+    const nowTotal = sum('now'), priorTotal = sum('prior')
+    return { rows, nowTotal, priorTotal, delta: nowTotal - priorTotal, paired: paired.length,
+      pct: pctOf(nowTotal - priorTotal, priorTotal), has: paired.length > 0 }
+  }, [map, today])
+
+  // Categories whose average monthly spend moved most between the two windows.
+  const movers = useMemo(() => {
+    const win = trailingMonths(24, today)
+    const avgByCat = (ws) => {
+      const sums = new Map()
+      let k = 0
+      for (const ym of ws) {
+        const list = map.get(monthKey(ym.y, ym.m))
+        if (!list) continue
+        k++
+        for (const i of list) {
+          if (!isSpend(i)) continue
+          sums.set(i.category, (sums.get(i.category) || 0) + Math.abs(i.amount))
+        }
+      }
+      const avg = new Map()
+      for (const [c, s] of sums) avg.set(c, s / (k || 1))
+      return { avg, n: k }
+    }
+    const A = avgByCat(win.slice(12)), B = avgByCat(win.slice(0, 12))
+    const rows = [...new Set([...A.avg.keys(), ...B.avg.keys()])].map((cat) => {
+      const now = A.avg.get(cat) || 0, then = B.avg.get(cat) || 0
+      return { cat, now, then, delta: now - then, pct: pctOf(now - then, then) }
+    }).filter((r) => Math.abs(r.delta) >= 5) // ignore rounding-level noise
+    return {
+      up: rows.filter((r) => r.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 5),
+      down: rows.filter((r) => r.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 5),
+      n: A.n, priorN: B.n,
+    }
+  }, [map, today])
+
+  const thisMonth = `${MONTHS[today.m - 1]} ${today.y}`
+  const lastYear = `${MONTHS[today.m - 1]} ${today.y - 1}`
+
+  return (
+    <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-extrabold text-slate-100">📈 Trends</h1>
+        <div className="flex gap-1 rounded-xl bg-slate-800 p-1">
+          {RANGES.map(([k]) => (
+            <button key={k} onClick={() => setRangeKey(k)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold ${rangeKey === k ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+              {k}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <Card className="mt-4 grid grid-cols-3 divide-x divide-slate-800 text-center">
+        <div className="p-3">
+          <div className="font-mono font-bold text-emerald-400">{fmt(avgs.income)}</div>
+          <div className="text-[10px] font-bold uppercase text-slate-500">Avg income</div>
+        </div>
+        <div className="p-3">
+          <div className="font-mono font-bold text-red-400">{fmt(avgs.spend)}</div>
+          <div className="text-[10px] font-bold uppercase text-slate-500">Avg spend</div>
+        </div>
+        <div className="p-3">
+          <div className={`font-mono font-bold ${avgs.net >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>{fmtSigned(avgs.net)}</div>
+          <div className="text-[10px] font-bold uppercase text-slate-500">Avg net /mo</div>
+        </div>
+      </Card>
+      <p className="mt-1 px-1 text-[10px] text-slate-600">Averages over last {avgs.n} complete months, transfers excluded.</p>
+
+      <Card className="mt-4 p-4">
+        <div className="mb-1 text-sm font-black uppercase tracking-wide text-slate-300">
+          🔁 {thisMonth} vs {lastYear}
+        </div>
+        {!vsLast.now ? (
+          <p className="mt-2 text-xs text-slate-500">Nothing scheduled for {thisMonth} yet.</p>
+        ) : (
+          <>
+            <div className="divide-y divide-slate-800">
+              <CompareRow label="Income" now={vsLast.now.income} then={vsLast.then?.income}
+                tone="text-emerald-400" upIsGood />
+              <CompareRow label="Expenses" now={vsLast.now.spend} then={vsLast.then?.spend}
+                tone="text-red-400" />
+              <CompareRow label="Net" now={vsLast.now.net} then={vsLast.then?.net} signed upIsGood
+                tone={vsLast.now.net >= 0 ? 'text-emerald-400' : 'text-red-400'} />
+            </div>
+            <p className="mt-2 text-[10px] text-slate-600">
+              {vsLast.then
+                ? 'This month counts everything scheduled, paid or not.'
+                : `No ${lastYear} data to compare against.`}
+            </p>
+          </>
+        )}
+      </Card>
+
+      {yoy.has && (
+        <ChartCard
+          title="📆 Spend this year vs last"
+          height={200}
+          legend={
+            <div className="flex gap-4">
+              <Key color={C_NOW}>Last 12 mo</Key>
+              <Key color={C_PRIOR}>12 mo before</Key>
+            </div>
+          }
+          footer={
+            <div className="text-[11px] text-slate-500">
+              <span className="font-mono text-slate-300">{fmt(yoy.nowTotal)}</span> vs{' '}
+              <span className="font-mono">{fmt(yoy.priorTotal)}</span> —{' '}
+              <span className={`font-mono font-bold ${yoy.delta > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                {signed(yoy.delta)}{yoy.pct != null && ` (${pctText(yoy.pct)})`}
+              </span>
+              {yoy.paired < 12 && <span className="text-slate-600"> · {yoy.paired} matched mo</span>}
+            </div>
+          }>
+          <BarChart data={yoy.rows} barGap={2} barCategoryGap="18%">
+            <CartesianGrid stroke="#1e293b" vertical={false} />
+            <XAxis dataKey="name" tick={{ ...tickStyle, fontSize: 9 }} interval={0} />
+            <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+            <Tooltip content={<YoyTooltip />} cursor={{ fill: '#1e293b', opacity: 0.5 }} />
+            <Bar dataKey="prior" name="12 mo before" fill={C_PRIOR} radius={[4, 4, 0, 0]} />
+            <Bar dataKey="now" name="Last 12 mo" fill={C_NOW} radius={[4, 4, 0, 0]} />
+          </BarChart>
+        </ChartCard>
+      )}
+
+      <Card className="mt-4 p-4">
+        <div className="mb-1 text-sm font-black uppercase tracking-wide text-slate-300">🚨 Biggest movers</div>
+        {!movers.up.length && !movers.down.length ? (
+          <p className="mt-2 text-xs text-slate-500">Not enough history to compare yet.</p>
+        ) : (
+          <>
+            <MoverList title="Spending more" rows={movers.up} dot={C_NOW} tone="text-red-400" />
+            <MoverList title="Spending less" rows={movers.down} dot="#34d399" tone="text-emerald-400" />
+          </>
+        )}
+        <p className="mt-3 text-[10px] text-slate-600">
+          Avg spend per month over the last {movers.n} months vs the {movers.priorN} before them.
+        </p>
+      </Card>
+
+      <ChartCard title="🏦 Checking balance">
+        <LineChart data={series}>
+          <CartesianGrid stroke="#1e293b" vertical={false} />
+          <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
+          <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+          <Tooltip {...tooltipStyle} formatter={money} />
+          <Line type="monotone" dataKey="checking" name="Total checking" stroke="#38bdf8" strokeWidth={2.5} dot={false} />
+        </LineChart>
+      </ChartCard>
+
+      <ChartCard title="💰 Monthly net cash flow">
+        <BarChart data={series}>
+          <CartesianGrid stroke="#1e293b" vertical={false} />
+          <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
+          <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+          <Tooltip {...tooltipStyle} formatter={money} />
+          <ReferenceLine y={0} stroke="#475569" />
+          <Bar dataKey="net" name="Net">
+            {series.map((d, i) => <Cell key={i} fill={d.net >= 0 ? '#34d399' : '#f87171'} />)}
+          </Bar>
+        </BarChart>
+      </ChartCard>
+
+      <ChartCard title="🏠 Rental portfolio cash flow">
+        <BarChart data={series}>
+          <CartesianGrid stroke="#1e293b" vertical={false} />
+          <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
+          <YAxis tick={tickStyle} width={44} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+          <Tooltip {...tooltipStyle} formatter={money} />
+          <ReferenceLine y={0} stroke="#475569" />
+          <Bar dataKey="rentals" name="Rentals net">
+            {series.map((d, i) => <Cell key={i} fill={d.rentals >= 0 ? '#34d399' : '#f87171'} />)}
+          </Bar>
+        </BarChart>
+      </ChartCard>
+
+      <ChartCard title="📊 Avg monthly spend by category (12mo)" height={Math.max(180, catAvg.length * 28)}>
+        <BarChart data={catAvg} layout="vertical" margin={{ left: 8 }}>
+          <XAxis type="number" tick={tickStyle} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+          <YAxis type="category" dataKey="name" tick={{ ...tickStyle, fontSize: 11 }} width={92} />
+          <Tooltip {...tooltipStyle} formatter={(v) => fmt(v)} />
+          <Bar dataKey="value" name="Avg /mo" fill="#f87171" radius={[0, 6, 6, 0]} />
+        </BarChart>
+      </ChartCard>
+    </div>
+  )
+}
+
+function ChartCard({ title, children, height = 210, legend, footer }) {
+  return (
+    <Card className="mt-4 p-4">
+      <div className="mb-3 text-sm font-black uppercase tracking-wide text-slate-300">{title}</div>
+      {legend && <div className="-mt-1 mb-2">{legend}</div>}
+      <ResponsiveContainer width="100%" height={height}>{children}</ResponsiveContainer>
+      {footer && <div className="mt-2">{footer}</div>}
+    </Card>
+  )
+}
+
+function Key({ color, children }) {
+  return (
+    <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase text-slate-400">
+      <span className="h-2.5 w-2.5 rounded-sm" style={{ background: color }} />
+      {children}
+    </span>
+  )
+}
+
+// One metric this month, the same month last year, and the move between them.
+function CompareRow({ label, now, then, tone, upIsGood = false, signed: isSigned = false }) {
+  const show = (v) => (isSigned ? fmtSigned(v) : fmt(v))
+  const delta = then == null ? null : now - then
+  const flat = delta != null && Math.round(delta) === 0
+  const pct = delta == null ? null : pctOf(delta, Math.abs(then))
+  const chip = delta == null || flat
+    ? 'bg-slate-500/15 text-slate-400'
+    : (delta > 0) === upIsGood ? 'bg-emerald-500/15 text-emerald-400' : 'bg-red-500/15 text-red-400'
+
+  return (
+    <div className="flex items-center gap-2 py-2.5">
+      <div className="w-[62px] shrink-0 text-[10px] font-bold uppercase text-slate-500">{label}</div>
+      <div className="min-w-0 flex-1 text-right">
+        <div className={`font-mono text-base font-bold ${tone}`}>{show(now)}</div>
+        <div className="font-mono text-[10px] text-slate-600">{then == null ? 'no data last year' : `was ${show(then)}`}</div>
+      </div>
+      <div className="w-[86px] shrink-0 text-right">
+        {delta == null ? (
+          <span className="font-mono text-xs text-slate-600">—</span>
+        ) : (
+          <>
+            <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold ${chip}`}>
+              <span>{flat ? '·' : delta > 0 ? '↑' : '↓'}</span>
+              <span className="font-mono">{fmt(delta)}</span>
+            </span>
+            {pct != null && pct !== 0 && !flat && (
+              <div className="mt-0.5 font-mono text-[10px] text-slate-600">{pctText(pct)}</div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function MoverList({ title, rows, dot, tone }) {
+  if (!rows.length) return null
+  return (
+    <div className="mt-3">
+      <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+        <span className="h-2 w-2 rounded-full" style={{ background: dot }} />
+        {title}
+      </div>
+      <div className="divide-y divide-slate-800">
+        {rows.map((r) => (
+          <div key={r.cat} className="flex items-center gap-2 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm text-slate-200">{CATEGORY_EMOJI[r.cat] || '📁'} {r.cat}</div>
+              <div className="font-mono text-[10px] text-slate-600">{fmt(r.now)}/mo · was {fmt(r.then)}</div>
+            </div>
+            <div className="shrink-0 text-right">
+              <div className={`font-mono text-sm font-bold ${tone}`}>{signed(r.delta)}</div>
+              <div className="font-mono text-[10px] text-slate-600">{r.pct == null ? 'new' : pctText(r.pct)}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function YoyTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null
+  const d = payload[0].payload
+  const delta = d.now != null && d.prior != null ? d.now - d.prior : null
+  const line = (color, name, v) => (
+    <div className="flex items-center gap-2">
+      <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: color }} />
+      <span className="text-slate-400">{name}</span>
+      <span className="ml-auto font-mono text-slate-200">{v == null ? '—' : fmt(v)}</span>
+    </div>
+  )
+  return (
+    <div className="min-w-[150px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs">
+      {line(C_NOW, d.nowLabel, d.now)}
+      {line(C_PRIOR, d.priorLabel, d.prior)}
+      {delta != null && (
+        <div className={`mt-1.5 border-t border-slate-800 pt-1.5 font-mono font-bold ${delta > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+          {signed(delta)} vs last year
+        </div>
+      )}
+    </div>
+  )
+}

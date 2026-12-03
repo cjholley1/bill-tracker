@@ -1,0 +1,1026 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, Tooltip,
+  CartesianGrid, ReferenceDot, ReferenceLine,
+} from 'recharts'
+import { useData } from '../lib/DataContext'
+import { useToday } from '../lib/useToday'
+import { MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
+import { fmt, fmtSigned, parseAmount } from '../lib/money'
+import {
+  ITEM_NOUN, BASES, HORIZONS, MIN_MONTHS, buildProjection, dotLabels, monthsUntil, midx,
+} from '../lib/projections'
+import { Card, Sheet, Field, TextInput, Btn, AmountEditor, Chip } from '../components/ui'
+
+const K = { basis: 'bt.projBasis', horizon: 'bt.projHorizon', mode: 'bt.projMode' }
+const N = ITEM_NOUN
+
+const C_GREEN = '#34d399'
+const C_RED = '#f87171'
+const C_BLUE = '#38bdf8'
+const C_SAW = '#a3e635'
+
+const tickStyle = { fill: '#64748b', fontSize: 10 }
+const monthLabel = ({ y, m }) => `${MONTHS[m - 1]} ${String(y).slice(2)}`
+
+export function Projections({ onNavigate }) {
+  const { templates, instances, missions, prefs, savePrefs, addTemplate } = useData()
+  const today = useToday()
+
+  const [basis, setBasis] = useState(() => localStorage.getItem(K.basis) || '12m')
+  const [horizon, setHorizon] = useState(() => Number(localStorage.getItem(K.horizon)) || 5)
+  const [mode, setMode] = useState(() => localStorage.getItem(K.mode) || 'cumulative')
+  const [editing, setEditing] = useState(null)
+  const [adding, setAdding] = useState(false)
+  const [filter, setFilter] = useState('active')
+
+  useEffect(() => { localStorage.setItem(K.basis, basis) }, [basis])
+  useEffect(() => { localStorage.setItem(K.horizon, String(horizon)) }, [horizon])
+  useEffect(() => { localStorage.setItem(K.mode, mode) }, [mode])
+
+  const horizonMonths = (HORIZONS.find((h) => h.id === horizon) || HORIZONS[1]).months
+
+  const p = useMemo(() => buildProjection({
+    templates, instances, missions, today, basis, mode, horizonMonths,
+    anchor: prefs?.regimeAnchor || null,
+    minBurnOverride: prefs?.minBurnOverride ?? null,
+  }), [templates, instances, missions, today, basis, mode, horizonMonths, prefs])
+
+  // Only a genuine lack of history is a dead end. An empty basis is the user's
+  // own selection and must always come with the control to undo it.
+  if (!p.ok && !p.recoverable) return <NotEnough p={p} />
+
+  const toggles = (
+    <Toggles
+      basis={basis} setBasis={setBasis}
+      horizon={horizon} setHorizon={setHorizon}
+      anchor={prefs?.regimeAnchor} onAnchor={(v) => savePrefs({ regimeAnchor: v })}
+      today={today} p={p}
+    />
+  )
+
+  return (
+    <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
+      <h1 className="text-xl font-extrabold text-slate-100">🎯 Projections</h1>
+      <p className="mt-1 text-sm text-slate-500">
+        What you can save, and whether your {N.plural} land.
+      </p>
+
+      {!p.ok ? (
+        <>
+          <Card className="mt-4 border-amber-400/30 p-5">
+            <div className="text-3xl">🔍</div>
+            <h2 className="mt-2 font-black text-slate-100">Nothing to work from on this basis</h2>
+            <p className="mt-2 text-sm text-slate-400">{p.reason}</p>
+            <p className="mt-2 text-xs text-slate-600">
+              You have {p.complete} complete months on record — pick a wider basis below.
+            </p>
+            <Btn className="mt-4 w-full" onClick={() => setBasis('12m')}>
+              Back to the last 12 months
+            </Btn>
+          </Card>
+          {toggles}
+        </>
+      ) : (
+        <>
+          <Setup p={p} addTemplate={addTemplate} onNavigate={onNavigate} />
+
+          <Headline p={p} />
+          <Metrics p={p} />
+
+          {toggles}
+
+          <Chart p={p} today={today} horizon={horizon} />
+
+          <div className="mt-3 flex gap-1 rounded-xl bg-slate-800 p-1">
+            {[['cumulative', 'Cumulative'], ['individual', 'Individual']].map(([id, label]) => (
+              <button key={id} onClick={() => setMode(id)}
+                className={`flex-1 rounded-lg py-2 text-sm font-bold transition ${
+                  mode === id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1 px-1 text-[11px] text-slate-600">
+            {mode === 'cumulative'
+              ? `Each ${N.singular} carries the ones before it — what you actually need in the pot by then.`
+              : `Each ${N.singular} judged on its own, as if it were the only one.`}
+          </p>
+
+          <Btn className="mt-4 w-full" onClick={() => setAdding(true)}>+ Add {N.singular}</Btn>
+
+          <MissionList
+            p={p} today={today} filter={filter} setFilter={setFilter} onOpen={setEditing}
+          />
+
+          <Assumptions p={p} prefs={prefs} savePrefs={savePrefs} />
+        </>
+      )}
+
+      <MissionSheet open={adding} onClose={() => setAdding(false)} today={today} />
+      <MissionSheet g={editing} onClose={() => setEditing(null)} today={today} />
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ guards
+
+function NotEnough({ p }) {
+  return (
+    <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
+      <h1 className="text-xl font-extrabold text-slate-100">🎯 Projections</h1>
+      <Card className="mt-4 border-amber-400/30 p-5">
+        <div className="text-3xl">📉</div>
+        <h2 className="mt-2 font-black text-slate-100">Not enough to forecast on yet</h2>
+        <p className="mt-2 text-sm text-slate-400">{p.reason}</p>
+        <p className="mt-3 text-xs text-slate-600">
+          A forecast built on less than {MIN_MONTHS} months would be a guess wearing a chart's
+          clothes. It'll switch on by itself once the history is there.
+        </p>
+      </Card>
+    </div>
+  )
+}
+
+// Things that have to exist before the numbers mean anything.
+function Setup({ p, addTemplate, onNavigate }) {
+  const [busy, setBusy] = useState(false)
+  const missing = []
+
+  if (!p.hasSavingsAccount) {
+    missing.push({
+      id: 'savings',
+      title: 'No savings account yet',
+      body: 'Projections measures every mission against a savings balance you record each month, the same way you record the checking balances.',
+      action: 'Create savings account',
+      run: () => addTemplate({
+        name: 'SAVINGS BALANCE', category: 'Balance', type: 'Balance',
+        accountKind: 'savings', frequency: 'monthly', dueDay: 1, amount: 0,
+      }),
+    })
+  } else if (p.savings == null) {
+    missing.push({
+      id: 'balance',
+      title: 'Savings account has no balance recorded',
+      body: 'Enter it on the Month tab, in the Grouped view, alongside the checking balances.',
+    })
+  }
+
+  if (p.committedDetail.value == null) {
+    missing.push({
+      id: 'contribution',
+      title: 'No savings contribution biller',
+      body: 'A transfer into savings behaves like a bill — due day, autopay, tick it off — but it must be typed Transfer, never Expense, or it inflates every spending figure in the app.',
+      action: 'Create contribution biller',
+      run: () => addTemplate({
+        name: 'SAVINGS CONTRIBUTION', category: 'Transfer', type: 'Transfer',
+        frequency: 'monthly', dueDay: 1, amount: 0,
+      }),
+    })
+  }
+
+  if (p.baselines.unresolved.length) {
+    missing.push({
+      id: 'unresolved',
+      title: `${p.baselines.unresolved.length} live ${p.baselines.unresolved.length === 1 ? 'biller has' : 'billers have'} no usable amount`,
+      body: p.baselines.unresolved.slice(0, 4).map((r) => r.name).join(' · ') +
+        (p.baselines.unresolved.length > 4 ? ` +${p.baselines.unresolved.length - 4} more` : ''),
+      note: 'They are left out of the baselines entirely rather than counted as zero, so capacity is understated until they are set or made dormant.',
+      action: 'Open Bills & Income',
+      run: () => onNavigate?.('templates'),
+    })
+  }
+
+  if (!missing.length) return null
+
+  return (
+    <Card className="mt-4 border-amber-400/30 divide-y divide-slate-800">
+      {missing.map((x) => (
+        <div key={x.id} className="p-4">
+          <div className="text-sm font-black text-amber-300">⚠️ {x.title}</div>
+          <p className="mt-1 text-xs text-slate-400">{x.body}</p>
+          {x.note && <p className="mt-1 text-xs text-slate-600">{x.note}</p>}
+          {x.action && (
+            <Btn tone="dark" className="mt-3 !py-2 text-sm"
+              disabled={busy}
+              onClick={async () => { setBusy(true); try { await x.run() } finally { setBusy(false) } }}>
+              {x.action}
+            </Btn>
+          )}
+        </div>
+      ))}
+    </Card>
+  )
+}
+
+// --------------------------------------------------------------- headline
+
+function Headline({ p }) {
+  const m = p.missions
+  const h = m.headline
+  return (
+    <Card className="mt-4 p-5">
+      <div className="text-xs font-black uppercase tracking-widest text-slate-500">
+        Save this much every month
+      </div>
+      {h == null ? (
+        <>
+          <div className="mt-1 text-4xl font-black text-slate-600">—</div>
+          <p className="mt-1 text-sm text-slate-500">
+            {m.reason || (m.checked === 0
+              ? `No ${N.plural} ticked. Add one and tick it to see the figure.`
+              : `Every ticked ${N.singular} is out of reach — see the list below.`)}
+          </p>
+        </>
+      ) : (
+        <>
+          <div className={`mt-1 font-mono text-4xl font-black ${m.overCapacity ? 'text-amber-300' : 'text-emerald-400'}`}>
+            {fmt(h)}
+          </div>
+          <div className="mt-1 text-sm text-slate-400">
+            covers {m.plan.length} {m.plan.length === 1 ? N.singular : N.plural}
+            {m.unreachable.length > 0 && (
+              <span className="text-red-400"> · {m.unreachable.length} unreachable</span>
+            )}
+          </div>
+          {m.overCapacity && (
+            <p className="mt-2 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-300">
+              Each of these is possible on its own, but not all of them together — {fmt(h)} a month
+              is more than the {fmt(p.rates.maxPossible)} you could manage at your leanest.
+            </p>
+          )}
+        </>
+      )}
+
+      <Explain title="How this is worked out">
+        <Formula>
+          required = (need by that date − savings now) ÷ months until then
+          <br />headline = the largest of those
+        </Formula>
+        <dl className="mt-2 space-y-1">
+          <Row k="Savings now" v={p.savings == null ? '—' : fmt(p.savings)}
+            note={p.savingsAt ? `recorded ${monthLabel(p.savingsAt)}${p.savingsEstimated ? ' · estimated' : ''}` : ''} />
+          <Row k="Mode" v={p.mode === 'cumulative' ? 'Cumulative' : 'Individual'} />
+          <Row k="Ticked" v={`${m.checked}`} />
+          <Row k="Unreachable" v={`${m.unreachable.length}`}
+            note={`more than ${p.rates.maxPossible == null ? 'your maximum' : fmt(p.rates.maxPossible)}/mo would be needed`} />
+        </dl>
+        <p className="mt-2 text-[11px] text-slate-500">
+          Recomputed from the actual savings balance every month, so a month of underpaying simply
+          raises next month's figure. Unreachable {N.plural} are excluded — one fantasy would
+          otherwise dominate the number and make it useless.
+        </p>
+      </Explain>
+    </Card>
+  )
+}
+
+function Metrics({ p }) {
+  const r = p.rates
+  const gap = r.committed != null && p.saved != null ? p.saved - r.committed : null
+  return (
+    <>
+      <Card className="mt-3 grid grid-cols-3 divide-x divide-slate-800 text-center">
+        <Metric label="Committed" value={r.committed} tone="text-sky-300" />
+        <Metric label="Capacity" value={r.capacity} tone={r.capacity >= 0 ? 'text-emerald-400' : 'text-red-400'} signed />
+        <Metric label="Saved" value={p.saved} tone={p.saved >= 0 ? 'text-emerald-400' : 'text-red-400'} signed
+          sub={monthLabel(p.savedMonth)} />
+      </Card>
+      {gap != null && Math.abs(gap) >= 1 && (
+        <p className={`mt-1 px-1 text-[11px] font-bold ${gap < 0 ? 'text-amber-300' : 'text-emerald-400'}`}>
+          {gap < 0
+            ? `${fmt(-gap)} less went in than you committed to last month.`
+            : `${fmt(gap)} more went in than you committed to. `}
+        </p>
+      )}
+
+      <Card className="mt-3 p-4">
+        <Explain title="Where Capacity comes from" open>
+          <Formula>capacity = recurring income − recurring bills − everyday spending</Formula>
+          <dl className="mt-2 space-y-1">
+            <Row k="Recurring income" v={fmt(p.baselines.income)} note="active billers, one-offs excluded" />
+            <Row k="Recurring bills" v={fmtSigned(p.baselines.bills)} />
+            <Row k="Everyday spending" v={p.burn.ok ? `-${fmt(p.burn.value)}` : '—'}
+              note={p.burn.ok ? `${p.burn.months} mo of ${monthLabel(p.burn.from)} → ${monthLabel(p.burn.to)}` : p.burn.reason} />
+            <Row k="= Capacity" v={r.capacity == null ? '—' : fmtSigned(r.capacity)} strong />
+            <Row k="At your leanest" v={r.maxPossible == null ? '—' : fmtSigned(r.maxPossible)}
+              note={r.leanClamped
+                ? "you're already spending less than you ever have"
+                : p.minBurnIsOverride ? 'using your own figure' : 'from your leanest stretches'} />
+          </dl>
+        </Explain>
+      </Card>
+    </>
+  )
+}
+
+function Metric({ label, value, tone, sub, signed = false }) {
+  return (
+    <div className="p-3">
+      <div className={`font-mono font-bold ${value == null ? 'text-slate-600' : tone}`}>
+        {value == null ? '—' : signed ? fmtSigned(value) : fmt(value)}
+      </div>
+      <div className="text-[10px] font-bold uppercase text-slate-500">{label}</div>
+      {sub && <div className="text-[9px] text-slate-600">{sub}</div>}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- toggles
+
+function Toggles({ basis, setBasis, horizon, setHorizon, anchor, onAnchor, today, p }) {
+  const [pick, setPick] = useState(false)
+  const hint = (BASES.find((b) => b.id === basis) || {}).hint
+  return (
+    <div className="mt-4">
+      <div className="mb-1 px-1 text-[10px] font-black uppercase tracking-widest text-slate-500">Basis</div>
+      <div className="flex gap-1 overflow-x-auto rounded-xl bg-slate-800 p-1">
+        {BASES.map((b) => (
+          <button key={b.id}
+            // "Since…" opens the picker first and only switches basis once a
+            // month is actually chosen. Switching on tap stranded anyone who
+            // then cancelled: the basis selected no months, so the screen had
+            // no toggle left to change it back with.
+            onClick={() => (b.id === 'anchor' ? setPick(true) : setBasis(b.id))}
+            className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold transition ${
+              basis === b.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+            {b.id === 'anchor' && anchor ? `Since ${MONTHS[anchor.month - 1]} ${String(anchor.year).slice(2)}` : b.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1 px-1 text-[11px] text-slate-600">
+        {hint} · using {p.window.months.length} month{p.window.months.length === 1 ? '' : 's'}
+        {p.window.months.length > 0 && ` (${monthLabel(p.window.months[0])} → ${monthLabel(p.window.months.at(-1))})`}
+      </p>
+
+      {basis === 'anchor' && (
+        <button onClick={() => setPick(true)} className="mt-1 px-1 text-[11px] font-bold text-sky-400">
+          {anchor ? 'Change the anchor month' : 'Set the anchor month →'}
+        </button>
+      )}
+
+      <div className="mt-3 mb-1 px-1 text-[10px] font-black uppercase tracking-widest text-slate-500">Horizon</div>
+      <div className="flex gap-1 rounded-xl bg-slate-800 p-1">
+        {HORIZONS.map((h) => (
+          <button key={h.id} onClick={() => setHorizon(h.id)}
+            className={`flex-1 rounded-lg py-2 text-xs font-bold transition ${
+              horizon === h.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+            {h.label}
+          </button>
+        ))}
+      </div>
+
+      <AnchorSheet open={pick} onClose={() => setPick(false)} anchor={anchor} today={today}
+        completeList={p.completeList || []}
+        onSave={(v) => { onAnchor(v); setBasis('anchor') }} />
+    </div>
+  )
+}
+
+function AnchorSheet({ open, onClose, anchor, onSave, today, completeList }) {
+  // Default a year back, not to this month. Defaulting to today meant one stray
+  // tap on "Set" chose an anchor with no complete months after it at all.
+  const fallback = addMonths(today.y, today.m, -12)
+  const [y, setY] = useState(anchor?.year || fallback.y)
+  const [m, setM] = useState(anchor?.month || fallback.m)
+  useEffect(() => {
+    if (open) { setY(anchor?.year || fallback.y); setM(anchor?.month || fallback.m) }
+  }, [open])
+  if (!open) return null
+  const years = []
+  for (let k = today.y - 8; k <= today.y; k++) years.push(k)
+
+  // Say up front how much history the choice leaves, and refuse one that leaves
+  // too little, rather than accepting it and showing an empty screen afterwards.
+  const covers = completeList.filter((x) => midx(x.y, x.m) >= midx(y, m)).length
+  const tooShort = covers < 2
+
+  return (
+    <Sheet open={open} onClose={onClose} title="Anchor month">
+      <p className="-mt-2 mb-4 text-sm text-slate-400">
+        The month things changed — a new job, a house sold. Everything from here on is treated as
+        the current regime, and it grows more reliable each month rather than staying at one.
+      </p>
+      <div className="flex gap-2">
+        <select value={m} onChange={(e) => setM(Number(e.target.value))}
+          className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
+          {MONTHS_FULL.map((mo, i) => <option key={mo} value={i + 1}>{mo}</option>)}
+        </select>
+        <select value={y} onChange={(e) => setY(Number(e.target.value))}
+          className="w-28 rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
+          {years.map((yy) => <option key={yy} value={yy}>{yy}</option>)}
+        </select>
+      </div>
+
+      <p className={`mt-2 text-xs font-bold ${tooShort ? 'text-amber-300' : 'text-slate-500'}`}>
+        {tooShort
+          ? `Only ${covers} complete month${covers === 1 ? '' : 's'} since then — not enough to work from. Pick something earlier.`
+          : `Covers ${covers} complete months of history.`}
+      </p>
+
+      <div className="mt-5 flex gap-3">
+        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
+        <Btn className="flex-1" disabled={tooShort}
+          onClick={() => { if (!tooShort) { onSave({ year: y, month: m }); onClose() } }}>
+          Set
+        </Btn>
+      </div>
+    </Sheet>
+  )
+}
+
+// ------------------------------------------------------------------ chart
+
+function Chart({ p, today, horizon }) {
+  const series = p.series
+  if (!series) {
+    return (
+      <Card className="mt-4 p-5 text-center">
+        <div className="text-3xl">🏦</div>
+        <p className="mt-2 text-sm text-slate-400">
+          The chart starts from your savings balance. Record one and it appears.
+        </p>
+      </Card>
+    )
+  }
+
+  const dots = p.missions.rows.filter((g) => g.targetDate)
+  const labels = dotLabels(dots)
+
+  // The y-axis is clamped to something readable. The red boundary may leave the
+  // top of the chart at long horizons -- that is honest, and better than
+  // squashing every mission onto the floor.
+  const yMax = useMemo(() => {
+    const missionMax = Math.max(0, ...dots.map((g) => g.targetAmount))
+    const end = series.at(-1)
+    const raw = Math.max(missionMax * 1.2, (end.green ?? 0) * 1.1, (p.savings || 0) * 1.5, 1000)
+    const step = Math.pow(10, Math.floor(Math.log10(raw))) / 2
+    return Math.ceil(raw / step) * step
+  }, [series, dots, p.savings])
+
+  const data = useMemo(() => series.map((d) => {
+    const g = d.green == null ? null : Math.min(d.green, yMax)
+    const r = d.red == null ? null : Math.min(d.red, yMax)
+    return {
+      ...d,
+      zGreen: g,
+      zBlue: g == null || r == null ? null : Math.max(0, r - g),
+      zRed: r == null ? null : Math.max(0, yMax - r),
+    }
+  }), [series, yMax])
+
+  const ticks = []
+  for (let t = 0; t <= p.horizonMonths; t += 12) ticks.push(t)
+  const shortHistory = p.complete < 24
+
+  return (
+    <Card className="mt-3 p-4">
+      <div className="mb-2 flex flex-wrap gap-3">
+        <Key color={C_GREEN}>On track</Key>
+        <Key color={C_BLUE}>Needs more</Key>
+        <Key color={C_RED}>Out of reach</Key>
+        <Key color={C_SAW}>Forecast</Key>
+      </div>
+
+      <ResponsiveContainer width="100%" height={260}>
+        <ComposedChart data={data} margin={{ top: 18, right: 10, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke="#1e293b" vertical={false} />
+          <XAxis dataKey="t" type="number" domain={[0, p.horizonMonths]} ticks={ticks}
+            tick={tickStyle} tickFormatter={(t) => (t === 0 ? 'now' : `+${Math.round(t / 12)}y`)} />
+          <YAxis domain={[0, yMax]} tick={tickStyle} width={44}
+            tickFormatter={(v) => (v >= 1000 ? `${Math.round(v / 1000)}k` : v)} />
+
+          <Area dataKey="zGreen" stackId="z" stroke="none" fill={C_GREEN} fillOpacity={0.12} isAnimationActive={false} />
+          <Area dataKey="zBlue" stackId="z" stroke="none" fill={C_BLUE} fillOpacity={0.10} isAnimationActive={false} />
+          <Area dataKey="zRed" stackId="z" stroke="none" fill={C_RED} fillOpacity={0.08} isAnimationActive={false} />
+
+          <Line dataKey="green" stroke={C_GREEN} strokeWidth={1.5} dot={false} isAnimationActive={false} />
+          <Line dataKey="red" stroke={C_RED} strokeWidth={1.5} strokeDasharray="5 4" dot={false} isAnimationActive={false} />
+          <Line dataKey="saw" stroke={C_SAW} strokeWidth={2.5} dot={false} isAnimationActive={false}
+            strokeDasharray={horizon === 10 ? '2 3' : undefined} />
+
+          <ReferenceLine x={0} stroke="#475569" />
+          <ReferenceDot x={0} y={p.savings} r={4} fill="#e2e8f0" stroke="none" />
+
+          {dots.map((g) => {
+            const x = Math.max(0, monthsUntil(g.targetDate, today))
+            if (x > p.horizonMonths) return null
+            const over = g.targetAmount > yMax
+            return (
+              <ReferenceDot key={g.id} x={x} y={Math.min(g.targetAmount, yMax)} r={5}
+                fill={g.reachable ? C_GREEN : C_RED} stroke="#0f172a" strokeWidth={1.5}
+                label={{ value: `${labels.get(g.id)}${over ? ' ↑' : ''}`, position: 'top',
+                  fill: g.reachable ? '#a7f3d0' : '#fca5a5', fontSize: 10, fontWeight: 700 }} />
+            )
+          })}
+
+          <Tooltip content={<ChartTip savings={p.savings} />} cursor={{ stroke: '#475569' }} />
+        </ComposedChart>
+      </ResponsiveContainer>
+
+      <div className="mt-2 space-y-1 text-[11px] text-slate-500">
+        <p>
+          Starts from {fmt(p.savings)} today and resets to your real balance every month, so if
+          mission money actually goes out the whole chart re-derives from the truth.
+        </p>
+        {p.burnRange && (
+          <p>
+            For scale: across {p.burnRange.n} six-month stretches your everyday spending has run
+            anywhere from {fmt(p.burnRange.min)} to {fmt(p.burnRange.max)} a month. The forecast
+            line assumes none of that variation.
+          </p>
+        )}
+        {horizon === 10 && (
+          <p className="text-amber-300/80">
+            Ten years is an opinion, not a forecast{shortHistory ? ` — on ${p.complete} months of history` : ''}.
+            Interest isn't modelled anywhere in here, and over a decade that stops being negligible.
+          </p>
+        )}
+      </div>
+    </Card>
+  )
+}
+
+function Key({ color, children }) {
+  return (
+    <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase text-slate-400">
+      <span className="h-2.5 w-2.5 rounded-sm" style={{ background: color }} />{children}
+    </span>
+  )
+}
+
+function ChartTip({ active, payload, savings }) {
+  if (!active || !payload?.length) return null
+  const d = payload[0].payload
+  const line = (color, name, v) => (
+    <div className="flex items-center gap-2">
+      <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: color }} />
+      <span className="text-slate-400">{name}</span>
+      <span className="ml-auto font-mono text-slate-200">{v == null ? '—' : fmt(v)}</span>
+    </div>
+  )
+  return (
+    <div className="min-w-[168px] rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs">
+      <div className="mb-1 font-bold text-slate-300">{monthLabel(d)}</div>
+      {line(C_SAW, 'Forecast', d.saw)}
+      {line(C_GREEN, 'At commitment', d.green)}
+      {line(C_RED, 'At your leanest', d.red)}
+      {d.saw != null && (
+        <div className="mt-1.5 border-t border-slate-800 pt-1.5 font-mono text-slate-400">
+          {fmtSigned(d.saw - savings)} vs today
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------ mission list
+
+const STATUS_PILL = {
+  active: { cls: 'bg-sky-400/15 text-sky-300', label: 'ACTIVE' },
+  achieved: { cls: 'bg-emerald-500/15 text-emerald-400', label: 'ACHIEVED' },
+  lapsed: { cls: 'bg-amber-400/15 text-amber-300', label: 'LAPSED' },
+  abandoned: { cls: 'bg-slate-500/15 text-slate-400', label: 'DROPPED' },
+}
+const FILTERS = [['active', 'Active'], ['achieved', 'Achieved'], ['lapsed', 'Lapsed'], ['abandoned', 'Dropped']]
+
+const PAGE = 20
+
+function MissionList({ p, today, filter, setFilter, onOpen }) {
+  const { missions, saveMission } = useData()
+  const [limit, setLimit] = useState(PAGE)
+  const sentinel = useRef(null)
+
+  const required = useMemo(() => {
+    const m = new Map()
+    for (const r of p.missions.rows) m.set(r.id, r)
+    return m
+  }, [p.missions])
+
+  const counts = useMemo(() => {
+    const c = {}
+    for (const g of missions) c[g.status || 'active'] = (c[g.status || 'active'] || 0) + 1
+    return c
+  }, [missions])
+
+  const list = useMemo(() => missions
+    .filter((g) => (g.status || 'active') === filter)
+    .sort((a, b) => {
+      const av = a.targetDate ? midx(a.targetDate.year, a.targetDate.month) : Infinity
+      const bv = b.targetDate ? midx(b.targetDate.year, b.targetDate.month) : Infinity
+      return av - bv
+    }), [missions, filter])
+
+  useEffect(() => { setLimit(PAGE) }, [filter])
+
+  // Endless scroll: reveal another page whenever the foot of the list appears.
+  useEffect(() => {
+    const el = sentinel.current
+    if (!el) return
+    const io = new IntersectionObserver((e) => {
+      if (e[0].isIntersecting) setLimit((n) => (n < list.length ? n + PAGE : n))
+    }, { rootMargin: '200px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [list.length])
+
+  return (
+    <div className="mt-5">
+      <div className="flex gap-1 overflow-x-auto rounded-xl bg-slate-800 p-1">
+        {FILTERS.map(([id, label]) => (
+          <button key={id} onClick={() => setFilter(id)}
+            className={`shrink-0 rounded-lg px-3 py-2 text-xs font-bold transition ${
+              filter === id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+            {label}{counts[id] ? ` ${counts[id]}` : ''}
+          </button>
+        ))}
+      </div>
+
+      {!list.length ? (
+        <Card className="mt-3 p-5 text-center text-sm text-slate-500">
+          {filter === 'active'
+            ? `No ${N.plural} yet. Add one above.`
+            : `Nothing ${filter === 'abandoned' ? 'dropped' : filter} yet.`}
+        </Card>
+      ) : (
+        <Card className="mt-3 divide-y divide-slate-800">
+          {list.slice(0, limit).map((g) => (
+            <MissionRow key={g.id} g={g} r={required.get(g.id)} today={today}
+              onOpen={onOpen} onToggle={() => saveMission(g, { checked: !g.checked })} />
+          ))}
+        </Card>
+      )}
+      <div ref={sentinel} className="h-1" />
+      {limit < list.length && (
+        <p className="mt-2 text-center text-xs text-slate-600">{list.length - limit} more…</p>
+      )}
+    </div>
+  )
+}
+
+function MissionRow({ g, r, today, onOpen, onToggle }) {
+  const status = g.status || 'active'
+  const pill = STATUS_PILL[status] || STATUS_PILL.active
+  const resolved = status !== 'active'
+  const mo = g.targetDate ? monthsUntil(g.targetDate, today) : null
+
+  return (
+    <div className={`flex items-center ${resolved ? 'opacity-70' : ''}`}>
+      {!resolved && (
+        <button onClick={onToggle} aria-label={g.checked ? 'Untick' : 'Tick'}
+          className={`ml-3 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm font-black transition ${
+            g.checked ? 'bg-emerald-500 text-slate-950' : 'border border-slate-600 text-transparent'}`}>
+          ✓
+        </button>
+      )}
+      <button onClick={() => onOpen(g)} className="min-w-0 flex-1 px-3 py-3 text-left active:bg-slate-800/50">
+        <div className="flex items-center gap-2">
+          <span className={`truncate font-semibold ${status === 'achieved' ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
+            {g.description || 'Untitled'}
+          </span>
+          {resolved && <span className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-black ${pill.cls}`}>{pill.label}</span>}
+        </div>
+        <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
+          <span className="font-mono">{fmt(g.targetAmount)}</span>
+          {g.targetDate && (
+            <span>
+              · {MONTHS[g.targetDate.month - 1]} {g.targetDate.year}
+              {mo != null && !resolved && <span className="text-slate-600"> ({mo <= 0 ? 'this month' : `${mo} mo`})</span>}
+            </span>
+          )}
+        </div>
+        {status === 'lapsed' && (
+          <div className="mt-1 text-[11px] text-amber-300">Date passed without the balance covering it — re-date it or drop it.</div>
+        )}
+      </button>
+      {!resolved && (
+        <div className="mr-3 shrink-0 text-right">
+          {r?.reachable === false ? (
+            <span className="rounded-lg bg-red-500/15 px-2 py-1 text-[10px] font-black text-red-400">OUT OF REACH</span>
+          ) : r && g.checked ? (
+            <>
+              <div className="font-mono text-sm font-bold text-emerald-400">{fmt(r.required)}</div>
+              <div className="text-[9px] font-bold uppercase text-slate-600">per month</div>
+            </>
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MissionSheet({ g, open, onClose, today }) {
+  const { addMission, saveMission, deleteMission } = useData()
+  const isNew = !g
+  const isOpen = isNew ? !!open : !!g
+  const [form, setForm] = useState(null)
+  const [lastKey, setLastKey] = useState(null)
+
+  const key = isNew ? 'new' : g?.id
+  if (isOpen && key !== lastKey) {
+    setLastKey(key)
+    setForm(isNew
+      ? { description: '', targetAmount: '', year: today.y + 1, month: today.m }
+      : { description: g.description || '', targetAmount: g.targetAmount ? Math.abs(g.targetAmount) : '',
+          year: g.targetDate?.year || today.y + 1, month: g.targetDate?.month || today.m })
+  }
+  if (!isOpen && lastKey) setLastKey(null)
+  if (!isOpen || !form) return null
+
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
+  const years = []
+  for (let k = today.y; k <= today.y + 12; k++) years.push(k)
+
+  const save = async () => {
+    const fields = {
+      description: form.description.trim() || 'Untitled',
+      targetAmount: Math.abs(parseAmount(String(form.targetAmount)) ?? 0),
+      targetDate: { year: Number(form.year), month: Number(form.month) },
+    }
+    if (isNew) await addMission(fields)
+    else {
+      // Re-dating a resolved mission puts it back in play, as the spec asks.
+      const moved = g.targetDate?.year !== fields.targetDate.year || g.targetDate?.month !== fields.targetDate.month
+      const revive = moved && g.status !== 'active' && midx(fields.targetDate.year, fields.targetDate.month) >= midx(today.y, today.m)
+      await saveMission(g, revive ? { ...fields, status: 'active', checked: true, resolvedAt: null } : fields)
+    }
+    onClose()
+  }
+
+  return (
+    <Sheet open={isOpen} onClose={onClose} title={isNew ? `New ${N.singular}` : `Edit ${N.singular}`}>
+      <Field label="What is it">
+        <TextInput value={form.description} onChange={(e) => set('description', e.target.value)}
+          placeholder="e.g. Family trip abroad" />
+      </Field>
+
+      <Field label="Target amount">
+        <AmountEditor value={form.targetAmount} onCommit={(v) => set('targetAmount', v)} />
+      </Field>
+
+      <Field label="Target month">
+        <div className="flex gap-2">
+          <select value={form.month} onChange={(e) => set('month', Number(e.target.value))}
+            className="flex-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
+            {MONTHS_FULL.map((mo, i) => <option key={mo} value={i + 1}>{mo}</option>)}
+          </select>
+          <select value={form.year} onChange={(e) => set('year', Number(e.target.value))}
+            className="w-28 rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
+            {years.map((yy) => <option key={yy} value={yy}>{yy}</option>)}
+          </select>
+        </div>
+      </Field>
+
+      {!isNew && g.status === 'active' && (
+        <Btn tone="dark" className="mb-3 w-full"
+          onClick={async () => { await saveMission(g, { status: 'abandoned', checked: false, resolvedAt: Date.now() }); onClose() }}>
+          Drop this {N.singular}
+        </Btn>
+      )}
+      {!isNew && g.status !== 'active' && (
+        <p className="mb-3 rounded-xl bg-slate-800/60 px-4 py-3 text-xs text-slate-400">
+          {g.status === 'achieved'
+            ? 'Achieved — kept as a record of what actually got done. Move the date forward to run it again.'
+            : `Move the target date into the future to put this ${N.singular} back in play.`}
+        </p>
+      )}
+
+      <div className="flex gap-3">
+        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
+        <Btn className="flex-1" onClick={save}>{isNew ? 'Add' : 'Save'}</Btn>
+      </div>
+
+      {!isNew && (
+        <button onClick={async () => { await deleteMission(g); onClose() }}
+          className="mt-4 w-full py-2 text-sm font-bold text-red-400">
+          Delete — for mistakes, not for finished {N.plural}
+        </button>
+      )}
+    </Sheet>
+  )
+}
+
+// ------------------------------------------------------------ assumptions
+
+function Assumptions({ p, prefs, savePrefs }) {
+  const [open, setOpen] = useState(false)
+  const [lean, setLean] = useState(prefs?.minBurnOverride ?? '')
+  useEffect(() => { setLean(prefs?.minBurnOverride ?? '') }, [prefs?.minBurnOverride])
+
+  const b = p.burn
+  return (
+    <Card className="mt-6 p-4">
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between text-left">
+        <span className="text-sm font-black uppercase tracking-wide text-slate-300">🔍 Assumptions</span>
+        <span className="text-slate-500">{open ? '▾' : '▸'}</span>
+      </button>
+      {!open ? (
+        <p className="mt-1 text-xs text-slate-600">Every input behind these numbers, and where it came from.</p>
+      ) : (
+        <div className="mt-3 space-y-4 text-xs">
+          <section>
+            <H>Window</H>
+            <dl className="space-y-1">
+              <Row k="Basis" v={(BASES.find((x) => x.id === p.basis) || {}).label} />
+              <Row k="Months used" v={`${p.window.months.length}`}
+                note={p.window.months.length ? `${monthLabel(p.window.months[0])} → ${monthLabel(p.window.months.at(-1))}` : ''} />
+              <Row k="Complete months on record" v={`${p.complete}`} />
+              <Row k="One-offs in the burn plug" v={p.window.excludeEpisodic ? 'Excluded' : 'Included'} />
+            </dl>
+          </section>
+
+          <section>
+            <H>Everyday spending (the plug)</H>
+            <Formula>
+              untracked = (income − bills) − (balance at the end − balance at the start)
+              <br />burn = untracked ÷ months
+            </Formula>
+            {b.ok ? (
+              <dl className="mt-2 space-y-1">
+                <Row k="Income in window" v={fmt(b.income)} />
+                <Row k="Bills in window" v={fmtSigned(b.bills)} />
+                <Row k="Balance start" v={fmt(b.balanceStart)} note={monthLabel(b.from)} />
+                <Row k="Balance end" v={fmt(b.balanceEnd)} note={monthLabel(b.to)} />
+                <Row k="Accounts counted" v={`${b.accounts}`}
+                  note={b.skippedAccounts.length ? `${b.skippedAccounts.join(', ')} left out` : 'recorded at both ends'} />
+                <Row k="Untracked total" v={fmt(b.untracked)} note={`over ${b.months} months`} />
+                <Row k="= Everyday spending" v={`${fmt(b.value)}/mo`} strong />
+                <Row k="One-off income seen" v={fmt(b.episodicIncome)} />
+                <Row k="One-off bills seen" v={fmtSigned(b.episodicBills)} />
+                {b.estimatedBalances > 0 && (
+                  <Row k="Estimated balances used" v={`${b.estimatedBalances}`}
+                    note="carried forward, not recorded — the burn figure inherits that guess" />
+                )}
+              </dl>
+            ) : <p className="mt-2 text-slate-500">{b.reason}</p>}
+            <p className="mt-2 text-[11px] text-slate-500">
+              Computed once across the whole window, never per month and averaged: bills are often
+              paid before the cash actually leaves, so single months swing wildly and can even come
+              out negative. Card spending is already in the bills as the card payment, so this is
+              debit and cash.
+            </p>
+            <p className="mt-1 text-[11px] text-slate-600">
+              The start and end balances are the first and last months of the window. Where a bank
+              balance is really recorded — start of the month or during it — shifts this figure by
+              a month's worth, so treat it as approximate.
+            </p>
+            {b.ok && b.skippedAccounts.length > 0 && (
+              <p className="mt-1 text-[11px] text-slate-600">
+                Only accounts recorded at <em>both</em> ends of the window count toward the change
+                in balance. A newly opened account would otherwise drop its whole balance into the
+                sum as if that money had appeared from nowhere. It joins in once it has a full
+                window behind it.
+              </p>
+            )}
+          </section>
+
+          <section>
+            <H>At your leanest</H>
+            <p className="mb-2 text-slate-500">
+              This is the figure that lets the app call something impossible, so it should rest on
+              "you have never lived this lean", not a guess. Change it if you disagree.
+            </p>
+            <dl className="space-y-1">
+              <Row k="Leanest quarter of your 6-month stretches"
+                v={p.observedMinBurn.value == null ? '—' : `${fmt(p.observedMinBurn.value)}/mo`}
+                note={p.observedMinBurn.n ? `of ${p.observedMinBurn.n} stretches` : p.observedMinBurn.reason} />
+              {p.observedMinBurn.absoluteMin != null && (
+                <Row k="Single leanest stretch" v={`${fmt(p.observedMinBurn.absoluteMin)}/mo`} />
+              )}
+              <Row k="Your everyday spending now" v={p.burn.ok ? `${fmt(p.burn.value)}/mo` : '—'} />
+              <Row k="In use" v={p.rates.lean == null ? '—' : `${fmt(p.rates.lean)}/mo`}
+                note={p.rates.leanClamped ? 'clamped to today' : p.minBurnIsOverride ? 'your figure' : 'from history'} strong />
+            </dl>
+            {p.rates.leanClamped && (
+              <p className="mt-2 rounded-lg bg-slate-800/60 px-3 py-2 text-[11px] text-slate-400">
+                You are currently spending less than any six-month stretch on record, so today's
+                figure is used instead. Without that, "at your leanest" would come out worse than
+                where you already are.
+              </p>
+            )}
+            <p className="mt-2 text-[11px] text-slate-600">
+              The lower quartile is used rather than the single lowest stretch. One extreme month of
+              bill timing can push a six-month window down to a few hundred dollars of groceries,
+              fuel and everything else, which isn't frugality — it's an artefact. Taking the leanest
+              quarter of stretches keeps the claim honest.
+            </p>
+            <div className="mt-2 flex items-end gap-2">
+              <div className="flex-1">
+                <AmountEditor value={lean} onCommit={(v) => setLean(v)} />
+              </div>
+              <Btn tone="dark" className="!py-2.5 text-xs"
+                onClick={() => savePrefs({ minBurnOverride: parseAmount(String(lean)) ?? null })}>
+                Use this
+              </Btn>
+              {p.minBurnIsOverride && (
+                <Btn tone="dark" className="!py-2.5 text-xs"
+                  onClick={() => { setLean(''); savePrefs({ minBurnOverride: null }) }}>
+                  Reset
+                </Btn>
+              )}
+            </div>
+          </section>
+
+          <section>
+            <H>Committed</H>
+            <dl className="space-y-1">
+              {p.committedDetail.rows.map((r) => (
+                <Row key={r.name} k={r.name} v={r.value == null ? '—' : fmt(r.value)} note={r.how} />
+              ))}
+              {!p.committedDetail.rows.length && <p className="text-slate-500">{p.committedDetail.reason}</p>}
+            </dl>
+          </section>
+
+          <section>
+            <H>Every biller feeding the forecast</H>
+            <p className="mb-2 text-[11px] text-slate-500">
+              Median rather than mean, so one odd month doesn't drag it. Bills that don't arrive
+              monthly are spread across the months they cover — a six-month premium counts as a
+              sixth of itself each month, biweekly pay as 26 packets a year.
+            </p>
+            <div className="divide-y divide-slate-800">
+              {p.baselines.rows.map((r) => (
+                <div key={r.key} className="flex items-baseline gap-2 py-1.5">
+                  <span className="min-w-0 flex-1 truncate text-slate-300">{r.name}</span>
+                  {r.type === 'Transfer' ? (
+                    <span className="shrink-0 text-[11px] text-slate-600">transfer — not counted either way</span>
+                  ) : (
+                    <span className={`shrink-0 font-mono ${r.value == null ? 'text-slate-600' : r.type === 'Income' ? 'text-emerald-400' : 'text-slate-200'}`}>
+                      {r.value == null ? (r.episodic ? 'one-off' : 'no data') : `${fmt(r.value)}/mo`}
+                    </span>
+                  )}
+                  {r.type !== 'Transfer' && r.confidence === 'low' && <Chip tone="amber">thin</Chip>}
+                  {r.method === 'override' && <Chip tone="green">set</Chip>}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section>
+            <H>Rentals</H>
+            <p className="text-[11px] text-slate-500">
+              Rent taken as the highest of the last three actually received, scaled by how much of
+              the time the unit has been let. Averaging the two together understates both. Occupancy
+              always uses the longest history available, whatever basis is selected.
+            </p>
+            <div className="mt-2 divide-y divide-slate-800">
+              {p.baselines.rows.filter((r) => r.rental).map((r) => (
+                <div key={r.key} className="flex items-baseline gap-2 py-1.5">
+                  <span className="min-w-0 flex-1 truncate text-slate-300">{r.name}</span>
+                  <span className="shrink-0 text-[11px] text-slate-500">{r.detail}</span>
+                  <span className="shrink-0 font-mono text-emerald-400">{r.value == null ? '—' : fmt(r.value)}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section>
+            <H>Not modelled</H>
+            <p className="text-[11px] text-slate-500">
+              Interest and investment growth are treated as gravy and left out entirely. Savings is
+              one pot with several markers on it, not per-mission envelopes. Nothing before 2025
+              feeds occupancy yet.
+            </p>
+          </section>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+// ------------------------------------------------------------------ bits
+
+function H({ children }) {
+  return <div className="mb-1.5 text-[10px] font-black uppercase tracking-widest text-slate-500">{children}</div>
+}
+
+function Formula({ children }) {
+  return (
+    <div className="rounded-lg bg-slate-950/60 px-3 py-2 font-mono text-[11px] leading-relaxed text-slate-400">
+      {children}
+    </div>
+  )
+}
+
+function Row({ k, v, note, strong }) {
+  return (
+    <div className="flex items-baseline gap-2">
+      <dt className={`min-w-0 flex-1 truncate ${strong ? 'font-bold text-slate-200' : 'text-slate-400'}`}>{k}</dt>
+      {note && <dd className="shrink-0 text-[10px] text-slate-600">{note}</dd>}
+      <dd className={`shrink-0 font-mono ${strong ? 'font-bold text-slate-100' : 'text-slate-300'}`}>{v}</dd>
+    </div>
+  )
+}
+
+function Explain({ title, children, open: initial = false }) {
+  const [open, setOpen] = useState(initial)
+  return (
+    <div className="mt-3 border-t border-slate-800 pt-3">
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center justify-between text-left">
+        <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">{title}</span>
+        <span className="text-xs text-slate-600">{open ? '▾' : '▸'}</span>
+      </button>
+      {open && <div className="mt-2 text-xs">{children}</div>}
+    </div>
+  )
+}

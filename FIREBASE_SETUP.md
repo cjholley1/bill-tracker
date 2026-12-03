@@ -1,0 +1,49 @@
+# Firebase setup (one time, ~5 minutes)
+
+The app needs a free Firebase project for its database and login. Nothing here
+requires a credit card — the free "Spark" plan covers this app hundreds of
+times over.
+
+## 1. Create the project
+1. Go to https://console.firebase.google.com and sign in with your Google account.
+2. **Create a project** → name it `bill-tracker` → you can turn OFF Google
+   Analytics → Create.
+
+## 2. Turn on email/password login
+1. In the left sidebar: **Build → Authentication → Get started**.
+2. Choose **Email/Password** → enable the first toggle → Save.
+3. Go to the **Users** tab → **Add user** → enter your email + a password.
+   Add a second user for anyone else in the household the same way.
+
+## 3. Create the database
+1. Sidebar: **Build → Firestore Database → Create database**.
+2. Pick the default location (us-central or similar) → **Start in production
+   mode** → Create.
+3. Open the **Rules** tab, replace everything with the contents of
+   [`firestore.rules`](./firestore.rules) from this repo, replace the placeholder with the real sign-in addresses
+   (one per line), and **Publish**. The real addresses stay in the console; do
+   not commit them. These rules are what keep the data private to
+   the two of you.
+
+## 4. Get the web app config
+1. Click the ⚙️ gear (top left) → **Project settings**.
+2. Scroll to **Your apps** → click the `</>` (web) icon → nickname `bill-tracker`
+   → Register (skip hosting).
+3. Copy the `firebaseConfig = { ... }` values it shows into
+   [`src/firebaseConfig.js`](./src/firebaseConfig.js) in this repo.
+
+## 5. Import your data
+From the repo folder, with the seed files present in `seed/`:
+
+```bash
+IMPORT_EMAIL=you@example.com IMPORT_PASSWORD=yourpassword npm run import
+```
+
+## 6. Deploy
+Commit and push. GitHub Actions builds and publishes the app to GitHub Pages
+automatically. First time only: repo **Settings → Pages → Source → GitHub
+Actions**.
+
+## 7. Install on your phone
+Open the app URL in Chrome/Safari on your phone → browser menu → **Add to Home
+Screen**. It installs like a native app.

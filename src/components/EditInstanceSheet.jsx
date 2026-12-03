@@ -1,0 +1,150 @@
+import { useEffect, useState } from 'react'
+import { Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
+import { parseAmount } from '../lib/money'
+import { MONTHS_FULL } from '../lib/dates'
+import { useData } from '../lib/DataContext'
+
+// Edit one month's occurrence of a bill. Amount edits here affect THIS month
+// only and are marked as a user override, so a later template edit can't wipe them.
+export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
+  const { updateInstance, deleteInstance, addAdhoc, templateFor } = useData()
+  const [amount, setAmount] = useState('')
+  const [dueDay, setDueDay] = useState('')
+  const [notes, setNotes] = useState('')
+  const [paid, setPaid] = useState(false)
+  const [adding, setAdding] = useState(false)
+
+  useEffect(() => {
+    if (!inst) return
+    setAmount(String(Math.abs(inst.amount ?? 0)))
+    setDueDay(inst.dueDay ?? '')
+    setNotes(inst.notes || '')
+    setPaid(!!inst.paid)
+    setAdding(false)
+  }, [inst])
+
+  if (!inst) return null
+  const template = templateFor(inst.templateKey)
+
+  const save = async () => {
+    const fields = { notes, paid }
+    const parsed = parseAmount(amount)
+    if (parsed != null) fields.amount = parsed // DataContext applies the sign
+    const d = parseInt(dueDay, 10)
+    if (!Number.isNaN(d) && d >= 1 && d <= 31) fields.dueDay = d
+    else if (dueDay === '') fields.dueDay = null
+    await updateInstance(inst, fields)
+    onClose()
+  }
+
+  return (
+    <Sheet open={!!inst} onClose={onClose} title={inst.name}>
+      <div className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
+        {inst.category} · {MONTHS_FULL[inst.month - 1]} {inst.year} only
+        {inst.adhoc && <span className="ml-2 text-slate-400">· one-off</span>}
+        {inst.isCredit && <span className="ml-2 text-emerald-400">· credit</span>}
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label={inst.isCredit ? 'Credit amount' : inst.type === 'Income' ? 'Amount received' : 'Amount'}>
+          <AmountEditor value={amount} onCommit={setAmount} />
+        </Field>
+        <Field label="Day of month">
+          <TextInput inputMode="numeric" value={dueDay} onChange={(e) => setDueDay(e.target.value)} placeholder="—" />
+        </Field>
+      </div>
+      <Field label="Notes">
+        <TextInput value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="optional" />
+      </Field>
+      <div className="mb-4 rounded-xl bg-slate-800/60 px-4 py-2">
+        <Toggle checked={paid} onChange={setPaid} label={inst.type === 'Income' ? 'Received' : 'Paid'} />
+      </div>
+
+      <div className="flex gap-3">
+        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
+        <Btn className="flex-1" onClick={save}>Save</Btn>
+      </div>
+
+      {template && !adding && (
+        <button onClick={() => setAdding(true)} className="mt-4 w-full text-center text-sm font-bold text-sky-400">
+          + Add an extra charge or credit for this bill →
+        </button>
+      )}
+      {adding && template && (
+        <AdhocForm
+          template={template} y={inst.year} m={inst.month}
+          onDone={() => { setAdding(false); onClose() }}
+          onCancel={() => setAdding(false)}
+          addAdhoc={addAdhoc}
+        />
+      )}
+
+      {inst.adhoc && (
+        <button
+          onClick={async () => { await deleteInstance(inst); onClose() }}
+          className="mt-4 w-full text-center text-sm font-bold text-red-400">
+          Delete this one-off entry
+        </button>
+      )}
+
+      {onEditTemplate && !inst.adhoc && (
+        <button onClick={() => onEditTemplate(inst.templateKey)} className="mt-4 w-full text-center text-sm font-bold text-sky-400">
+          Edit recurring bill (all future months) →
+        </button>
+      )}
+    </Sheet>
+  )
+}
+
+// An extra charge or a credit against a bill in one month -- e.g. a seasonal
+// insurance adjustment, or a refund.
+function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
+  const [amount, setAmount] = useState('')
+  const [day, setDay] = useState('')
+  const [notes, setNotes] = useState('')
+  const [isCredit, setIsCredit] = useState(false)
+
+  const submit = async () => {
+    const amt = parseAmount(amount)
+    if (amt == null || !amt) return
+    const d = parseInt(day, 10)
+    await addAdhoc(template, y, m, {
+      amount: Math.abs(amt),
+      dueDay: !Number.isNaN(d) && d >= 1 && d <= 31 ? d : null,
+      notes, isCredit,
+    })
+    onDone()
+  }
+
+  return (
+    <div className="mt-4 rounded-xl border border-slate-700 bg-slate-800/40 p-4">
+      <div className="mb-3 text-xs font-black uppercase tracking-widest text-slate-400">
+        Extra entry · {MONTHS_FULL[m - 1]} {y}
+      </div>
+      <div className="mb-3 flex gap-1 rounded-xl bg-slate-800 p-1">
+        {[[false, 'Extra charge'], [true, 'Credit / refund']].map(([v, label]) => (
+          <button key={String(v)} onClick={() => setIsCredit(v)}
+            className={`flex-1 rounded-lg py-2 text-xs font-bold ${
+              isCredit === v ? (v ? 'bg-emerald-500 text-slate-950' : 'bg-slate-600 text-slate-100') : 'text-slate-400'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Amount">
+          <AmountEditor value={amount} onCommit={setAmount} />
+        </Field>
+        <Field label="Day">
+          <TextInput inputMode="numeric" value={day} onChange={(e) => setDay(e.target.value)} placeholder="—" />
+        </Field>
+      </div>
+      <Field label="Note (what was it?)">
+        <TextInput value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. bikes back to full coverage" />
+      </Field>
+      <div className="flex gap-3">
+        <Btn tone="dark" className="flex-1" onClick={onCancel}>Cancel</Btn>
+        <Btn className="flex-1" onClick={submit}>Add</Btn>
+      </div>
+    </div>
+  )
+}

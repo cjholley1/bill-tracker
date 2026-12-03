@@ -1,0 +1,17 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Household allowlist. This file is a TEMPLATE: the real addresses live
+    // only in the Firebase console (Firestore -> Rules), never in this repo.
+    // Replace the placeholder there, one address per line.
+    function isHousehold() {
+      return request.auth != null &&
+        request.auth.token.email in [
+          'you@example.com'
+        ];
+    }
+    match /{document=**} {
+      allow read, write: if isHousehold();
+    }
+  }
+}
