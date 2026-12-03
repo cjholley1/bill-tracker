@@ -845,10 +845,12 @@ export function MissionSheet({ g, open, onClose, today }) {
   const isOpen = isNew ? !!open : !!g
   const [form, setForm] = useState(null)
   const [lastKey, setLastKey] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   const key = isNew ? 'new' : g?.id
   if (isOpen && key !== lastKey) {
     setLastKey(key)
+    setConfirmDelete(false)
     setForm(isNew
       ? { description: '', targetAmount: '', year: today.y + 1, month: today.m }
       : { description: g.description || '', targetAmount: g.targetAmount ? Math.abs(g.targetAmount) : '',
@@ -931,9 +933,14 @@ export function MissionSheet({ g, open, onClose, today }) {
       </div>
 
       {!isNew && (
-        <button onClick={async () => { await deleteMission(g); onClose() }}
-          className="mt-4 w-full py-2 text-sm font-bold text-red-400">
-          Delete — for mistakes, not for finished {N.plural}
+        <button
+          onClick={async () => {
+            if (!confirmDelete) { setConfirmDelete(true); return }
+            await deleteMission(g)
+            onClose()
+          }}
+          className={`mt-4 w-full py-2 text-sm font-bold ${confirmDelete ? 'rounded-xl bg-red-500/15 text-red-300' : 'text-red-400'}`}>
+          {confirmDelete ? `Tap again to delete this ${N.singular}` : `Delete — for mistakes, not for finished ${N.plural}`}
         </button>
       )}
     </Sheet>

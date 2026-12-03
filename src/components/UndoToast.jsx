@@ -36,6 +36,13 @@ export function UndoToast() {
     setPhase('idle')
   }, [undoAction])
 
+  // Another write retired the action while the bar was up and idle (or showing
+  // a failed undo): take the bar down so its Undo cannot be mistaken for the
+  // newer change. A finished or in-flight undo clears the action itself.
+  useEffect(() => {
+    if (!undoAction && item && (phase === 'idle' || phase === 'error')) dismiss()
+  }, [undoAction, item, phase, dismiss])
+
   useEffect(() => {
     if (!item) { setVisible(false); return }
     const raf = requestAnimationFrame(() => setVisible(true))

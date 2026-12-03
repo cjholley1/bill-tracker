@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
 import { parseAmount } from '../lib/money'
-import { MONTHS_FULL } from '../lib/dates'
+import { MONTHS_FULL, cmpMonth, todayParts } from '../lib/dates'
 import { useData } from '../lib/DataContext'
 
 // Edit one month's occurrence of a bill. Amount edits here affect THIS month
-// only and are marked as a user override, so a later template edit can't wipe them.
+// only. A changed amount, day or paid mark is marked as a user override, so a
+// later template edit can't wipe it; a note alone is not.
 export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   const { updateInstance, deleteInstance, addAdhoc, templateFor } = useData()
   const [amount, setAmount] = useState('')
@@ -25,6 +26,11 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
 
   if (!inst) return null
   const template = templateFor(inst.templateKey)
+  // A leftover row of a dormant bill can be removed by hand, but only this
+  // month's or a later one: past months are history and nothing rebuilds them.
+  const now = todayParts()
+  const removableLeftover = !inst.adhoc && !inst.paid && template && template.active === false &&
+    cmpMonth(inst.year, inst.month, now.y, now.m) >= 0
 
   const save = async () => {
     const fields = { notes, paid }
@@ -84,6 +90,14 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
           onClick={async () => { await deleteInstance(inst); onClose() }}
           className="mt-4 w-full text-center text-sm font-bold text-red-400">
           Delete this one-off entry
+        </button>
+      )}
+
+      {removableLeftover && (
+        <button
+          onClick={async () => { await deleteInstance(inst); onClose() }}
+          className="mt-4 w-full text-center text-sm font-bold text-red-400">
+          This bill is dormant. Remove this month's entry
         </button>
       )}
 

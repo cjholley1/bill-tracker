@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth'
-import { collection, doc, onSnapshot, setDoc, updateDoc, writeBatch, deleteDoc } from 'firebase/firestore'
+import { collection, doc, onSnapshot, setDoc, updateDoc, writeBatch, deleteDoc, deleteField } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import { monthKey, todayParts, cmpMonth, addMonths } from './dates'
 import { occurrencesIn, advanceNextDue, instanceId, adhocInstanceId, isAdhoc, isIntervalFreq } from './frequency'
 import { accountKindOf, isContribution, midx } from './projections'
 import { configureCategories } from './status'
 import { needsAmountList } from './calc'
+import { signed, templateChanges, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, planInstanceEdit, withoutId } from './writeGuards'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -31,14 +32,12 @@ async function commitAll(ops) {
   }
 }
 
-// Expenses are stored negative, income/balances positive. Enforced at every
-// write so a single bad row can never flip a month's net again.
-export function signed(type, amount) {
-  const n = Number(amount) || 0
-  if (type === 'Expense') return -Math.abs(n)
-  if (type === 'Income' || type === 'Balance') return Math.abs(n)
-  return n // Transfer may legitimately be either direction
-}
+export { signed }
+
+// What to write to put fields back as they were. A field the document never
+// had is removed again rather than stored as null.
+const restoreOf = (obj, keys) =>
+  Object.fromEntries(keys.map((k) => [k, obj[k] === undefined ? deleteField() : obj[k]]))
 
 export function DataProvider({ children }) {
   const [user, setUser] = useState(undefined) // undefined = still resolving
@@ -262,14 +261,12 @@ export function DataProvider({ children }) {
   useEffect(() => {
     if (!ready || !prefs.autoMarkAutopay) return
     const t = todayParts()
-    const due = instances.filter((i) =>
-      i.year === t.y && i.month === t.m && i.type === 'Expense' &&
-      i.autopay && !i.paid && !i.userOverride &&      // <-- respects a manual un-pay
-      i.dueDay != null && i.dueDay < t.day && i.amount)
+    const dormant = new Set(templates.filter((x) => !x.active).map((x) => x.key))
+    const due = instances.filter((i) => autoMarkable(i, t, dormant))
     if (!due.length) return
     commitAll(due.map((i) => (b) => b.update(doc(db, 'instances', i.id), { paid: true })))
       .catch((e) => console.error('auto-mark failed', e))
-  }, [ready, instances, prefs])
+  }, [ready, instances, prefs, templates])
 
   // ---- resolve missions whose target month has gone by --------------------
   // A mission un-checks itself once its date passes, and settles to achieved or
@@ -315,14 +312,16 @@ export function DataProvider({ children }) {
   }, [ready, missions, savingsAt])
 
   // ---------------------------------------------------------------- actions
-  // userOverride records that a human made this decision, so the autopay
-  // sweeper never fights the user by flipping it straight back.
+  const clearUndo = useCallback(() => setUndoAction(null), [])
+  // userOverride records that a human decided an amount, due day or paid mark,
+  // so the autopay sweeper and template edits never fight the user. Undo puts
+  // back both the paid mark and the flag as they were.
   const setPaid = useCallback(async (inst, paid) => {
     await updateDoc(doc(db, 'instances', inst.id), { paid, userOverride: true })
     setUndoAction({
       label: `${paid ? 'Marked paid' : 'Marked unpaid'}: ${inst.name}`,
       at: Date.now(),
-      undo: () => updateDoc(doc(db, 'instances', inst.id), { paid: !paid, userOverride: true }),
+      undo: () => updateDoc(doc(db, 'instances', inst.id), restoreOf(inst, ['paid', 'userOverride'])),
     })
     // Interval bills advance their own schedule: record this payment and the
     // next occurrence moves forward by the interval.
@@ -334,10 +333,11 @@ export function DataProvider({ children }) {
   }, [templateFor])
 
   const updateInstance = useCallback(async (inst, fields) => {
-    const next = { ...fields, userOverride: true }
-    // A figure the user typed is recorded, not presumed -- drop the estimate mark.
-    if ('amount' in fields) { next.amount = signed(inst.type, fields.amount); next.estimated = false }
-    const before = Object.fromEntries(Object.keys(next).map((k) => [k, inst[k] ?? null]))
+    // Only what differs is written; a save with nothing different writes nothing.
+    // The override flag is set only when an amount, due day or paid mark changed.
+    const next = planInstanceEdit(inst, fields)
+    if (!Object.keys(next).length) return
+    const before = restoreOf(inst, Object.keys(next))
     await updateDoc(doc(db, 'instances', inst.id), next)
     setUndoAction({
       label: `Edited ${inst.name}`,
@@ -363,15 +363,21 @@ export function DataProvider({ children }) {
     return id
   }, [])
 
+  const activeIntent = useRef(new Map())
   const saveTemplate = useCallback(async (t, fields) => {
     const today = todayParts()
     // Only submit fields that actually changed. The old code always wrote the
     // whole form, so flipping one toggle silently reset every per-month amount
-    // the user had typed for the rest of the year.
-    const changed = Object.fromEntries(
-      Object.entries(fields).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(t[k] ?? null)))
+    // the user had typed for the rest of the year. The amount is compared as it
+    // would be stored (expenses are negative; the form shows it without a sign).
+    const changed = templateChanges(t, fields)
     if (!Object.keys(changed).length) return
-    if ('amount' in changed) changed.amount = signed(changed.type || t.type, changed.amount)
+    // The newest live/dormant choice for this bill. A slower earlier call checks
+    // it before deleting anything, so a quick second tap wins.
+    if ('active' in changed) activeIntent.current.set(t.id, !!changed.active)
+    // Whatever toast is up belongs to an earlier action; this one sets its own
+    // (going dormant) or has no undo.
+    clearUndo()
 
     await updateDoc(doc(db, 'templates', t.id), changed)
 
@@ -380,11 +386,43 @@ export function DataProvider({ children }) {
       i.templateKey === t.key && !i.paid && !isAdhoc(i.id) &&
       cmpMonth(i.year, i.month, today.y, today.m) >= 0)
 
+    // The figures the app itself could have put in a row of this bill: the
+    // template's own, its history-based one, and (only when the template has no
+    // figure, so rows were filled from history) any earlier month's actual.
+    const pastRows = t.amount ? [] : instances.filter((i) =>
+      i.templateKey === t.key && cmpMonth(i.year, i.month, today.y, today.m) <= 0)
+    const appFigures = (i) => [signed(t.type, t.amount), signed(t.type, effectiveAmount(t)), ...earlierFigures(i, pastRows)]
+
     if (changed.active === false) {
-      // Going dormant: clear unpaid FUTURE rows, leave the current month alone.
+      if (activeIntent.current.get(t.id) !== false) return // made live again meanwhile
+      // Going dormant: clear the unpaid FUTURE rows the app itself would put
+      // back, leave the current month alone, and keep any row that carries
+      // something the user entered. The removed rows are kept for Undo.
+      const removed = []
+      let kept = 0
       for (const i of affected) {
-        if (cmpMonth(i.year, i.month, today.y, today.m) > 0) ops.push((b) => b.delete(doc(db, 'instances', i.id)))
+        if (cmpMonth(i.year, i.month, today.y, today.m) <= 0) continue
+        if (dormantRemovable(i, 'amount' in changed ? [...appFigures(i), changed.amount] : appFigures(i))) {
+          removed.push(i)
+          ops.push((b) => b.delete(doc(db, 'instances', i.id)))
+        } else kept++
       }
+      if (ops.length) await commitAll(ops)
+      if (activeIntent.current.get(t.id) !== false) {
+        // Made live again while the delete was in flight: put the rows back
+        // exactly, and leave no "made dormant" toast on a live bill.
+        if (removed.length) await commitAll(removed.map((i) => (b) => b.set(doc(db, 'instances', i.id), withoutId(i))))
+        return
+      }
+      setUndoAction({
+        label: `Made dormant: ${t.name}${kept ? ` (kept ${kept} edited)` : ''}`,
+        at: Date.now(),
+        undo: () => commitAll([
+          ...removed.map((i) => (b) => b.set(doc(db, 'instances', i.id), withoutId(i))),
+          (b) => b.update(doc(db, 'templates', t.id), restoreOf(t, Object.keys(changed))),
+        ]),
+      })
+      return
     } else {
       const propagate = {}
       for (const f of ['name', 'category', 'type', 'dueLabel', 'autopay']) {
@@ -392,17 +430,18 @@ export function DataProvider({ children }) {
       }
       for (const i of affected) {
         const patch = { ...propagate }
-        // An amount the user typed for a specific month is theirs -- a template
-        // edit must never overwrite it.
-        if ('amount' in changed && !i.userOverride) patch.amount = signed(changed.type || t.type, changed.amount)
+        // A figure that belongs to one month (typed, imported, or annotated) is
+        // that month's record -- a template edit must never overwrite it.
+        if ('amount' in changed && amountFollowsTemplate(i, appFigures(i))) patch.amount = signed(changed.type || t.type, changed.amount)
         if ('dueDay' in changed && !i.userOverride) patch.dueDay = changed.dueDay
         if (Object.keys(patch).length) ops.push((b) => b.update(doc(db, 'instances', i.id), patch))
       }
     }
     if (ops.length) await commitAll(ops)
-  }, [instances])
+  }, [instances, effectiveAmount, clearUndo])
 
   const addTemplate = useCallback(async (fields) => {
+    clearUndo()
     let key = fields.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 56)
     if (templates.some((t) => t.key === key)) key = `${key}-${Math.floor(Math.random() * 1e4)}`
     const maxSort = Math.max(0, ...templates.map((t) => t.sortOrder ?? 0))
@@ -413,7 +452,7 @@ export function DataProvider({ children }) {
       sortOrder: maxSort + 1, ...fields, amount: signed(type, fields.amount ?? 0),
     })
     return key
-  }, [templates])
+  }, [templates, clearUndo])
 
   const setDormant = useCallback((t, dormant) => saveTemplate(t, { active: !dormant }), [saveTemplate])
 
@@ -441,15 +480,29 @@ export function DataProvider({ children }) {
   const deleteMission = useCallback(async (g) => {
     await deleteDoc(doc(db, 'missions', g.id))
     setUndoAction({ label: `Deleted ${g.description}`, at: Date.now(),
-      undo: () => setDoc(doc(db, 'missions', g.id), { ...g, id: undefined }) })
+      undo: () => setDoc(doc(db, 'missions', g.id), withoutId(g)) })
   }, [])
 
-  const saveProperty = useCallback((id, fields) => setDoc(doc(db, 'properties', id), fields, { merge: true }), [])
-  const savePlan = useCallback((fields) => setDoc(doc(db, 'settings', 'plan'), fields, { merge: true }), [])
-  const savePrefs = useCallback((fields) => setDoc(doc(db, 'settings', 'prefs'), fields, { merge: true }), [])
-  const deleteInstance = useCallback((inst) => deleteDoc(doc(db, 'instances', inst.id)), [])
+  // These writes have no undo of their own. They retire any toast still up so
+  // its Undo cannot be mistaken for this change.
+  const saveProperty = useCallback((id, fields) => {
+    clearUndo()
+    return setDoc(doc(db, 'properties', id), fields, { merge: true })
+  }, [clearUndo])
+  const savePlan = useCallback((fields) => {
+    clearUndo()
+    return setDoc(doc(db, 'settings', 'plan'), fields, { merge: true })
+  }, [clearUndo])
+  const savePrefs = useCallback((fields) => {
+    clearUndo()
+    return setDoc(doc(db, 'settings', 'prefs'), fields, { merge: true })
+  }, [clearUndo])
+  const deleteInstance = useCallback(async (inst) => {
+    await deleteDoc(doc(db, 'instances', inst.id))
+    setUndoAction({ label: `Deleted: ${inst.name}`, at: Date.now(),
+      undo: () => setDoc(doc(db, 'instances', inst.id), withoutId(inst)) })
+  }, [])
   const signOut = () => fbSignOut(auth)
-  const clearUndo = useCallback(() => setUndoAction(null), [])
 
   const value = useMemo(() => ({
     user, ready, error,
