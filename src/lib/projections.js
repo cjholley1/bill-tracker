@@ -12,13 +12,23 @@
 
 import { addMonths, monthKey, trailingMonths } from './dates'
 import { PROPERTY_CATEGORIES } from './status'
+import { dollars } from './money'
 
 export const ITEM_NOUN = {
   singular: 'mission', plural: 'missions', Singular: 'Mission', Plural: 'Missions',
 }
 
+// A monthly line that appeared in fewer than this share of the months it could
+// have is sparse: it is forecast at what it actually averaged (see billerBaseline).
+// At or above it the line is regular, and keeps its usual amount x its share.
+export const SPARSE_BELOW = 0.5
+
 // Minimum complete months of history before any forecast is offered.
 export const MIN_MONTHS = 6
+
+// Where the Projections screen remembers the chosen basis. The Spending Plan
+// reads it too, so both tabs work from the same months.
+export const BASIS_KEY = 'bt.projBasis'
 
 // ---------------------------------------------------------------- primitives
 
@@ -51,6 +61,30 @@ export const RATE_PER_MONTH = {
 }
 
 export const freqOf = (t) => t.frequency || 'monthly'
+
+// "The current value you entered" is the amount of ONE payment, the same thing
+// the bill's own amount holds. A bill paid every month is its own monthly
+// figure; a premium paid every six months is a sixth of itself a month. Reading
+// a six-month premium as a monthly cost overstates the bill six times over.
+// A schedule with no year-round rate (one-off, "when I say") is left as typed.
+export const paysMonthly = (t) => (RATE_PER_MONTH[freqOf(t)] ?? 1) === 1
+// How the forecast uses the "current value" typed on a bill. The bill sheet
+// takes its label, note and badge from this one answer, and a test holds it to
+// the maths below for every kind of bill, so the sheet cannot promise what the
+// maths does not do.
+//   'payment'  one payment, turned into a monthly figure by its schedule (billerBaseline)
+//   'month'    the monthly figure (billerBaseline; rentalBaseline, whatever the schedule)
+//   'oneoff'   not used: One-off keeps the bill out of the forecast (billerBaseline)
+//   'amount'   not used: a transfer with a usual amount commits that amount (committedFrom)
+export function currentValueUse(t) {
+  if (isContribution(t) && t.amount) return 'amount'
+  if (isRental(t)) return 'month'
+  if (t.episodic === true) return 'oneoff'
+  return paysMonthly(t) ? 'month' : 'payment'
+}
+export function overrideMonthly(t) {
+  return round2(Math.abs(Number(t.currentOverride)) * (RATE_PER_MONTH[freqOf(t)] ?? 1))
+}
 
 /**
  * Excluded from monthly baselines, still counted in actual history (and so
@@ -106,6 +140,25 @@ export function balanceAt(instances, y, m, kind = null, kindByKey = null) {
     any = true
   }
   return any ? round2(sum) : null
+}
+
+/**
+ * The savings balance in one month, and whether it is only a guess. The app
+ * fills a month's balance in from the month before (plus any contribution ticked
+ * paid) when the user has not typed it, and stamps that row `estimated`. A month
+ * that holds any estimated savings row is estimated as a whole. Null when the
+ * month holds no savings balance at all.
+ */
+export function savingsReading(instances, y, m, kinds) {
+  let sum = 0, any = false, estimated = false
+  for (const i of instances) {
+    if (i.type !== 'Balance' || i.year !== y || i.month !== m || !i.amount) continue
+    if (kinds.get(i.templateKey) !== 'savings') continue
+    sum += Math.abs(i.amount)
+    any = true
+    if (i.estimated) estimated = true
+  }
+  return any ? { value: round2(sum), estimated } : null
 }
 
 /** The accounts carrying a recorded balance in one month. */
@@ -176,33 +229,79 @@ const inWindow = (months) => {
 }
 
 /**
+ * How often a monthly bill has actually shown up. Months in the window that
+ * hold nothing recorded at all say nothing either way, so they are left out of
+ * the count, and so are the months before the bill's first row: a bill created
+ * in month ten has not "missed" nine months.
+ *
+ * A third paycheck slot, a refund, a once-a-year premium all have the same
+ * signature here: a usual amount that appears in a few months of the window.
+ * Counting that amount in full every month is what overstated capacity.
+ */
+function appearance(t, instances, months, appearedIn) {
+  const inWin = inWindow(months)
+  const recorded = new Set()
+  let firstRow = Infinity
+  for (const i of instances) {
+    if (i.templateKey === t.key) firstRow = Math.min(firstRow, midx(i.year, i.month))
+    if (i.type !== 'Balance' && i.amount && inWin(i)) recorded.add(midx(i.year, i.month))
+  }
+  const eligible = [...recorded].filter((k) => k >= firstRow).length
+  return { appeared: appearedIn.size, of: Math.max(eligible, appearedIn.size) }
+}
+
+/**
  * One biller's monthly baseline.
  *
  * Median, not mean: with n around 12 a single anomalous month drags a mean
  * badly and the median ignores it. Fewer than 3 observations falls back to the
  * most recent value, flagged low-confidence. A `currentOverride` beats both --
  * a known present fact beats inference from history.
+ *
+ * A bill with no frequency set (or 'monthly') is expected every month, so its
+ * usual amount is multiplied by the share of months it really appeared in: a
+ * $900 premium seen once in a twelve-month window counts as $75 a month, not
+ * $900. Bills with a declared interval are already spread by their rate. A
+ * savings contribution is a plan, not a bill, so it is left alone.
+ *
+ * Where sparse ends and regular begins: a monthly line that appeared in fewer
+ * than SPARSE_BELOW (half) of the months it could have is sparse and is forecast
+ * at the sum of its amounts over those eligible months. At half or more it is
+ * regular and keeps the usual amount x share above. A regular line has a usual
+ * month for the median to find; a sparse one does not, and a median (or "latest")
+ * of a few lumps is order-dependent and far from what the line actually did.
  */
 export function billerBaseline(t, instances, months) {
+  const oneOff = { value: null, method: 'episodic', n: null, confidence: 'n/a',
+    reason: 'One-off — excluded from the monthly baseline', detail: 'Counted in history, not in the forecast' }
+  // The One-off toggle comes first: it says "never treated as a monthly
+  // figure", and a current value typed on the same bill must not put it back
+  // in. A schedule with no rate (one-off, "when I say") still takes a typed
+  // value, as it always has: that is the only way such a bill is counted.
+  if (t.episodic === true) return oneOff
   if (t.currentOverride != null && t.currentOverride !== '') {
     return {
-      value: Math.abs(Number(t.currentOverride)), method: 'override', n: null,
-      confidence: 'stated', detail: 'Current value you entered, overriding history',
+      value: overrideMonthly(t), method: 'override', n: null, confidence: 'stated',
+      detail: paysMonthly(t) ? 'Current value you entered, overriding history'
+        : 'Current payment you entered, turned into a monthly figure by its schedule',
     }
   }
-  if (isEpisodic(t)) {
-    return { value: null, method: 'episodic', n: null, confidence: 'n/a',
-      reason: 'One-off — excluded from the monthly baseline', detail: 'Counted in history, not in the forecast' }
-  }
+  if (isEpisodic(t)) return oneOff
 
   const has = inWindow(months)
-  const obs = []
+  const seen = []                           // { a: amount, k: month index }
+  const appearedIn = new Set()
   for (const i of instances) {
     if (i.templateKey !== t.key || !has(i)) continue
     if (i.adhoc || i.isCredit) continue     // extras and refunds are not the recurring figure
     if (!i.amount) continue
-    obs.push(Math.abs(i.amount))
+    seen.push({ a: Math.abs(i.amount), k: midx(i.year, i.month) })
+    appearedIn.add(midx(i.year, i.month))
   }
+  // Oldest month first, so "the most recent value" means the latest month and
+  // not whichever row the ledger happened to list last.
+  seen.sort((x, y) => x.k - y.k)
+  const obs = seen.map((x) => x.a)
 
   const rate = RATE_PER_MONTH[freqOf(t)]
   if (!obs.length) {
@@ -215,17 +314,53 @@ export function billerBaseline(t, instances, months) {
       reason: 'No recorded amounts in this window' }
   }
 
+  const spread = freqOf(t) === 'monthly' && !isContribution(t)
+    ? appearance(t, instances, months, appearedIn) : null
+  const share = spread ? spread.appeared / spread.of : 1
+  const irregular = share < SPARSE_BELOW
+
+  // A sparse line has no "usual" month to take a median of: a 19,000 refund and a
+  // 500 one are both what the line did. What it averaged is the honest forecast,
+  // the sum of its amounts over the months it could have appeared in. That is a
+  // sum, so it does not care which amount came first (the old "latest x share"
+  // gave 83 a month for 19,000 then 500 and 3,167 for 500 then 19,000; the
+  // average is 1,625 either way over 12 months).
+  if (irregular) {
+    const sum = obs.reduce((s, x) => s + x, 0)
+    return {
+      value: round2(sum / spread.of), method: 'average', n: obs.length, rate,
+      per: round2(sum / obs.length),
+      share: round2(share), appeared: spread.appeared, of: spread.of,
+      confidence: 'low',
+      detail: `Appeared in ${spread.appeared} of ${spread.of} months: ${obs.length === 1 ? 'its amount' : `its ${obs.length} amounts, summed,`} spread over all ${spread.of} — set a frequency, or tick One-off`,
+    }
+  }
+
   const per = obs.length >= 3 ? median(obs) : obs[obs.length - 1]
+  let detail = obs.length >= 3
+    ? `Median of ${obs.length} amounts${rate !== 1 ? `, × ${round2(rate)}/mo` : ''}`
+    : `Only ${obs.length} observation${obs.length === 1 ? '' : 's'} — using the most recent`
+  if (share < 1) {
+    detail += ` × appeared in ${spread.appeared} of ${spread.of} months`
+  }
   return {
-    value: round2(per * rate),
+    value: round2(per * rate * share),
     method: obs.length >= 3 ? 'median' : 'latest',
     n: obs.length, rate, per: round2(per),
+    share: round2(share), appeared: spread?.appeared ?? null, of: spread?.of ?? null,
     confidence: obs.length >= 3 ? 'ok' : 'low',
-    detail: obs.length >= 3
-      ? `Median of ${obs.length} amounts${rate !== 1 ? `, × ${round2(rate)}/mo` : ''}`
-      : `Only ${obs.length} observation${obs.length === 1 ? '' : 's'} — using the most recent`,
+    detail,
   }
 }
+
+/**
+ * Rent actually received. A row counts when it has an amount AND is ticked
+ * received. The app fills every month's rent in at the expected figure, unticked,
+ * so an amount alone only says what was expected. Looked at from a closed month,
+ * an unticked rent is one that never arrived (or was never confirmed): counting
+ * it makes a vacant unit read as let.
+ */
+export const rentReceived = (i) => !!i.amount && !!i.paid
 
 /**
  * Rental income: ratchet x occupancy.
@@ -236,8 +371,20 @@ export function billerBaseline(t, instances, months) {
  * the last three payments actually received, and scale it by how much of the
  * time the unit has been let.
  *
- * Occupancy is the one figure that genuinely wants years, so it always uses the
- * longest history available regardless of which basis is selected.
+ * Neither figure looks at the selected basis. The ratchet is the last three
+ * payments in all history, so a unit that has been empty for the whole of a 3m or
+ * 6m basis still has a rent to forecast (its vacancy is what occupancy is for).
+ * Occupancy is the one figure that genuinely wants years, so it counts every
+ * complete month on record from the unit's first row on. A month with no row at
+ * all is an empty month, not a missing one: the spreadsheet import skipped zero
+ * and blank cells, so the vacancies from before the app have no rows. Counting
+ * only the rows that exist read every unit as let in the years that were never
+ * imported.
+ *
+ * Only rent ticked received counts, in both figures. Months where an amount sits
+ * unticked, and none was received, are counted as empty and reported, so a rent
+ * that never came cannot pass for one that did. (The everyday-spending plug is the
+ * one place that does not go by the tick: see burnRate.)
  */
 export function rentalBaseline(t, instances, months, allMonths) {
   if (t.currentOverride != null && t.currentOverride !== '') {
@@ -245,34 +392,38 @@ export function rentalBaseline(t, instances, months, allMonths) {
       detail: 'Current rent you entered, overriding history' }
   }
 
-  const inWin = inWindow(months)
+  // Closed months only: rows for the current month and later are still forecasts.
+  const closed = allMonths.length ? allMonths : months
+  const inClosed = inWindow(closed)
   const rows = instances
-    .filter((i) => i.templateKey === t.key && !i.adhoc)
+    .filter((i) => i.templateKey === t.key && !i.adhoc && inClosed(i))
     .sort((a, b) => midx(a.year, a.month) - midx(b.year, b.month))
 
-  const winRows = rows.filter(inWin)
-  const paid = winRows.filter((i) => i.amount).map((i) => Math.abs(i.amount))
-  if (!paid.length) {
-    return { value: null, method: 'none', confidence: 'none', reason: 'No rent recorded in this window' }
+  const got = rows.filter(rentReceived)
+  if (!got.length) {
+    return { value: null, method: 'none', confidence: 'none', reason: 'No rent received on record' }
   }
+  const currentRent = Math.max(...got.slice(-3).map((i) => Math.abs(i.amount)))
+  const last = got[got.length - 1]
 
-  const currentRent = Math.max(...paid.slice(-3))
+  const firstRow = midx(rows[0].year, rows[0].month)
+  const occMonths = closed.filter(({ y, m }) => midx(y, m) >= firstRow)
+  const letSet = new Set(got.map((i) => midx(i.year, i.month)))
+  const let_ = letSet.size
+  // A month that also holds a received row is let, so it is not "counted as empty".
+  const unreceived = new Set(rows.filter((i) => i.amount && !i.paid)
+    .map((i) => midx(i.year, i.month)).filter((k) => !letSet.has(k))).size
 
-  // Occupancy over the longest window we have, not the selected one.
-  const occWin = allMonths.length ? allMonths : months
-  const inOcc = inWindow(occWin)
-  const occRows = rows.filter(inOcc)
-  const let_ = occRows.filter((i) => i.amount).length
-  const occupancy = occRows.length ? let_ / occRows.length : null
-
-  if (occupancy == null) {
-    return { value: null, method: 'none', confidence: 'none', reason: 'No occupancy history' }
-  }
+  let detail = `Ratchet $${Math.round(currentRent)} × occupancy ${let_}/${occMonths.length}`
+  const inWin = inWindow(months)
+  if (!inWin(last)) detail += `, last rent received ${last.year}-${String(last.month).padStart(2, '0')}`
+  if (unreceived) detail += `, ${unreceived} mo entered but not ticked received counted as empty`
   return {
-    value: round2(currentRent * occupancy),
-    method: 'ratchet', confidence: occRows.length >= 12 ? 'ok' : 'low',
-    currentRent: round2(currentRent), occupancy, occMonths: occRows.length, letMonths: let_,
-    detail: `Ratchet $${Math.round(currentRent)} × occupancy ${let_}/${occRows.length}`,
+    value: round2(currentRent * (let_ / occMonths.length)),
+    method: 'ratchet', confidence: occMonths.length >= 12 ? 'ok' : 'low',
+    currentRent: round2(currentRent), occupancy: let_ / occMonths.length,
+    occMonths: occMonths.length, letMonths: let_, unreceivedMonths: unreceived,
+    detail,
   }
 }
 
@@ -292,7 +443,7 @@ export function baselines(templates, instances, months, allMonths) {
       ? { ...rentalBaseline(t, instances, months, allMonths), rental: true }
       : billerBaseline(t, instances, months)
     const row = { key: t.key, name: t.name, type: t.type, category: t.category,
-      episodic: isEpisodic(t), frequency: freqOf(t), ...r }
+      episodic: isEpisodic(t), frequency: freqOf(t), valueUse: currentValueUse(t), ...r }
     rows.push(row)
 
     if (r.value == null) {
@@ -321,8 +472,11 @@ export function committedFrom(templates, instances, months) {
   for (const t of rows) {
     // A stated amount on the biller is the commitment. Fall back to what has
     // actually been transferred only when nothing is stated.
-    let v = t.amount ? Math.abs(t.amount) : null
-    let how = 'stated on the biller'
+    // A biweekly $250 contribution is 26/12 of $250 a month, the same rate the
+    // history fallback below applies.
+    const rate = RATE_PER_MONTH[freqOf(t)] ?? 1
+    let v = t.amount ? Math.abs(t.amount) * rate : null
+    let how = rate === 1 ? 'stated on the biller' : `stated on the biller, × ${round2(rate)}/mo`
     if (v == null) {
       const b = billerBaseline(t, instances, months)
       v = b.value
@@ -352,12 +506,26 @@ export function committedFrom(templates, instances, months) {
  * negative spending is impossible. Summing across a window cancels the timing
  * error.
  *
- * Endpoints are the FIRST and LAST months of the window. The spec's prose says
- * balanceEnd should be the month after the window, but its own validation table
- * (which reproduces exactly, to the dollar, on the live data) uses the last
- * month in the window. The two differ by about one month of spending; the
- * table wins because it is the testable contract, and the ambiguity is surfaced
- * in the assumptions drawer rather than buried here.
+ * Balances are entered near the 1st of each month, so the balance of month M is
+ * where the money stood as month M began. The first and last months of the
+ * window therefore bound n-1 months of flows, not n: the last month's income
+ * and bills have not yet landed in the last balance. The plug sums the flows of
+ * the first n-1 months and divides by n-1, so both sides of the equation cover
+ * the same stretch of time. (Summing all n months of flows against the n-1
+ * intervals between the balances added one month's net, divided by n, to every
+ * figure: +$2,000 a month of savings read as $167 of spending on 12m and $333
+ * on 6m, for a household that spent nothing.) Real balance-to-balance data
+ * agrees with start-of-month entry: matching each month's change in balance to
+ * that month's flows leaves roughly half the scatter of matching it to the
+ * following month's.
+ *
+ * A savings account opened part-way through the window is left out of the change
+ * in balance (see below), yet the transfers that fed it did leave the tracked
+ * accounts. Those transfers are taken out of the plug: the month before the
+ * account's first balance (which already holds that month's transfer) up to that
+ * opening balance, and the months since up to what the account has gained, so
+ * saving into a new account, opening deposit included, never reads as spending
+ * on groceries.
  *
  * Episodic billers stay IN by default. The plug is derived from balance deltas,
  * and a balance delta contains every dollar that moved. Dropping a $19k tax
@@ -400,16 +568,56 @@ export function burnRate(instances, templates, window) {
 
   const balanceStart = balanceOfKeys(instances, first.y, first.m, common)
   const balanceEnd = balanceOfKeys(instances, last.y, last.m, common)
-  const has = inWindow(used)
+  const flowMonths = used.slice(0, -1)
+  const inBalances = inWindow(used)
+  const inFlows = inWindow(flowMonths)
+
+  // Savings accounts that first appear part-way through, and what moved in.
+  const kinds = accountKinds(templates)
+  const opened = skippedKeys.filter((k) => !startKeys.has(k) && endKeys.has(k) && kinds.get(k) === 'savings')
+  let movedIn = 0
+  if (opened.length) {
+    // A balance is where the money stood as its month began, so the first balance
+    // an account shows already holds what was transferred in the month BEFORE it
+    // first appears (its opening deposit). That month's transfers count, up to
+    // that opening balance. The transfers from the month it appears onward count
+    // up to what the account has gained since. Each stretch is capped by what the
+    // account really holds, so a transfer to somewhere else cannot be taken out.
+    const openMonths = new Set()
+    let since = Infinity, opening = 0, grew = 0
+    for (const k of opened) {
+      const at = used.find((u) => balanceKeysAt(instances, u.y, u.m).has(k))
+      const first = balanceOfKeys(instances, at.y, at.m, new Set([k]))
+      openMonths.add(midx(at.y, at.m) - 1)
+      since = Math.min(since, midx(at.y, at.m))
+      opening += first
+      grew += Math.max(0, balanceOfKeys(instances, last.y, last.m, new Set([k])) - first)
+    }
+    let sentOpening = 0, sentSince = 0
+    for (const i of instances) {
+      if (i.type !== 'Transfer' || !inFlows(i)) continue
+      const k = midx(i.year, i.month)
+      if (openMonths.has(k)) sentOpening += Math.abs(i.amount || 0)
+      else if (k >= since) sentSince += Math.abs(i.amount || 0)
+    }
+    movedIn = Math.min(sentOpening, opening) + Math.min(sentSince, grew)
+  }
 
   let income = 0, bills = 0, episodicIncome = 0, episodicBills = 0, estimated = 0
   for (const i of instances) {
-    if (!has(i)) continue
-    if (i.type === 'Balance') { if (i.estimated) estimated++; continue }
+    if (i.type === 'Balance') { if (inBalances(i) && i.estimated) estimated++; continue }
+    if (!inFlows(i)) continue
     if (i.type === 'Transfer') continue        // moving your own money is not a flow
     const ep = episodicKeys.has(i.templateKey)
     const a = i.amount || 0
     if (i.type === 'Income') {
+      // Every income row with an amount counts here, ticked or not, rent and pay
+      // alike. A tick is not what moves money, and forgetting to tick is far
+      // likelier than a rent that never came: leaving an unticked rent out would
+      // read money that did arrive as money that was never there, and so shrink
+      // everyday spending and raise Capacity. (Occupancy, the ratchet and the
+      // Properties figures do go by the tick: they are about whether a unit was
+      // let, which a month's own balance cannot say.)
       if (ep) episodicIncome += Math.abs(a)
       if (ep && window.excludeEpisodic) continue
       income += Math.abs(a)
@@ -421,11 +629,11 @@ export function burnRate(instances, templates, window) {
     }
   }
 
-  const untracked = round2((income + bills) - (balanceEnd - balanceStart))
-  const n = used.length
+  const untracked = round2((income + bills) - movedIn - (balanceEnd - balanceStart))
+  const n = flowMonths.length
   return {
-    ok: true, months: n, from: used[0], to: used[n - 1],
-    income: round2(income), bills: round2(bills),
+    ok: true, months: n, from: used[0], flowTo: flowMonths[n - 1], to: last,
+    income: round2(income), bills: round2(bills), movedToNewAccounts: round2(movedIn),
     balanceStart, balanceEnd, balanceDelta: round2(balanceEnd - balanceStart),
     episodicIncome: round2(episodicIncome), episodicBills: round2(episodicBills),
     excludedEpisodic: !!window.excludeEpisodic,
@@ -434,7 +642,7 @@ export function burnRate(instances, templates, window) {
     accounts: common.size,
     skippedAccounts: skippedKeys.map((k) =>
       templates.find((t) => t.key === k)?.name || k),
-    confidence: n >= 6 ? 'ok' : 'low',
+    confidence: used.length >= 6 ? 'ok' : 'low',
   }
 }
 
@@ -458,24 +666,31 @@ export function percentile(xs, p) {
  * dominated by timing noise: on real data it lands at a figure no household
  * could live on, which is not a record of frugality but an artefact of a
  * month's bills being logged before the cash left. The lower quartile of the
- * same windows is both credible and close to the figure the spec expected. The absolute
- * minimum is still reported so nothing is hidden.
+ * same windows is more credible. The absolute minimum is still reported so
+ * nothing is hidden.
+ *
+ * A window is six months of spending, which takes seven monthly balances (see
+ * burnRate), and the seven months must be consecutive calendar months. Months
+ * with no rows at all are not in the list, so without that check a "six-month"
+ * stretch could quietly span a gap of a year or more.
  *
  * Windows whose plug is zero or negative are dropped outright -- negative
  * spending is impossible.
  */
 export function minObservedBurn(instances, templates, today, floor = 1) {
   const all = completeMonths(instances, today)
-  if (all.length < MIN_MONTHS) return { value: null, reason: 'Not enough history yet' }
+  const span = MIN_MONTHS + 1
+  if (all.length < span) return { value: null, reason: 'Not enough history yet' }
   const windows = []
   let lowest = null
-  for (let end = MIN_MONTHS - 1; end < all.length; end++) {
-    const w = { months: all.slice(end - MIN_MONTHS + 1, end + 1), excludeEpisodic: false }
-    const r = burnRate(instances, templates, w)
+  for (let end = span - 1; end < all.length; end++) {
+    const months = all.slice(end - span + 1, end + 1)
+    if (midx(months[span - 1].y, months[span - 1].m) - midx(months[0].y, months[0].m) !== span - 1) continue
+    const r = burnRate(instances, templates, { months, excludeEpisodic: false })
     if (!r.ok || r.months < MIN_MONTHS) continue
-    windows.push({ to: r.to, from: r.from, value: r.value })
+    windows.push({ to: r.flowTo, from: r.from, value: r.value })
     if (r.value < floor) continue
-    if (!lowest || r.value < lowest.value) lowest = { value: r.value, from: r.from, to: r.to }
+    if (!lowest || r.value < lowest.value) lowest = { value: r.value, from: r.from, to: r.flowTo }
   }
   const clean = windows.map((w) => w.value).filter((v) => v >= floor)
   if (!clean.length) return { value: null, reason: 'No clean six-month window on record', windows }
@@ -508,6 +723,73 @@ export function derivedRates({ income, bills, burn, committed, minBurn }) {
   return out
 }
 
+// ------------------------------------------------------------------------ saved
+
+// How many landing months back Saved will look for a pair of recorded balances.
+const SAVED_LOOKBACK = 3
+
+/**
+ * What actually landed in savings, from two balances the user recorded.
+ *
+ * A month's balance is where the money stood as that month began. So what landed
+ * during November is the December balance minus the November one, and it is
+ * known as soon as December's balance is typed. (Taking November minus October
+ * and calling it November's, as this used to, was a month late: it was October's
+ * saving, and it hid a short November until the new balance came in.)
+ *
+ * A balance the app filled in itself is a guess. Against a guess Saved would just
+ * echo the contribution that was ticked paid, so it would read exactly on target
+ * whatever really happened. Only two recorded balances count. The newest landing
+ * month that has both is used; if that is not the latest month, `blocked` says
+ * why the latest could not be, so the screen can say so rather than quietly
+ * showing an older month. With no recorded pair in the look-back, saved is null.
+ */
+export function savedFrom(instances, kinds, today) {
+  const cands = []
+  for (let k = 0; k < SAVED_LOOKBACK; k++) {
+    const landed = addMonths(today.y, today.m, -1 - k)
+    const end = addMonths(landed.y, landed.m, 1)
+    cands.push({
+      landed, end,
+      from: savingsReading(instances, landed.y, landed.m, kinds),
+      to: savingsReading(instances, end.y, end.m, kinds),
+    })
+  }
+  const usable = (c) => c.from && c.to && !c.from.estimated && !c.to.estimated
+  const firm = cands.find(usable)
+  const newest = cands[0]
+
+  let blocked = null
+  if (firm !== newest) {
+    const { from, to } = newest
+    blocked = !to ? { month: newest.end, why: 'missing' }
+      : !from ? { month: newest.landed, why: 'missing' }
+        : to.estimated ? { month: newest.end, why: 'estimated' }
+          : { month: newest.landed, why: 'estimated' }
+    blocked.landed = newest.landed
+    // What the guess would have said, for the working. Never shown as the figure.
+    if (newest.from && newest.to) blocked.guess = round2(newest.to.value - newest.from.value)
+  }
+  return {
+    saved: firm ? round2(firm.to.value - firm.from.value) : null,
+    savedMonth: (firm || newest).landed,
+    savedBlocked: blocked,
+  }
+}
+
+/**
+ * Money set aside for missions that fell due in one month. A ticked mission and
+ * an achieved one both mean the money was meant to leave then; lapsed, dropped
+ * and unticked ones do not.
+ */
+export function missionMoneyIn(missions, month) {
+  const items = (missions || [])
+    .filter((g) => g.targetDate && g.targetDate.year === month.y && g.targetDate.month === month.m &&
+      ((g.status || 'active') === 'achieved' || ((g.status || 'active') === 'active' && g.checked)))
+    .map((g) => ({ description: g.description || 'Untitled', amount: Math.abs(g.targetAmount || 0) }))
+  return { items, total: round2(items.reduce((s, x) => s + x.amount, 0)) }
+}
+
 // -------------------------------------------------------------------- missions
 
 export const MISSION_STATUS = ['active', 'achieved', 'lapsed', 'abandoned']
@@ -517,6 +799,12 @@ export const monthsUntil = (target, today) =>
 
 /**
  * Per-mission requirement, reachability, and the headline.
+ *
+ * Two figures come out. `headline` follows the chosen mode: Cumulative stacks each
+ * mission on the ones before it, Individual judges each as if it were the only
+ * one, so there it is only the largest single requirement and says nothing about
+ * what all of them need together. `together` is always the stacked figure, so
+ * the screen can say what the missions need at once whichever mode is on.
  *
  * Reachability is judged on the mission ALONE -- (target − savings) / months
  * against maxPossible. Judging it on the cumulative figure would be circular
@@ -539,7 +827,7 @@ export function missionMath(missions, savings, rates, mode = 'cumulative', today
   if (savings == null) {
     return {
       rows: [], plan: [], unreachable: [], headline: null, mode, savings: null,
-      checked: checked.length, overCapacity: false,
+      checked: checked.length, overCapacity: false, together: null,
       reason: 'No savings balance recorded yet',
     }
   }
@@ -567,12 +855,22 @@ export function missionMath(missions, savings, rates, mode = 'cumulative', today
   const all = [...rows, ...unreachable.map((g) => ({ ...g, required: g.individual, reachable: false }))]
 
   const headline = rows.length ? Math.max(...rows.map((r) => r.required)) : null
-  const overCapacity = headline != null && max != null && headline > max
+
+  // The stacked figure, whatever the mode. In Cumulative it is the headline.
+  let stacked = 0
+  const together = reachable.length
+    ? Math.max(...reachable.map((g) => {
+      stacked += g.targetAmount
+      return round2(Math.max(0, (stacked - savings) / g.months))
+    }))
+    : null
+  const overCapacity = together != null && max != null && together > max
 
   return {
     rows: all.sort((a, b) => midx(a.targetDate.year, a.targetDate.month) - midx(b.targetDate.year, b.targetDate.month)),
-    plan: rows, unreachable, headline, mode, savings, checked: checked.length,
-    // Individually possible, collectively not -- worth saying out loud.
+    plan: rows, unreachable, headline, together, mode, savings, checked: checked.length,
+    // Individually possible, collectively not -- worth saying out loud. Judged on
+    // the stacked figure, so it can fire in either mode.
     overCapacity,
   }
 }
@@ -645,11 +943,16 @@ export const HORIZONS = [
 // ------------------------------------------------------------------ the whole lot
 
 /**
- * One call, everything the Projections screen needs, each figure carrying its
- * own provenance. Returns `{ ok: false, reason }` rather than a shape full of
- * zeroes when there is not enough history to say anything.
+ * The part of the projection that comes from the ledger alone: the baselines,
+ * the plug, the leanest stretch, the rates, the savings balance and what landed
+ * in it. It does not depend on the missions, the mode or the horizon, so the
+ * screen works it out once and re-uses it when a mission is ticked. The history
+ * scan (minObservedBurn) is the expensive part and lives here.
+ *
+ * Returns `{ ok: false, reason }` rather than a shape full of zeroes when there
+ * is not enough history to say anything.
  */
-export function buildProjection({ templates, instances, missions, today, basis = '12m', anchor = null, mode = 'cumulative', horizonMonths = 60, minBurnOverride = null }) {
+export function buildHistory({ templates, instances, today, basis = '12m', anchor = null, minBurnOverride = null }) {
   // Two very different failures, and the UI must not treat them alike.
   // `recoverable: false` means there is genuinely nothing to forecast on and no
   // control could change that. `recoverable: true` means the chosen basis is
@@ -708,27 +1011,95 @@ export function buildProjection({ templates, instances, missions, today, basis =
   const clean = (observed.windows || []).map((w) => w.value).filter((v) => v > 0)
   const burnRange = clean.length >= 2 ? { min: Math.min(...clean), max: Math.max(...clean), n: clean.length } : null
 
-  const missionsOut = missionMath(missions, savings, rates, mode, today)
-  const series = projectionSeries({
-    savings, committed: rates.committed, maxPossible: rates.maxPossible,
-    plan: missionsOut.plan, horizonMonths, today,
-  })
-
-  // What actually landed last month, against what was committed.
-  const prev = addMonths(today.y, today.m, -1)
-  const prevSavings = balanceAt(instances, prev.y, prev.m, 'savings', kinds)
-  const prevPrev = addMonths(today.y, today.m, -2)
-  const prevPrevSavings = balanceAt(instances, prevPrev.y, prevPrev.m, 'savings', kinds)
-  const saved = prevSavings != null && prevPrevSavings != null
-    ? round2(prevSavings - prevPrevSavings) : null
+  // What actually landed in savings, against what was committed.
+  const { saved, savedMonth, savedBlocked } = savedFrom(instances, kinds, today)
 
   return {
-    ok: true, window, basis, mode,
+    ok: true, window, basis,
     baselines: base, burn, committedDetail: committed, observedMinBurn: observed,
     minBurn, minBurnIsOverride: minBurnOverride != null && minBurnOverride !== '',
     rates, savings, savingsAt, savingsEstimated, hasSavingsAccount,
-    saved, savedMonth: prev, burnRange,
-    missions: missionsOut, series, horizonMonths,
+    saved, savedMonth, savedBlocked, burnRange,
     complete: complete.length, completeList: complete,
+  }
+}
+
+/**
+ * The part that depends on the missions, the mode and the horizon. Cheap, and
+ * safe to redo on every tick. Hands back the history untouched when it is not ok.
+ */
+export function applyMissions(h, { missions, today, mode = 'cumulative', horizonMonths = 60 }) {
+  if (!h.ok) return h
+  const missionsOut = missionMath(missions, h.savings, h.rates, mode, today)
+  const series = projectionSeries({
+    savings: h.savings, committed: h.rates.committed, maxPossible: h.rates.maxPossible,
+    plan: missionsOut.plan, horizonMonths, today,
+  })
+
+  // A mission falling due in the month Saved describes makes Saved ambiguous.
+  // If its money came out of savings, more went in than the balance shows; if
+  // it was paid from elsewhere, the balance is the whole story. The ledger
+  // cannot tell which, so both readings are handed to the screen and neither is
+  // picked. No commitment is judged as a commitment of nothing: savings should
+  // at least not fall. Everything here is worked out from the whole dollars the
+  // screen prints: Saved, Committed and each mission's amount, each rounded as
+  // it is printed. So the sums add up on screen, and two months that look the
+  // same can never get different verdicts.
+  //   committed   the commitment in printed dollars (0 when there is none)
+  //   ifSpent     what went in if the mission money came out of savings
+  //   short       short on BOTH readings, by this many dollars (else null)
+  //   shortIfNot  short only if it was paid from elsewhere (else null)
+  let savedMissions = null
+  if (h.saved != null) {
+    const out = missionMoneyIn(missions, h.savedMonth)
+    const c = dollars(h.rates.committed), saved = dollars(h.saved)
+    const printed = out.items.reduce((s, x) => s + dollars(x.amount), 0)
+    if (printed > 0 && saved < c) {
+      const ifSpent = saved + printed
+      const covered = ifSpent >= c
+      savedMissions = {
+        ...out, committed: c, ifSpent,
+        short: covered ? null : c - ifSpent,
+        shortIfNot: covered ? c - saved : null,
+      }
+    }
+  }
+
+  return { ...h, mode, missions: missionsOut, series, horizonMonths, savedMissions }
+}
+
+/** Everything the Projections screen needs, in one call. */
+export function buildProjection(args) {
+  return applyMissions(buildHistory(args), args)
+}
+
+// ---------------------------------------------------------------------- plan
+
+// The category the household files card payments under.
+const CARD_CATEGORY = 'Credit Card'
+
+/**
+ * The Spending Plan's starting figures, taken from the same recurring baselines
+ * Projections uses, so the two tabs start from one set of numbers: one-offs left
+ * out, rent counted by occupancy, sparse bills spread over the months they cover.
+ *
+ * What the Plan does with the remainder is its own business -- it divides it
+ * between envelopes -- but "what is left after bills" is not allowed to mean two
+ * things. `everyday` and `capacity` are Projections' measured figures, so the
+ * Plan can say how its envelopes compare with what the household really spends.
+ */
+export function planFigures(h) {
+  if (!h || !h.ok) return null
+  const { income, bills } = h.baselines
+  const cardPayments = round2(h.baselines.rows
+    .filter((r) => r.type === 'Expense' && r.category === CARD_CATEGORY && r.value != null)
+    .reduce((s, r) => s + r.value, 0))
+  return {
+    income, bills, remainder: round2(income + bills), cardPayments,
+    everyday: h.burn.ok ? h.burn.value : null,
+    capacity: h.rates.capacity,
+    committed: h.rates.committed,
+    months: h.window.months.length,
+    from: h.window.months[0], to: h.window.months.at(-1),
   }
 }

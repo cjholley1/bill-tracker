@@ -6,13 +6,13 @@ import {
 import { useData } from '../lib/DataContext'
 import { useToday } from '../lib/useToday'
 import { MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
-import { fmt, fmtSigned, parseAmount } from '../lib/money'
+import { fmt, fmtSigned, isNegative, dollars, parseAmount } from '../lib/money'
 import {
-  ITEM_NOUN, BASES, HORIZONS, MIN_MONTHS, buildProjection, dotLabels, monthsUntil, midx,
+  ITEM_NOUN, BASES, HORIZONS, MIN_MONTHS, BASIS_KEY, buildHistory, applyMissions, dotLabels, monthsUntil, midx,
 } from '../lib/projections'
 import { Card, Sheet, Field, TextInput, Btn, AmountEditor, Chip } from '../components/ui'
 
-const K = { basis: 'bt.projBasis', horizon: 'bt.projHorizon', mode: 'bt.projMode' }
+const K = { basis: BASIS_KEY, horizon: 'bt.projHorizon', mode: 'bt.projMode' }
 const N = ITEM_NOUN
 
 const C_GREEN = '#34d399'
@@ -40,11 +40,19 @@ export function Projections({ onNavigate }) {
 
   const horizonMonths = (HORIZONS.find((h) => h.id === horizon) || HORIZONS[1]).months
 
-  const p = useMemo(() => buildProjection({
-    templates, instances, missions, today, basis, mode, horizonMonths,
-    anchor: prefs?.regimeAnchor || null,
-    minBurnOverride: prefs?.minBurnOverride ?? null,
-  }), [templates, instances, missions, today, basis, mode, horizonMonths, prefs])
+  // Two steps, so ticking a mission does not re-scan the whole history. The first
+  // depends on the ledger and the basis only; the second on the missions, mode
+  // and horizon, and is cheap. The anchor and the leanest-spending override are
+  // keyed by value: the prefs object is a new one on every snapshot.
+  const anchor = prefs?.regimeAnchor || null
+  const anchorKey = anchor ? `${anchor.year}-${anchor.month}` : ''
+  const minBurnOverride = prefs?.minBurnOverride ?? null
+  const history = useMemo(() => buildHistory({
+    templates, instances, today, basis, anchor, minBurnOverride,
+  }), [templates, instances, today, basis, anchorKey, minBurnOverride])
+  const p = useMemo(
+    () => applyMissions(history, { missions, today, mode, horizonMonths }),
+    [history, missions, today, mode, horizonMonths])
 
   // Only a genuine lack of history is a dead end. An empty basis is the user's
   // own selection and must always come with the control to undo it.
@@ -85,27 +93,12 @@ export function Projections({ onNavigate }) {
         <>
           <Setup p={p} addTemplate={addTemplate} onNavigate={onNavigate} />
 
-          <Headline p={p} />
+          <Headline p={p} mode={mode} setMode={setMode} />
           <Metrics p={p} />
 
           {toggles}
 
           <Chart p={p} today={today} horizon={horizon} />
-
-          <div className="mt-3 flex gap-1 rounded-xl bg-slate-800 p-1">
-            {[['cumulative', 'Cumulative'], ['individual', 'Individual']].map(([id, label]) => (
-              <button key={id} onClick={() => setMode(id)}
-                className={`flex-1 rounded-lg py-2 text-sm font-bold transition ${
-                  mode === id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <p className="mt-1 px-1 text-[11px] text-slate-600">
-            {mode === 'cumulative'
-              ? `Each ${N.singular} carries the ones before it — what you actually need in the pot by then.`
-              : `Each ${N.singular} judged on its own, as if it were the only one.`}
-          </p>
 
           <Btn className="mt-4 w-full" onClick={() => setAdding(true)}>+ Add {N.singular}</Btn>
 
@@ -215,13 +208,14 @@ function Setup({ p, addTemplate, onNavigate }) {
 
 // --------------------------------------------------------------- headline
 
-function Headline({ p }) {
+function Headline({ p, mode, setMode }) {
   const m = p.missions
   const h = m.headline
+  const stacked = mode === 'cumulative'
   return (
     <Card className="mt-4 p-5">
       <div className="text-xs font-black uppercase tracking-widest text-slate-500">
-        Save this much every month
+        {stacked ? 'Save this much every month' : `Largest single ${N.singular} needs`}
       </div>
       {h == null ? (
         <>
@@ -238,24 +232,53 @@ function Headline({ p }) {
             {fmt(h)}
           </div>
           <div className="mt-1 text-sm text-slate-400">
-            covers {m.plan.length} {m.plan.length === 1 ? N.singular : N.plural}
+            {stacked
+              ? `covers ${m.plan.length} ${m.plan.length === 1 ? N.singular : N.plural}`
+              : 'a month, each one judged on its own'}
             {m.unreachable.length > 0 && (
               <span className="text-red-400"> · {m.unreachable.length} unreachable</span>
             )}
           </div>
+          {!stacked && m.together != null && m.plan.length > 1 && (
+            <p className="mt-2 text-xs text-slate-400">
+              All {m.plan.length} {N.plural} together need <span className="font-mono font-bold text-slate-200">{fmt(m.together)}</span> a month.
+              Switch to Cumulative for that figure.
+            </p>
+          )}
           {m.overCapacity && (
             <p className="mt-2 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-300">
-              Each of these is possible on its own, but not all of them together — {fmt(h)} a month
+              Each of these is possible on its own, but not all of them together — {fmt(m.together)} a month
               is more than the {fmt(p.rates.maxPossible)} you could manage at your leanest.
             </p>
           )}
         </>
       )}
+      {p.savingsEstimated && p.savings != null && (
+        <p className="mt-2 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-300">
+          Based on an estimated {monthLabel(p.savingsAt)} savings balance ({fmt(p.savings)}), not one you
+          recorded. Record the real one on the Month tab.
+        </p>
+      )}
+
+      <div className="mt-4 flex gap-1 rounded-xl bg-slate-800 p-1">
+        {[['cumulative', 'Cumulative'], ['individual', 'Individual']].map(([id, label]) => (
+          <button key={id} onClick={() => setMode(id)}
+            className={`flex-1 rounded-lg py-2 text-sm font-bold transition ${
+              mode === id ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1 px-1 text-[11px] text-slate-600">
+        {stacked
+          ? `Each ${N.singular} carries the ones before it — what you actually need in the pot by then.`
+          : `Each ${N.singular} judged on its own, as if it were the only one.`}
+      </p>
 
       <Explain title="How this is worked out">
         <Formula>
           required = (need by that date − savings now) ÷ months until then
-          <br />headline = the largest of those
+          <br />headline = the largest of those (Individual: need = that {N.singular} alone)
         </Formula>
         <dl className="mt-2 space-y-1">
           <Row k="Savings now" v={p.savings == null ? '—' : fmt(p.savings)}
@@ -277,20 +300,53 @@ function Headline({ p }) {
 
 function Metrics({ p }) {
   const r = p.rates
-  const gap = r.committed != null && p.saved != null ? p.saved - r.committed : null
+  const sm = p.savedMissions
+  const blocked = p.savedBlocked
+  // Money meant for a mission leaving that month explains a fall; it is not a
+  // failure to save, so it is not painted red or scolded.
+  // In the dollars printed on the two tiles, so the line under them agrees with them.
+  const gap = r.committed != null && p.saved != null && !sm ? dollars(p.saved) - dollars(r.committed) : null
+  const savedTone = sm ? (sm.short >= 1 ? 'text-amber-300' : 'text-slate-300') : isNegative(p.saved) ? 'text-red-400' : 'text-emerald-400'
+  const landedIn = monthLabel(p.savedMonth)
   return (
     <>
       <Card className="mt-3 grid grid-cols-3 divide-x divide-slate-800 text-center">
         <Metric label="Committed" value={r.committed} tone="text-sky-300" />
         <Metric label="Capacity" value={r.capacity} tone={r.capacity >= 0 ? 'text-emerald-400' : 'text-red-400'} signed />
-        <Metric label="Saved" value={p.saved} tone={p.saved >= 0 ? 'text-emerald-400' : 'text-red-400'} signed
-          sub={monthLabel(p.savedMonth)} />
+        <Metric label="Saved" value={p.saved} tone={savedTone} signed
+          sub={p.saved == null ? 'balance not recorded' : landedIn} />
       </Card>
       {gap != null && Math.abs(gap) >= 1 && (
         <p className={`mt-1 px-1 text-[11px] font-bold ${gap < 0 ? 'text-amber-300' : 'text-emerald-400'}`}>
           {gap < 0
-            ? `${fmt(-gap)} less went in than you committed to last month.`
-            : `${fmt(gap)} more went in than you committed to. `}
+            ? `${fmt(-gap)} less went in during ${landedIn} than you committed to.`
+            : `${fmt(gap)} more went in during ${landedIn} than you committed to.`}
+        </p>
+      )}
+      {sm && (
+        <p className="mt-1 px-1 text-[11px] font-bold text-slate-400">
+          {sm.items.map((x) => `${x.description} (${fmt(x.amount)})`).join(', ')} fell due in {landedIn}.
+          If {sm.items.length === 1 ? 'it' : 'they'} came out of savings, {fmtSigned(sm.ifSpent)} went in
+          {sm.shortIfNot == null ? '.'
+            : sm.committed > 0
+              ? `, which covers what you committed to. If ${sm.items.length === 1 ? 'it was' : 'they were'} paid from elsewhere, ${fmt(sm.shortIfNot)} less went in than you committed to.`
+              : `. If ${sm.items.length === 1 ? 'it was' : 'they were'} paid from elsewhere, savings fell by ${fmt(sm.shortIfNot)}.`}
+        </p>
+      )}
+      {sm && sm.short >= 1 && (
+        <p className="mt-1 px-1 text-[11px] font-bold text-amber-300">
+          {sm.committed > 0
+            ? `${fmt(sm.short)} less went in during ${landedIn} than you committed to, even counting the mission money as spent.`
+            : `Savings fell by ${fmt(sm.short)} during ${landedIn}, even counting the mission money as spent.`}
+        </p>
+      )}
+      {blocked && (
+        <p className="mt-1 px-1 text-[11px] font-bold text-amber-300">
+          {monthLabel(blocked.landed)}'s saving can't be worked out yet:{' '}
+          {blocked.why === 'missing'
+            ? `there is no ${monthLabel(blocked.month)} savings balance.`
+            : `the ${monthLabel(blocked.month)} savings balance is an estimate, not one you recorded.`}
+          {p.saved != null ? ` Showing ${landedIn} instead.` : ''} Record it on the Month tab.
         </p>
       )}
 
@@ -301,7 +357,7 @@ function Metrics({ p }) {
             <Row k="Recurring income" v={fmt(p.baselines.income)} note="active billers, one-offs excluded" />
             <Row k="Recurring bills" v={fmtSigned(p.baselines.bills)} />
             <Row k="Everyday spending" v={p.burn.ok ? `-${fmt(p.burn.value)}` : '—'}
-              note={p.burn.ok ? `${p.burn.months} mo of ${monthLabel(p.burn.from)} → ${monthLabel(p.burn.to)}` : p.burn.reason} />
+              note={p.burn.ok ? `${p.burn.months} mo of ${monthLabel(p.burn.from)} → ${monthLabel(p.burn.flowTo)}` : p.burn.reason} />
             <Row k="= Capacity" v={r.capacity == null ? '—' : fmtSigned(r.capacity)} strong />
             <Row k="At your leanest" v={r.maxPossible == null ? '—' : fmtSigned(r.maxPossible)}
               note={r.leanClamped
@@ -312,7 +368,8 @@ function Metrics({ p }) {
         <Explain title="Where Committed and Saved come from">
           <Formula>
             committed = the savings contributions you have set up, added together
-            <br />saved = savings balance at the end of last month − the month before
+            <br />saved = what landed in savings in a month = the balance at the start of the next month − the balance at its start
+            <br />(both balances recorded, never estimated)
           </Formula>
           <dl className="mt-2 space-y-1">
             {p.committedDetail.rows.map((r) => (
@@ -322,14 +379,21 @@ function Metrics({ p }) {
               <p className="text-slate-500">{p.committedDetail.reason}</p>
             )}
             <Row k="= Committed" v={r.committed == null ? '—' : fmt(r.committed)} strong />
-            <Row k="Saved" v={p.saved == null ? '—' : fmtSigned(p.saved)}
-              note={p.saved == null ? 'needs a savings balance for both months'
-                : `${monthLabel(addMonths(p.savedMonth.y, p.savedMonth.m, -1))} → ${monthLabel(p.savedMonth)}`}
+            <Row k={`Saved in ${landedIn}`} v={p.saved == null ? '—' : fmtSigned(p.saved)}
+              note={p.saved == null ? 'needs a recorded savings balance at both ends'
+                : `${monthLabel(addMonths(p.savedMonth.y, p.savedMonth.m, 1))} balance − ${monthLabel(p.savedMonth)} balance`}
               strong />
+            {blocked?.guess != null && (
+              <Row k={`${monthLabel(blocked.landed)} on estimated balances`} v={`~${fmtSigned(blocked.guess)}`}
+                note="a guess: the app fills a missing balance in from the month before, so it is not used" />
+            )}
           </dl>
           <p className="mt-2 text-[11px] text-slate-500">
             Saved is what actually landed in the savings account, so it can differ from what you
-            committed to.
+            committed to. When a {N.singular} fell due in the month and Saved is short, the app
+            cannot tell whether its money came out of savings or was paid from elsewhere, so the
+            screen gives both readings and only calls it a shortfall when it is one either way.
+            With nothing committed, short means savings fell.
           </p>
         </Explain>
       </Card>
@@ -502,23 +566,42 @@ export function dotZone(g, committed) {
   return committed != null && g.required != null && g.required <= committed ? 'on' : 'more'
 }
 
-// Labels sit above their dot. A label moves below its dot when the space above
-// holds another dot's marker or label. Positions are fractions of the plot (0-1);
-// a label is about 0.2 wide and 0.1 tall.
+// Labels sit above their dot. A label moves below, then to the right, then to the
+// left, when the space it would take is worse: the share of it lying on another
+// label counts 10 times over, each other dot's marker it lies on counts 1, and
+// the cheapest side wins (ties go to the earlier side). Positions are fractions
+// of the plot (0-1); a label is p.w wide (0.2 if not given) and 0.06 tall. Two
+// missions with the same amount and month land on one spot: that marker is not
+// "in the way" of the other's label, but the first one's label is, so the second
+// goes elsewhere.
 export function labelPositions(pts) {
+  const H = 0.06
   const placed = []
   const out = new Map()
-  const rect = (p, pos) => ({ x0: p.nx - 0.1, x1: p.nx + 0.1, y0: pos === 'top' ? p.ny : p.ny - 0.1, y1: pos === 'top' ? p.ny + 0.1 : p.ny })
-  const hits = (p, pos) => {
+  const rect = (p, pos) => {
+    const w = p.w ?? 0.2
+    if (pos === 'right') return { x0: p.nx + 0.02, x1: p.nx + 0.02 + w, y0: p.ny - H / 2, y1: p.ny + H / 2 }
+    if (pos === 'left') return { x0: p.nx - 0.02 - w, x1: p.nx - 0.02, y0: p.ny - H / 2, y1: p.ny + H / 2 }
+    return pos === 'top'
+      ? { x0: p.nx - w / 2, x1: p.nx + w / 2, y0: p.ny + 0.03, y1: p.ny + 0.03 + H }
+      : { x0: p.nx - w / 2, x1: p.nx + w / 2, y0: p.ny - 0.03 - H, y1: p.ny - 0.03 }
+  }
+  const overlap = (r, o) =>
+    Math.max(0, Math.min(r.x1, o.x1) - Math.max(r.x0, o.x0)) * Math.max(0, Math.min(r.y1, o.y1) - Math.max(r.y0, o.y0))
+  const cost = (p, pos) => {
     const r = rect(p, pos)
-    return pts.some((q) => q !== p && q.nx >= r.x0 && q.nx <= r.x1 && q.ny >= r.y0 && q.ny <= r.y1) ||
-      placed.some((q) => {
-        const o = rect(q, q.pos)
-        return o.x0 < r.x1 && r.x0 < o.x1 && o.y0 < r.y1 && r.y0 < o.y1
-      })
+    if (r.x0 < -0.05 || r.x1 > 1.05) return 100      // would run off the plot
+    const markers = pts.filter((q) => q !== p && !(Math.abs(q.nx - p.nx) < 0.005 && Math.abs(q.ny - p.ny) < 0.005) &&
+      q.nx >= r.x0 && q.nx <= r.x1 && q.ny >= r.y0 && q.ny <= r.y1).length
+    const area = (r.x1 - r.x0) * (r.y1 - r.y0)
+    return markers + 10 * placed.reduce((sum, q) => sum + overlap(r, rect(q, q.pos)) / area, 0)
   }
   for (const p of [...pts].sort((x, y) => x.nx - y.nx)) {
-    const pos = !hits(p, 'top') ? 'top' : !hits(p, 'bottom') ? 'bottom' : 'top'
+    let pos = 'top', best = Infinity
+    for (const c of ['top', 'bottom', 'right', 'left']) {
+      const k = cost(p, c)
+      if (k < best - 1e-9) { best = k; pos = c }
+    }
     placed.push({ ...p, pos })
     out.set(p.id, pos)
   }
@@ -583,9 +666,11 @@ function ChartBody({ p, today, horizon }) {
   const drawn = dots
     .map((g) => ({ g, x: Math.max(0, monthsUntil(g.targetDate, today)) }))
     .filter((d) => d.x <= p.horizonMonths)
+  // Label width as a share of the plot: about 6.5px a letter on a plot about 290px wide.
   const pos = labelPositions(drawn.map(({ g, x }) => ({
     id: g.id, nx: x / p.horizonMonths,
     ny: (Math.min(g.targetAmount, yMax) - yMin) / (yMax - yMin),
+    w: Math.min(0.4, (String(labels.get(g.id)).length + 2) * 6.5 / 290),
   })))
 
   const ticks = []
@@ -622,7 +707,10 @@ function ChartBody({ p, today, horizon }) {
 
           {yMin < 0 && <ReferenceLine y={0} stroke="#64748b" strokeDasharray="2 3" />}
           <ReferenceLine x={0} stroke="#475569" />
-          <ReferenceDot x={0} y={p.savings} r={4} fill="#e2e8f0" stroke="none" />
+          {/* Hollow when the balance it starts from is the app's guess, not a recorded one. */}
+          <ReferenceDot x={0} y={p.savings} r={4}
+            fill={p.savingsEstimated ? '#0f172a' : '#e2e8f0'}
+            stroke={p.savingsEstimated ? '#e2e8f0' : 'none'} strokeWidth={p.savingsEstimated ? 1.5 : 0} />
 
           {drawn.map(({ g, x }) => {
             // Anything above the scale (an unreachable target) is pinned to the top edge with an arrow.
@@ -642,8 +730,9 @@ function ChartBody({ p, today, horizon }) {
 
       <div className="mt-2 space-y-1 text-[11px] text-slate-500">
         <p>
-          Starts from {fmt(p.savings)} today and resets to your real balance every month, so if
-          mission money actually goes out the whole chart re-derives from the truth.
+          Starts from {p.savingsEstimated ? `an estimated ${fmt(p.savings)} (hollow dot)` : `${fmt(p.savings)}`} today and
+          resets to your real balance every month, so if mission money actually goes out the
+          whole chart re-derives from the truth.
         </p>
         {p.burnRange && (
           <p>
@@ -788,7 +877,7 @@ function MissionList({ p, today, filter, setFilter, onOpen }) {
   )
 }
 
-function MissionRow({ g, r, today, onOpen, onToggle }) {
+export function MissionRow({ g, r, today, onOpen, onToggle }) {
   const status = g.status || 'active'
   const pill = STATUS_PILL[status] || STATUS_PILL.active
   const resolved = status !== 'active'
@@ -815,10 +904,15 @@ function MissionRow({ g, r, today, onOpen, onToggle }) {
           {g.targetDate && (
             <span>
               · {MONTHS[g.targetDate.month - 1]} {g.targetDate.year}
-              {mo != null && !resolved && <span className="text-slate-600"> ({mo <= 0 ? 'this month' : `${mo} mo`})</span>}
+              {mo != null && !resolved && (mo < 0
+                ? <span className="text-amber-300">{` (overdue ${-mo} mo)`}</span>
+                : <span className="text-slate-600"> ({mo === 0 ? 'this month' : `${mo} mo`})</span>)}
             </span>
           )}
         </div>
+        {!resolved && !g.checked && mo != null && mo < 0 && (
+          <div className="mt-1 text-[11px] text-amber-300">Date passed and it was never ticked — re-date it or drop it.</div>
+        )}
         {status === 'lapsed' && (
           <div className="mt-1 text-[11px] text-amber-300">Date passed without the balance covering it — re-date it or drop it.</div>
         )}
@@ -979,7 +1073,7 @@ function Assumptions({ p, prefs, savePrefs }) {
           <section>
             <H>Everyday spending (the plug)</H>
             <Formula>
-              untracked = (income − bills) − (balance at the end − balance at the start)
+              untracked = (income − bills) − (balance at the end − balance at the start) − saved into a new account
               <br />burn = untracked ÷ months
             </Formula>
             {b.ok ? (
@@ -990,7 +1084,12 @@ function Assumptions({ p, prefs, savePrefs }) {
                 <Row k="Balance end" v={fmt(b.balanceEnd)} note={monthLabel(b.to)} />
                 <Row k="Accounts counted" v={`${b.accounts}`}
                   note={b.skippedAccounts.length ? `${b.skippedAccounts.join(', ')} left out` : 'recorded at both ends'} />
-                <Row k="Untracked total" v={fmt(b.untracked)} note={`over ${b.months} months`} />
+                {b.movedToNewAccounts > 0 && (
+                  <Row k="Saved into a new account" v={`-${fmt(b.movedToNewAccounts)}`}
+                    note="transfers into an account left out above, taken out of the total" />
+                )}
+                <Row k="Untracked total" v={fmt(b.untracked)}
+                  note={`${b.months} months, ${monthLabel(b.from)} → ${monthLabel(b.flowTo)}`} />
                 <Row k="= Everyday spending" v={`${fmt(b.value)}/mo`} strong />
                 <Row k="One-off income seen" v={fmt(b.episodicIncome)} />
                 <Row k="One-off bills seen" v={fmtSigned(b.episodicBills)} />
@@ -1007,16 +1106,20 @@ function Assumptions({ p, prefs, savePrefs }) {
               debit and cash.
             </p>
             <p className="mt-1 text-[11px] text-slate-600">
-              The start and end balances are the first and last months of the window. Where a bank
-              balance is really recorded — start of the month or during it — shifts this figure by
-              a month's worth, so treat it as approximate.
+              Balances are read as the money stood at the start of each month, so the last month in
+              the window is only a balance: its own income and bills have not landed in it yet. The
+              total therefore covers the months before it, and the divisor is that many months. If a
+              balance is really entered mid-month the figure shifts by up to a month's worth, so
+              treat it as approximate.
             </p>
             {b.ok && b.skippedAccounts.length > 0 && (
               <p className="mt-1 text-[11px] text-slate-600">
                 Only accounts recorded at <em>both</em> ends of the window count toward the change
                 in balance. A newly opened account would otherwise drop its whole balance into the
                 sum as if that money had appeared from nowhere. It joins in once it has a full
-                window behind it.
+                window behind it. Transfers you made into a new savings account while it was left
+                out are taken out of the total, up to what the account has actually gained, so
+                saving into it never shows up as everyday spending.
               </p>
             )}
           </section>
@@ -1083,12 +1186,18 @@ function Assumptions({ p, prefs, savePrefs }) {
             <p className="mb-2 text-[11px] text-slate-500">
               Median rather than mean, so one odd month doesn't drag it. Bills that don't arrive
               monthly are spread across the months they cover — a six-month premium counts as a
-              sixth of itself each month, biweekly pay as 26 packets a year.
+              sixth of itself each month, biweekly pay as 26 packets a year. A bill with no
+              frequency is expected every month, so it counts at its usual amount times the share
+              of months it actually showed up in since it began: a $900 premium seen once in a year
+              counts $75 a month. Set its frequency, or tick One-off, to say what it really is.
             </p>
             <div className="divide-y divide-slate-800">
               {p.baselines.rows.map((r) => (
                 <div key={r.key} className="flex items-baseline gap-2 py-1.5">
-                  <span className="min-w-0 flex-1 truncate text-slate-300">{r.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-slate-300">
+                    {r.name}
+                    {r.share < 1 && <span className="ml-1.5 text-[10px] text-slate-600">{r.appeared} of {r.of} mo</span>}
+                  </span>
                   {r.type === 'Transfer' ? (
                     <span className="shrink-0 text-[11px] text-slate-600">transfer — not counted either way</span>
                   ) : (
@@ -1097,7 +1206,7 @@ function Assumptions({ p, prefs, savePrefs }) {
                     </span>
                   )}
                   {r.type !== 'Transfer' && r.confidence === 'low' && <Chip tone="amber">thin</Chip>}
-                  {r.method === 'override' && <Chip tone="green">set</Chip>}
+                  {r.method === 'override' && r.valueUse !== 'amount' && <Chip tone="green">set</Chip>}
                 </div>
               ))}
             </div>
@@ -1107,15 +1216,21 @@ function Assumptions({ p, prefs, savePrefs }) {
             <H>Rentals</H>
             <p className="text-[11px] text-slate-500">
               Rent taken as the highest of the last three actually received, scaled by how much of
-              the time the unit has been let. Averaging the two together understates both. Occupancy
-              always uses the longest history available, whatever basis is selected.
+              the time the unit has been let. Averaging the two together understates both. Neither
+              follows the selected basis: the rent comes from all history, so a unit that has been
+              empty for the whole basis still has a rent, and occupancy counts every complete month
+              from the unit's first record. A month with no record counts as empty, because the
+              spreadsheet import left out blank and zero months. Only rent ticked received counts,
+              so a rent that was filled in but never arrived reads as an empty month.
             </p>
             <div className="mt-2 divide-y divide-slate-800">
               {p.baselines.rows.filter((r) => r.rental).map((r) => (
-                <div key={r.key} className="flex items-baseline gap-2 py-1.5">
-                  <span className="min-w-0 flex-1 truncate text-slate-300">{r.name}</span>
-                  <span className="shrink-0 text-[11px] text-slate-500">{r.detail}</span>
-                  <span className="shrink-0 font-mono text-emerald-400">{r.value == null ? '—' : fmt(r.value)}</span>
+                <div key={r.key} className="py-1.5">
+                  <div className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate text-slate-300">{r.name}</span>
+                    <span className="shrink-0 font-mono text-emerald-400">{r.value == null ? '—' : fmt(r.value)}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500">{r.detail || r.reason}</div>
                 </div>
               ))}
             </div>
@@ -1125,8 +1240,7 @@ function Assumptions({ p, prefs, savePrefs }) {
             <H>Not modelled</H>
             <p className="text-[11px] text-slate-500">
               Interest and investment growth are treated as gravy and left out entirely. Savings is
-              one pot with several markers on it, not per-mission envelopes. Nothing before 2025
-              feeds occupancy yet.
+              one pot with several markers on it, not per-mission envelopes.
             </p>
           </section>
         </div>

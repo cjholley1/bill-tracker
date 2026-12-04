@@ -6,6 +6,11 @@ export const fmt = (n) => '$' + Math.round(Math.abs(n || 0)).toLocaleString()
 export const isNegative = (n) => n < 0 && Math.round(Math.abs(n)) > 0
 export const fmtSigned = (n) => (isNegative(n) ? '-' : '') + fmt(n)
 
+// The whole-dollar figure fmt and fmtSigned print, as a number. A verdict about
+// figures on screen ("short", "covered", "more than") is worked out from these,
+// so it can never contradict the figures printed beside it.
+export const dollars = (n) => Math.sign(n || 0) * Math.round(Math.abs(n || 0)) || 0
+
 export const fmtCents = (n) =>
   '$' + Math.abs(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 

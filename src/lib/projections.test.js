@@ -6,7 +6,8 @@ import {
   median, isEpisodic, accountKindOf, balanceAt, completeMonths, basisWindow,
   billerBaseline, rentalBaseline, baselines, burnRate, minObservedBurn,
   derivedRates, missionMath, projectionSeries, dotLabels, monthsUntil, midx,
-  buildProjection, MIN_MONTHS,
+  buildProjection, buildHistory, applyMissions, planFigures, committedFrom, isRental, MIN_MONTHS,
+  currentValueUse,
 } from './projections.js'
 import { configureCategories } from './status.js'
 
@@ -78,21 +79,43 @@ describe.skipIf(!want)('§3.3 discretionary burn — validation targets', () => 
   const instances = hasLive ? live('instances.json') : []
   const templates = hasLive ? live('templates.json') : []
 
+  // The spec's table pairs n months of flows with the balance change across
+  // n-1 intervals. burnRate now sums the flows of the first n-1 months, so the
+  // table is rebuilt by adding the last month's flows back in: its totals must
+  // still come out where the spec says, and its balances are untouched.
+  const lastMonthFlows = (months) => {
+    const k = months.at(-1)
+    let income = 0, bills = 0
+    for (const i of instances) {
+      if (i.year !== k.y || i.month !== k.m) continue
+      if (i.type === 'Income') income += Math.abs(i.amount || 0)
+      else if (i.type === 'Expense') bills += i.isCredit ? Math.abs(i.amount || 0) : -Math.abs(i.amount || 0)
+    }
+    return { income, bills }
+  }
+  const specTable = (months) => {
+    const r = burnRate(instances, templates, win(months))
+    const last = lastMonthFlows(months)
+    const n = r.months + 1
+    const untracked = r.untracked + last.income + last.bills
+    return { r, n, income: r.income + last.income, bills: r.bills + last.bills, untracked, rate: untracked / n }
+  }
+
   it('reproduces the 18-month window totals', () => {
-    const r = burnRate(instances, templates, win(REF_MONTHS))
-    expect(r.ok).toBe(true)
-    expect(r.months).toBe(18)
-    near(r.income, want.burn.income)
-    near(r.bills, want.burn.bills)
-    near(r.balanceStart, want.burn.balanceStart)
-    near(r.balanceEnd, want.burn.balanceEnd)
-    near(r.untracked, want.burn.untracked)
-    near(r.value, want.burn.rate18)
+    const t = specTable(REF_MONTHS)
+    expect(t.r.ok).toBe(true)
+    expect(t.r.months).toBe(17)                     // 18 balances bound 17 months of flows
+    near(t.income, want.burn.income)
+    near(t.bills, want.burn.bills)
+    near(t.r.balanceStart, want.burn.balanceStart)
+    near(t.r.balanceEnd, want.burn.balanceEnd)
+    near(t.untracked, want.burn.untracked)
+    near(t.rate, want.burn.rate18)
   })
 
   it('reproduces the trailing 6- and 12-month burn rates', () => {
-    near(burnRate(instances, templates, win(REF_MONTHS.slice(-6))).value, want.burn.rate6)
-    near(burnRate(instances, templates, win(REF_MONTHS.slice(-12))).value, want.burn.rate12)
+    near(specTable(REF_MONTHS.slice(-6)).rate, want.burn.rate6)
+    near(specTable(REF_MONTHS.slice(-12)).rate, want.burn.rate12)
   })
 
   it('computes the plug once across the window, not per month averaged', () => {
@@ -110,7 +133,7 @@ describe.skipIf(!want)('§3.3 discretionary burn — validation targets', () => 
     const minus = burnRate(instances, withFlags, win(REF_MONTHS, true))
 
     expect(all.episodicIncome).toBeGreaterThan(0)
-    near(all.untracked, want.burn.untracked)          // default keeps them in
+    near(specTable(REF_MONTHS).untracked, want.burn.untracked)   // default keeps them in
     expect(minus.untracked).not.toBeCloseTo(all.untracked, 0)
     // Removing episodic income lowers the plug; removing episodic bills raises it.
     near(minus.untracked, all.untracked - all.episodicIncome + Math.abs(all.episodicBills), 0.001)
@@ -159,6 +182,103 @@ describe.skipIf(!want)('§3.2 rental income — ratchet × occupancy', () => {
     const r = rentalBaseline(t, instances, REF_MONTHS, REF_MONTHS)
     expect(r.method).toBe('override')
     expect(r.value).toBe(1234)
+  })
+})
+
+// ------------------------------------------------- the current value you entered
+
+describe('a current value entered on a bill is the amount of one payment', () => {
+  const bill = (o) => ({ key: 'cover', name: 'Cover', type: 'Expense', category: 'Bill', active: true, ...o })
+  const months = [{ y: 2026, m: 10 }, { y: 2026, m: 11 }]
+  it('a monthly bill, or one with no frequency stored, counts it as typed', () => {
+    expect(billerBaseline(bill({ currentOverride: 120 }), [], months).value).toBe(120)
+    expect(billerBaseline(bill({ frequency: 'monthly', currentOverride: 120 }), [], months).value).toBe(120)
+  })
+  it('a six-month premium counts a sixth of itself a month, an annual one a twelfth', () => {
+    const half = billerBaseline(bill({ frequency: 'semiannual', currentOverride: 900 }), [], months)
+    expect(half.value).toBe(150)
+    expect(half.method).toBe('override')
+    expect(billerBaseline(bill({ frequency: 'annual', currentOverride: 600 }), [], months).value).toBe(50)
+    expect(billerBaseline(bill({ frequency: 'quarterly', currentOverride: 300 }), [], months).value).toBe(100)
+  })
+  it('pay every two weeks counts 26 packets a year, twice a month counts two', () => {
+    expect(billerBaseline(bill({ type: 'Income', frequency: 'biweekly', currentOverride: 1200 }), [], months).value).toBe(2600)
+    expect(billerBaseline(bill({ frequency: 'semimonthly', currentOverride: 75 }), [], months).value).toBe(150)
+  })
+  it('a negative figure, a zero and a schedule with no rate are handled as before', () => {
+    expect(billerBaseline(bill({ frequency: 'semiannual', currentOverride: -900 }), [], months).value).toBe(150)
+    expect(billerBaseline(bill({ frequency: 'annual', currentOverride: 0 }), [], months).value).toBe(0)
+    expect(billerBaseline(bill({ frequency: 'manual', currentOverride: 80 }), [], months).value).toBe(80)
+    expect(billerBaseline(bill({ frequency: 'annual', currentOverride: null }), [], months).method).not.toBe('override')
+  })
+})
+
+describe('what the bill sheet says about the current value is what the maths does with it', () => {
+  // Every kind of bill: type x rental or not x schedule x One-off x usual amount.
+  const RATE = { monthly: 1, biweekly: 26 / 12, semimonthly: 2, quarterly: 1 / 3, semiannual: 1 / 6, annual: 1 / 12 }
+  const months = [6, 7, 8, 9, 10, 11].map((m) => ({ y: 2026, m }))
+  const cases = []
+  // A bill or a transfer filed under a rental property is not rent: only Income there is.
+  for (const [type, category] of [['Expense', 'Bill'], ['Income', 'Income'], ['Income', 'Elm Street'], ['Transfer', 'Transfer'],
+    ['Expense', 'Elm Street'], ['Transfer', 'Elm Street']])
+    for (const frequency of [undefined, 'monthly', 'biweekly', 'semimonthly', 'quarterly', 'semiannual', 'annual', 'manual', 'oneoff', 'weekly'])
+      for (const episodic of [false, true, undefined])
+        for (const amount of [0, -200, 200, null, undefined])
+          cases.push({ key: 'k', name: 'K', active: true, type, category, frequency, episodic, amount })
+  // Two ledgers: nothing recorded yet, and six months of this bill paid at 100. A rule that only
+  // shows once a bill has history (or only without it) has to hold on both.
+  const history = (t) => months.map(({ y, m }) => ({ id: `k_${y}-${m}`, templateKey: 'k', name: 'K', year: y, month: m,
+    type: t.type, category: t.category, amount: t.type === 'Income' ? 100 : -100, paid: true, dueDay: 5 }))
+  const ledgers = (t) => [[], history(t)]
+  // What the forecast counts for the bill: its recurring income or bills figure, or its committed transfer.
+  const counted = (t, rows) => (t.type === 'Transfer'
+    ? committedFrom([t], rows, months).value
+    : Math.abs(baselines([t], rows, months, months)[t.type === 'Income' ? 'income' : 'bills'])) ?? 0
+  beforeAll(() => configureCategories({ config: { groups: [{ name: 'Elm Street', rental: true }] } }))
+  afterAll(() => configureCategories({}))
+
+  it('for every kind of bill, the answer the sheet words itself from matches the effect of typing a value', () => {
+    for (const t of cases) for (const rows of ledgers(t)) for (const typed of [900, 0]) {
+      const use = currentValueUse(t)
+      const without = counted(t, rows), withValue = counted({ ...t, currentOverride: typed }, rows)
+      const tag = JSON.stringify({ ...t, typed, history: rows.length })
+      if (use === 'oneoff' || use === 'amount') expect(withValue, tag).toBe(without)               // "not used" is true
+      else if (use === 'month') expect(withValue, tag).toBe(typed)                                  // counted as typed, a typed 0 included
+      else expect(withValue, tag).toBeCloseTo(typed * RATE[t.frequency], 2)                         // turned monthly by the schedule
+      if (use === 'payment') expect(RATE[t.frequency] ?? 1, tag).not.toBe(1)
+    }
+  })
+  it('and the reason it gives is the branch the maths took, read from the maths itself', () => {
+    for (const t of cases) for (const rows of ledgers(t)) {
+      const v = { ...t, currentOverride: 900 }
+      const tag = JSON.stringify({ ...t, history: rows.length })
+      // Which branch the forecast takes for this bill, without asking currentValueUse.
+      let branch
+      const stated = t.type === 'Transfer' && /^stated on the biller/.test(committedFrom([v], rows, months).rows[0].how)
+      if (stated) {
+        branch = 'amount'
+        expect(committedFrom([v], rows, months).value, tag).toBeCloseTo(Math.abs(t.amount) * (RATE[t.frequency] ?? 1), 2)
+      } else {
+        const b = baselines([v], rows, months, months).rows[0]
+        branch = b.method === 'episodic' ? 'oneoff' : b.method === 'override' ? (b.value === 900 ? 'month' : 'payment') : b.method
+      }
+      expect(currentValueUse(t), tag).toBe(branch)
+    }
+  })
+  it('rent is always the monthly rent, a one-off is left out, and a transfer with a usual amount commits that amount', () => {
+    const rent = { type: 'Income', category: 'Elm Street', frequency: 'quarterly' }
+    expect(currentValueUse(rent)).toBe('month')
+    expect(currentValueUse({ ...rent, episodic: true })).toBe('month')           // One-off does not reach rent
+    expect(currentValueUse({ type: 'Expense', category: 'Bill', frequency: 'annual' })).toBe('payment')
+    expect(currentValueUse({ type: 'Expense', category: 'Bill', frequency: 'annual', episodic: true })).toBe('oneoff')
+    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: -200 })).toBe('amount')
+    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: -200, episodic: true })).toBe('amount')
+    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: 0, frequency: 'biweekly' })).toBe('payment')
+  })
+  it('a one-off stays out of the forecast even with a current value typed on it', () => {
+    const r = billerBaseline({ key: 'refund', name: 'Refund', type: 'Income', category: 'Income', active: true, episodic: true, currentOverride: 900 }, [], months)
+    expect(r.value).toBeNull()
+    expect(r.method).toBe('episodic')
   })
 })
 
@@ -214,7 +334,7 @@ describe('§3.1 baselines', () => {
   it('ignores one-off extras and refunds when reading the recurring figure', () => {
     const t = tpl('power', 'Expense')
     const rows = [
-      ...mk('power', [-120, -120, -120]),
+      ...mk('power', Array(12).fill(-120)),
       inst('power', months[3].y, months[3].m, 'Expense', -900, { adhoc: true }),
       inst('power', months[4].y, months[4].m, 'Expense', 300, { isCredit: true }),
     ]
@@ -259,10 +379,11 @@ describe('burn rate guards', () => {
     const months = REF_MONTHS.slice(0, 6)
     const r = burnRate(ledger(months), templates, win(months))
     expect(Number.isFinite(r.value)).toBe(true)
-    expect(r.months).toBe(6)
-    // 6 × (4000 − 2500) = 9000 of flow, balance up 500 ⇒ 8500 untracked
-    expect(r.untracked).toBe(8500)
-    near(r.value, 8500 / 6)
+    // Six balances bound five months: 5 × (4000 − 2500) = 7500 of flow, balance
+    // up 500 ⇒ 7000 untracked, 1400 a month.
+    expect(r.months).toBe(5)
+    expect(r.untracked).toBe(7000)
+    near(r.value, 1400)
   })
 
   it('shrinks inward to months that actually carry a balance', () => {
@@ -272,8 +393,9 @@ describe('burn rate guards', () => {
                                  midx(i.year, i.month) === midx(months[5].y, months[5].m))))
     const r = burnRate(rows, templates, win(months))
     expect(r.ok).toBe(true)
-    expect(r.months).toBe(4)                      // both ends dropped
+    expect(r.months).toBe(3)                      // both ends dropped: four balances, three months of flow
     expect(r.from).toEqual(months[1])
+    expect(r.flowTo).toEqual(months[3])
     expect(r.to).toEqual(months[4])
   })
 
@@ -282,8 +404,8 @@ describe('burn rate guards', () => {
     const rows = ledger(months).filter((i) => midx(i.year, i.month) !== midx(months[2].y, months[2].m))
     const r = burnRate(rows, templates, win(months))
     expect(r.ok).toBe(true)
-    expect(r.months).toBe(6)                      // the window is still 6 months long
-    expect(r.income).toBe(4000 * 5)               // but only 5 carried any flow
+    expect(r.months).toBe(5)                      // six balances, five months of flow
+    expect(r.income).toBe(4000 * 4)               // and the hole carried none
   })
 
   it('opening a new account mid-window does not read as un-spending', () => {
@@ -335,6 +457,333 @@ describe('burn rate guards', () => {
     const r = minObservedBurn(rows, templates, { y: 2026, m: 7, day: 1 })
     expect(r.value).toBeNull()
     expect(r.reason).toMatch(/No clean six-month window/)
+  })
+})
+
+// ------------------------------------------- one convention for the plug (S15)
+
+describe('burn rate: flows and balances cover the same months', () => {
+  // Balances are where the money stood at the start of each month, so n of them
+  // bound n-1 months of flow. Summing n months of flow against that change
+  // charged every window one extra month's saving to "everyday spending".
+  const templates = [tpl('pay', 'Income'), tpl('rentx', 'Expense'), tpl('bal', 'Balance')]
+  const ledger = (months, climb, lastIncome = 4000) => months.flatMap((m, k) => [
+    inst('pay', m.y, m.m, 'Income', k === months.length - 1 ? lastIncome : 4000),
+    inst('rentx', m.y, m.m, 'Expense', -2000),
+    inst('bal', m.y, m.m, 'Balance', 1000 + k * climb),
+  ])
+
+  it('a household that spends nothing beyond its bills reads as zero on 3, 6 and 12 months', () => {
+    for (const n of [3, 6, 12]) {
+      const months = REF_MONTHS.slice(-n)
+      const r = burnRate(ledger(months, 2000), templates, win(months))
+      expect(r.months).toBe(n - 1)
+      expect(r.untracked).toBe(0)
+      expect(r.value).toBe(0)
+    }
+  })
+
+  it('steady everyday spending reads the same whichever basis is chosen', () => {
+    for (const n of [3, 6, 12, 18]) {
+      const months = REF_MONTHS.slice(-n)
+      // 4000 in, 2000 out, balance up 1000 a month ⇒ 1000 a month untracked.
+      expect(burnRate(ledger(months, 1000), templates, win(months)).value).toBe(1000)
+    }
+  })
+
+  it("the last month's flows are outside the balances' span and do not move the figure", () => {
+    const months = REF_MONTHS.slice(-6)
+    const a = burnRate(ledger(months, 1000), templates, win(months))
+    const b = burnRate(ledger(months, 1000, 99000), templates, win(months))
+    expect(b.value).toBe(a.value)
+  })
+
+  it('a rolling stretch of six months of spending needs seven balances', () => {
+    const months = REF_MONTHS.slice(0, 7)
+    const r = minObservedBurn(ledger(months, 1000), templates, { y: 2026, m: 7, day: 1 })
+    expect(r.n).toBe(1)
+    expect(r.value).toBe(1000)
+    // Six months of history is only five intervals: not a stretch yet.
+    const short = REF_MONTHS.slice(0, 6)
+    expect(minObservedBurn(ledger(short, 1000), templates, { y: 2026, m: 7, day: 1 }).value).toBeNull()
+  })
+})
+
+// ------------------------------- saving into an account opened mid-window (S22)
+
+describe('burn rate: contributions into a savings account that is left out', () => {
+  const templates = [
+    tpl('pay', 'Income'), tpl('rentx', 'Expense'), tpl('bal', 'Balance'),
+    tpl('save', 'Transfer'), tpl('sav', 'Balance', { accountKind: 'savings' }),
+  ]
+  const OPEN = 6                       // savings first appears at month index 6
+  // True everyday spending is 1500 a month. Checking takes the contribution too.
+  const build = ({ contribute = (k) => k >= OPEN, grow = 1000, savingsKind = 'savings', months = REF_MONTHS.slice(0, 12) } = {}) => {
+    const rows = []
+    let checking = 20000, savings = 1000
+    months.forEach((m, k) => {
+      rows.push(inst('pay', m.y, m.m, 'Income', 4000), inst('rentx', m.y, m.m, 'Expense', -2000),
+        inst('bal', m.y, m.m, 'Balance', checking))
+      if (k >= OPEN) rows.push(inst('sav', m.y, m.m, 'Balance', savings))
+      const sent = contribute(k) ? 1000 : 0
+      if (sent) rows.push(inst('save', m.y, m.m, 'Transfer', -sent))
+      checking += 4000 - 2000 - 1500 - sent
+      if (k >= OPEN) savings += k >= OPEN ? grow : 0
+    })
+    const tpls = templates.map((t) => (t.key === 'sav' ? { ...t, accountKind: savingsKind } : t))
+    return { rows, tpls, months }
+  }
+
+  it('saving $1,000 a month into a new account does not read as everyday spending', () => {
+    const { rows, tpls, months } = build()
+    const r = burnRate(rows, tpls, win(months))
+    expect(r.skippedAccounts).toContain('SAV')
+    expect(r.movedToNewAccounts).toBe(5000)            // months 6..10; month 11 is outside the span
+    expect(r.value).toBe(1500)
+  })
+
+  it('transfers made well before the account existed are not taken out', () => {
+    const { rows, tpls, months } = build({ contribute: () => true })
+    const r = burnRate(rows, tpls, win(months))
+    // The month before it appears holds its opening deposit (1000, now taken out)
+    // and the five earlier ones went somewhere else, so they stay in the plug.
+    expect(r.movedToNewAccounts).toBe(6000)
+    expect(r.untracked).toBe(16500 + 5000)             // 11 × 1500 spending + 5 earlier transfers
+  })
+
+  it('never takes out more than the account has actually gained', () => {
+    const { rows, tpls, months } = build({ grow: 400 })   // 5 × 400 = 2000 gained, 5000 transferred
+    const r = burnRate(rows, tpls, win(months))
+    expect(r.movedToNewAccounts).toBe(2000)
+  })
+
+  describe('the opening deposit (S22)', () => {
+    // True spend is 1500 a month. 5000 is transferred in July, so the savings
+    // account's first balance, on 1 Aug, already holds it: 5000, then 500 a month.
+    const tpls = [
+      tpl('pay', 'Income'), tpl('rentx', 'Expense'), tpl('bal', 'Balance'),
+      tpl('save', 'Transfer'), tpl('sav', 'Balance', { accountKind: 'savings' }),
+    ]
+    const OPEN = 7                                  // Aug 2025 (REF_MONTHS index)
+    const build2 = ({ firstBalance = 5000, deposit = 5000 } = {}) => {
+      const months = REF_MONTHS.slice(0, 12)
+      const rows = []
+      let checking = 40000, savings = firstBalance
+      months.forEach((m, k) => {
+        rows.push(inst('pay', m.y, m.m, 'Income', 4000), inst('rentx', m.y, m.m, 'Expense', -2000),
+          inst('bal', m.y, m.m, 'Balance', checking))
+        if (k >= OPEN) rows.push(inst('sav', m.y, m.m, 'Balance', savings))
+        const sent = k === OPEN - 1 ? deposit : k >= OPEN ? 500 : 0
+        if (sent) rows.push(inst('save', m.y, m.m, 'Transfer', -sent))
+        checking += 4000 - 2000 - 1500 - sent
+        if (k >= OPEN) savings += 500
+      })
+      return { rows, months }
+    }
+
+    it('does not leave the opening deposit in everyday spending, on a 12m window', () => {
+      const { rows, months } = build2()
+      const r = burnRate(rows, tpls, win(months))
+      expect(r.skippedAccounts).toContain('SAV')
+      expect(r.movedToNewAccounts).toBe(5000 + 4 * 500)
+      expect(r.value).toBe(1500)
+    })
+
+    it('nor on a 6m window that starts before the account does', () => {
+      const { rows, months } = build2()
+      const r = burnRate(rows, tpls, win(months.slice(-6)))
+      expect(r.value).toBe(1500)
+    })
+
+    it('nor when the first row is $0, so the account first shows a month later', () => {
+      // An account opened empty: Aug holds a $0 row (not a recorded balance), Aug's
+      // 500 lands on 1 Sep, so Sep's 500 is the first balance and holds it.
+      const { rows, months } = build2({ firstBalance: 0, deposit: 0 })
+      const r = burnRate(rows, tpls, win(months))
+      expect(r.movedToNewAccounts).toBe(500 + 3 * 500)
+      expect(r.value).toBe(1500)
+    })
+  })
+
+  it('only a savings account is treated as the destination of a contribution', () => {
+    const { rows, tpls, months } = build({ savingsKind: 'checking' })
+    const r = burnRate(rows, tpls, win(months))
+    expect(r.movedToNewAccounts).toBe(0)
+    near(r.value, (11 * 1500 + 5000) / 11)             // nothing says where the money went
+  })
+
+  it('an account recorded at both ends needs no adjustment, as before', () => {
+    const { rows, tpls, months } = build()
+    const late = months.slice(OPEN)
+    const r = burnRate(rows, tpls, win(late))          // inside the window both accounts are there
+    expect(r.skippedAccounts).toHaveLength(0)
+    expect(r.movedToNewAccounts).toBe(0)
+    expect(r.value).toBe(1500)
+  })
+})
+
+// ------------------------- sparse bills counted by how often they show up (D1/S71)
+
+describe('baselines: a monthly bill is counted by how often it appears', () => {
+  const months = REF_MONTHS.slice(-12)
+  // Every app-created bill has a row in every month since it was made, with $0
+  // where nothing was recorded. A steady bill makes every month "recorded".
+  const slot = (key, amounts, type = 'Expense', from = 0) =>
+    amounts.map((a, k) => inst(key, months[from + k].y, months[from + k].m, type, a))
+  const steady = slot('rentx', Array(12).fill(-1500))
+  const sparse = (at, amount, type = 'Expense') =>
+    slot('x', months.map((_, k) => (at.includes(k) ? amount : 0)), type)
+
+  it('a $900 premium seen once in twelve months counts as $75 a month, not $900', () => {
+    const r = billerBaseline(tpl('insure', 'Expense', { key: 'x' }), [...steady, ...sparse([4], -900)], months)
+    expect(r.value).toBe(75)
+    expect([r.appeared, r.of]).toEqual([1, 12])
+    expect(r.confidence).toBe('low')
+    expect(r.detail).toMatch(/1 of 12 months/)
+  })
+
+  it('a refund that lands in four of twelve months counts a third of its usual amount', () => {
+    const r = billerBaseline(tpl('refund', 'Income', { key: 'x' }), [...steady, ...sparse([1, 5, 8, 10], 1600, 'Income')], months)
+    expect(r.method).toBe('average')
+    near(r.value, 1600 / 3)
+    expect(r.confidence).toBe('low')
+  })
+
+  describe('a sparse line is forecast at what it actually averaged (S71)', () => {
+    const refund = tpl('refund', 'Income', { key: 'x' })
+    // A row (the app's $0 placeholder) in every month, real amounts in some.
+    const ledger = (at) => months.map((m, k) =>
+      inst('x', m.y, m.m, 'Income', k in at ? at[k] : 0))
+    const base = (at, order = (x) => x) => billerBaseline(refund, [...steady, ...order(ledger(at))], months)
+
+    it('19,000 then 500 and 500 then 19,000 both average 1,625 over 12 months', () => {
+      const a = base({ 2: 19000, 8: 500 })
+      const b = base({ 2: 500, 8: 19000 })
+      const c = base({ 2: 19000, 8: 500 }, (rows) => [...rows].reverse())   // listed newest first
+      expect([a.value, b.value, c.value]).toEqual([1625, 1625, 1625])
+      expect(a.method).toBe('average')
+      expect([a.appeared, a.of]).toEqual([2, 12])
+    })
+
+    it('three or more uneven amounts are summed, not replaced by their median', () => {
+      // 100, 100, 100 and 4000 in four of twelve months: 4300 / 12, not 100 x 1/3.
+      const r = base({ 1: 100, 4: 100, 7: 100, 10: 4000 })
+      near(r.value, 4300 / 12)
+      expect(r.method).toBe('average')
+    })
+
+    it('the boundary: under half the eligible months is sparse, half or more keeps its usual amount', () => {
+      // 5 of 12 months: sparse, so the lump counts in full.
+      const five = base({ 0: 100, 2: 100, 4: 100, 6: 100, 8: 2000 })
+      expect(five.method).toBe('average')
+      near(five.value, 2400 / 12)
+      // 6 of 12 months: regular enough to have a usual amount, as before.
+      const six = base({ 0: 100, 2: 100, 4: 100, 6: 100, 8: 100, 10: 2000 })
+      expect(six.method).toBe('median')
+      near(six.value, 100 * 6 / 12)
+    })
+
+    it('a regular line with under three amounts takes its most recent month, whatever order the rows come in', () => {
+      const bill = tpl('gas', 'Expense', { key: 'x' })
+      const early = inst('x', months[10].y, months[10].m, 'Expense', -100)
+      const late = inst('x', months[11].y, months[11].m, 'Expense', -120)
+      const rentx = months.slice(10).map((m) => inst('rentx', m.y, m.m, 'Expense', -1500))
+      expect(billerBaseline(bill, [...rentx, early, late], months).value).toBe(120)
+      expect(billerBaseline(bill, [...rentx, late, early], months).value).toBe(120)
+    })
+  })
+
+  it('a bill present every month is exactly what it was', () => {
+    const r = billerBaseline(tpl('gas', 'Expense', { key: 'x' }), [...steady, ...slot('x', Array(12).fill(-100))], months)
+    expect(r.value).toBe(100)
+    expect(r.confidence).toBe('ok')
+  })
+
+  it('a bill that missed a month is a little below its usual amount, not equal to it', () => {
+    const amounts = Array(12).fill(-100); amounts[7] = 0
+    const r = billerBaseline(tpl('gas', 'Expense', { key: 'x' }), [...steady, ...slot('x', amounts)], months)
+    near(r.value, 100 * 11 / 12)
+  })
+
+  it('a bill created part-way through is not diluted by the months before it existed', () => {
+    const r = billerBaseline(tpl('new', 'Expense', { key: 'x' }), [...steady, ...slot('x', [-50, -50, -50, -50], 'Expense', 8)], months)
+    expect(r.value).toBe(50)
+  })
+
+  it('months in which nothing at all was recorded do not count against a bill', () => {
+    const first8 = months.slice(0, 8)
+    const rows = [
+      ...first8.map((m) => inst('rentx', m.y, m.m, 'Expense', -1500)),
+      ...first8.map((m) => inst('x', m.y, m.m, 'Expense', -100)),
+      ...months.slice(8).map((m) => inst('x', m.y, m.m, 'Expense', 0)),      // placeholders only
+    ]
+    expect(billerBaseline(tpl('gas', 'Expense', { key: 'x' }), rows, months).value).toBe(100)
+  })
+
+  it('a declared interval is spread by its rate and not scaled a second time', () => {
+    const t = tpl('water', 'Expense', { key: 'x', frequency: 'quarterly' })
+    const r = billerBaseline(t, [...steady, ...sparse([1, 4, 7, 10], -300)], months)
+    expect(r.value).toBe(100)
+    expect(r.share).toBe(1)
+  })
+
+  it('a savings contribution keeps its usual amount: it is a plan, not a bill', () => {
+    const t = tpl('save', 'Transfer', { key: 'x' })
+    const rows = [...steady, ...sparse([9, 10, 11], -500, 'Transfer')]
+    expect(committedFrom([t], rows, months).value).toBe(500)
+  })
+
+  it('flows into capacity: a lone refund no longer swamps the forecast', () => {
+    const templates = [tpl('rentx', 'Expense'), tpl('refund', 'Income', { key: 'x' })]
+    const b = baselines(templates, [...steady, ...sparse([3], 19000, 'Income')], months, months)
+    near(b.income, 19000 / 12)           // was 19000 a month
+  })
+})
+
+// --------------------------------------- a stated contribution's rate (S28)
+
+describe('committed: a stated amount follows the biller frequency', () => {
+  it('a biweekly $250 contribution is 26/12 × $250 a month', () => {
+    const t = tpl('save', 'Transfer', { amount: -250, frequency: 'biweekly' })
+    near(committedFrom([t], [], []).value, 250 * 26 / 12, 0.0001)
+  })
+
+  it('a twice-a-month and a quarterly contribution too, and monthly is untouched', () => {
+    const rows = [
+      tpl('a', 'Transfer', { amount: -100, frequency: 'semimonthly' }),
+      tpl('b', 'Transfer', { amount: -300, frequency: 'quarterly' }),
+      tpl('c', 'Transfer', { amount: -50 }),
+    ]
+    expect(committedFrom(rows, [], []).value).toBe(200 + 100 + 50)
+  })
+})
+
+// ------------------------------- "at your leanest" windows are real calendar spans (S32)
+
+describe('minObservedBurn: a stretch is consecutive calendar months', () => {
+  const templates = [tpl('pay', 'Income'), tpl('rentx', 'Expense'), tpl('bal', 'Balance')]
+  const rows = (months) => months.flatMap((m, k) => [
+    inst('pay', m.y, m.m, 'Income', 4000), inst('rentx', m.y, m.m, 'Expense', -2000),
+    inst('bal', m.y, m.m, 'Balance', 1000 + k * 1000),
+  ])
+  const span = (from, to) => {
+    const out = []
+    for (let i = midx(...from); i <= midx(...to); i++) out.push({ y: Math.floor(i / 12), m: (i % 12) + 1 })
+    return out
+  }
+
+  it('does not score a stretch that spans a gap in the ledger', () => {
+    // Four months, then nothing for a year, then four more: eight months of
+    // data, but no seven of them are consecutive.
+    const months = [...span([2024, 1], [2024, 4]), ...span([2025, 6], [2025, 9])]
+    const r = minObservedBurn(rows(months), templates, { y: 2026, m: 1, day: 1 })
+    expect(r.value).toBeNull()
+  })
+
+  it('scores the stretches either side of a gap and none across it', () => {
+    const months = [...span([2023, 1], [2023, 8]), ...span([2024, 3], [2024, 9])]
+    const r = minObservedBurn(rows(months), templates, { y: 2026, m: 1, day: 1 })
+    expect(r.n).toBe(2 + 1)              // 2023: 8 months → 2 stretches; 2024: 7 months → 1
   })
 })
 
@@ -553,11 +1002,15 @@ describe('buildProjection', () => {
     expect(r.burn.ok).toBe(true)
     expect(r.rates.income).toBeGreaterThan(0)
     expect(r.rates.bills).toBeLessThan(0)
-    // No savings account exists in this snapshot: it must say so, not show zero.
-    expect(r.hasSavingsAccount).toBe(false)
-    expect(r.savings).toBeNull()
-    expect(r.missions.headline).toBeNull()
-    expect(r.series).toBeNull()
+    // Whether a savings account exists is the household's business; what must
+    // hold either way is that the screen says so instead of showing a zero.
+    const hasSavings = live('templates.json').some((t) => t.type === 'Balance' && accountKindOf(t) === 'savings')
+    expect(r.hasSavingsAccount).toBe(hasSavings)
+    if (!r.hasSavingsAccount) {
+      expect(r.savings).toBeNull()
+      expect(r.series).toBeNull()
+    }
+    expect(r.missions.headline).toBeNull()     // no missions were passed in
   })
 })
 
@@ -598,5 +1051,526 @@ describe('basis windows', () => {
 
   it('balanceAt returns null for a month with nothing recorded', () => {
     expect(balanceAt(rows, 2026, 3)).toBeNull()
+  })
+})
+
+// -------------------------- rental income reflects what happened (S23, S26, S18)
+
+// n consecutive months from y-m.
+const span = (y, m, n) => Array.from({ length: n }, (_, k) => {
+  const x = midx(y, m) + k
+  return { y: Math.floor(x / 12), m: (x % 12) + 1 }
+})
+const round = (n) => Math.round(n * 100) / 100
+
+describe('rental occupancy: a month with no row is an empty month', () => {
+  // Synthetic unit. The spreadsheet import skipped zero and blank cells, so the
+  // vacancies before the app have no rows at all.
+  const unit = tpl('unit-a', 'Income', { category: 'UNIT-A' })
+  const rent = (months, amt = 1000, extra = {}) => months.map(({ y, m }) => inst('unit-a', y, m, 'Income', amt, extra))
+
+  it('counts the calendar months, not the rows that happen to exist', () => {
+    const all = span(2023, 1, 36)            // Jan 2023 .. Dec 2025
+    // Let all of 2025 and the first 8 months of 2023; vacant (no row) the rest.
+    const rows = rent([...span(2023, 1, 8), ...span(2025, 1, 12)])
+    const r = rentalBaseline(unit, rows, all.slice(-12), all)
+    expect(r.letMonths).toBe(20)
+    expect(r.occMonths).toBe(36)
+    expect(r.value).toBe(round(1000 * 20 / 36))
+  })
+
+  it('does not count months before the unit has any record', () => {
+    const all = span(2023, 1, 36)
+    const rows = rent(span(2024, 7, 18))      // first row Jul 2024
+    const r = rentalBaseline(unit, rows, all.slice(-12), all)
+    expect(r.occMonths).toBe(18)
+    expect(r.value).toBe(1000)
+  })
+
+  it('a month nothing at all was recorded in is a hole in the data, not a vacancy', () => {
+    const all = span(2024, 1, 12).filter((x) => x.m !== 5)   // no instances anywhere in May
+    const r = rentalBaseline(unit, rent(all), all.slice(-6), all)
+    expect(r.occMonths).toBe(11)
+    expect(r.occupancy).toBe(1)
+  })
+
+  it('the old row count would have read this unit as fully let', () => {
+    // 6 let rows and nothing else, over a 12 month history: half the time let.
+    const all = span(2025, 1, 12)
+    const r = rentalBaseline(unit, rent(span(2025, 1, 6)), all, all)
+    expect(r.occupancy).toBe(0.5)
+    expect(r.value).toBe(500)
+  })
+})
+
+describe('rental ratchet: the last three payments, whatever the basis', () => {
+  const unit = tpl('unit-b', 'Income', { category: 'UNIT-B' })
+  const all = span(2025, 1, 18)               // Jan 2025 .. Jun 2026
+  // Let at 900 then 1000 through Dec 2025; empty (recorded $0) since.
+  const rows = [
+    ...span(2025, 1, 6).map(({ y, m }) => inst('unit-b', y, m, 'Income', 900)),
+    ...span(2025, 7, 6).map(({ y, m }) => inst('unit-b', y, m, 'Income', 1000)),
+    ...span(2026, 1, 6).map(({ y, m }) => inst('unit-b', y, m, 'Income', 0)),
+  ]
+
+  it('a unit empty for the whole of a 3m or 6m basis still has a rent', () => {
+    for (const n of [3, 6]) {
+      const r = rentalBaseline(unit, rows, all.slice(-n), all)
+      expect(r.method).toBe('ratchet')
+      expect(r.currentRent).toBe(1000)
+      expect(r.value).toBe(round(1000 * 12 / 18))
+    }
+  })
+
+  it('gives the same rent and occupancy on every basis', () => {
+    const vals = [3, 6, 12, 18].map((n) => rentalBaseline(unit, rows, all.slice(-n), all).value)
+    expect(new Set(vals).size).toBe(1)
+  })
+
+  it('says when the last rent is older than the basis', () => {
+    const r = rentalBaseline(unit, rows, all.slice(-3), all)
+    expect(r.detail).toContain('last rent received 2025-12')
+  })
+
+  it('is not left out of income or listed as unresolved', () => {
+    configureCategories({ config: { groups: [{ name: 'UNIT-B', rental: true }] } })
+    try {
+      const b = baselines([unit], rows, all.slice(-3), all)
+      expect(b.unresolved).toEqual([])
+      expect(b.income).toBeCloseTo(round(1000 * 12 / 18), 2)
+    } finally { configureCategories({}) }
+  })
+
+  it('a rent filled in for a month still to come is not a payment', () => {
+    // A forecast row for a month beyond the closed ones, at a much higher rent.
+    const withFuture = [...rows, inst('unit-b', 2026, 8, 'Income', 5000, { paid: false })]
+    expect(rentalBaseline(unit, withFuture, all.slice(-3), all).currentRent).toBe(1000)
+  })
+
+  it('a rent ticked received for the current or a coming month still does not count as a let month', () => {
+    // Today is July 2026: 'all' stops at June. Jul and Sep rows are ticked and
+    // at a much higher rent. Only closed months feed the ratchet and occupancy,
+    // so neither the rent nor the let-months count may move.
+    const plain = rentalBaseline(unit, rows, all, all)
+    const ticked = [...rows,
+      inst('unit-b', 2026, 7, 'Income', 5000, { paid: true }),
+      inst('unit-b', 2026, 9, 'Income', 5000, { paid: true })]
+    const r = rentalBaseline(unit, ticked, all, all)
+    expect(r.currentRent).toBe(plain.currentRent)
+    expect(r.letMonths).toBe(plain.letMonths)
+    expect(r.occMonths).toBe(plain.occMonths)
+    expect(r.occupancy).toBeLessThanOrEqual(1)
+    expect(r.value).toBe(plain.value)
+  })
+
+  it('a unit with no rent on record at all is unresolved, not zero', () => {
+    const none = span(2025, 1, 12).map(({ y, m }) => inst('unit-b', y, m, 'Income', 0))
+    const r = rentalBaseline(unit, none, all.slice(-6), all)
+    expect(r.value).toBeNull()
+    expect(r.reason).toBeTruthy()
+  })
+})
+
+describe('rental income: rent that was never ticked received did not arrive', () => {
+  const unit = tpl('unit-c', 'Income', { category: 'UNIT-C' })
+  const all = span(2025, 1, 12)
+  // 12 months filled in at 1500; only the first 6 ticked received.
+  const rows = all.map(({ y, m }, k) => inst('unit-c', y, m, 'Income', 1500, { paid: k < 6 }))
+
+  it('occupancy counts only the ticked months, and says how many it set aside', () => {
+    const r = rentalBaseline(unit, rows, all, all)
+    expect(r.letMonths).toBe(6)
+    expect(r.occMonths).toBe(12)
+    expect(r.unreceivedMonths).toBe(6)
+    expect(r.value).toBe(750)
+    expect(r.detail).toContain('6 mo entered but not ticked received')
+  })
+
+  it('a month that also took a rent is let, so it is not "counted as empty"', () => {
+    // March holds a ticked 1500 and a duplicate, unticked 1500.
+    const dup = [...rows, inst('unit-c', 2025, 3, 'Income', 1500, { paid: false })]
+    const r = rentalBaseline(unit, dup, all, all)
+    expect(r.letMonths).toBe(6)
+    expect(r.unreceivedMonths).toBe(6)               // Jul..Dec only, not March too
+    expect(r.detail).toContain('6 mo entered but not ticked received')
+  })
+
+  it('the old reading (an amount means received) would have said full occupancy', () => {
+    const allTicked = all.map(({ y, m }) => inst('unit-c', y, m, 'Income', 1500))
+    expect(rentalBaseline(unit, allTicked, all, all).value).toBe(1500)
+  })
+
+  it('the ratchet only takes rent that was received', () => {
+    // Filled in at 1500 for the last three months, never ticked; 1200 was paid before.
+    const r = rentalBaseline(unit, [
+      ...span(2025, 1, 9).map(({ y, m }) => inst('unit-c', y, m, 'Income', 1200)),
+      ...span(2025, 10, 3).map(({ y, m }) => inst('unit-c', y, m, 'Income', 1500, { paid: false })),
+    ], all, all)
+    expect(r.currentRent).toBe(1200)
+  })
+
+  describe('the everyday-spending plug', () => {
+    const templates = [
+      unit, tpl('pay', 'Income'), tpl('bills', 'Expense'), tpl('bal', 'Balance'),
+    ]
+    const months = span(2025, 1, 7)           // 7 balances = 6 months of flow
+    const ledger = (rentPaid) => months.flatMap(({ y, m }, k) => [
+      inst('unit-c', y, m, 'Income', 1500, { paid: rentPaid }),
+      // The paycheck is also unticked, and stays counted: only rent is gated here.
+      inst('pay', y, m, 'Income', 3000, { paid: false }),
+      inst('bills', y, m, 'Expense', -2000),
+      inst('bal', y, m, 'Balance', 1000 + k * 2500),   // the money that actually came in less bills
+    ])
+    beforeAll(() => configureCategories({ config: { groups: [{ name: 'UNIT-C', rental: true }] } }))
+    afterAll(() => configureCategories({}))
+
+    it('rent that did arrive and was ticked is income', () => {
+      const r = burnRate(ledger(true), templates, win(months))
+      expect(r.income).toBe(6 * 4500)
+      expect(r.value).toBe(0)
+    })
+
+    it('rent that arrived but was never ticked is counted, exactly as an unticked paycheck is', () => {
+      // The money did arrive (balances rose 2500 a month) and nobody ticked it.
+      // Leaving it out would read the 1500 as never there, and so as 1500 less
+      // spent: everyday spending 0 where the household spent 0, not -1500 or 1500.
+      const r = burnRate(ledger(false), templates, win(months))
+      expect(r.income).toBe(6 * 4500)
+      expect(r.value).toBe(0)
+      expect(r.unreceivedRent).toBeUndefined()
+    })
+
+    it('rent and pay are one rule: ticking neither changes nothing in the plug', () => {
+      const ticked = burnRate(ledger(true), templates, win(months))
+      const unticked = burnRate(ledger(false), templates, win(months))
+      expect(unticked.value).toBe(ticked.value)
+      expect(unticked.income).toBe(ticked.income)
+    })
+  })
+})
+
+describe.skipIf(!hasLive)('rental baselines on the live ledger', () => {
+  const instances = hasLive ? live('instances.json') : []
+  const templates = hasLive ? live('templates.json') : []
+  const complete = hasLive ? completeMonths(instances, { y: 2026, m: 12, day: 3 }) : []
+  beforeAll(() => configureCategories({ config: hasLive ? live('settings.json').categories : {} }))
+  afterAll(() => configureCategories({}))
+
+  it('every rental has an occupancy that is a share of the complete months, on every basis', () => {
+    const rentals = templates.filter((t) => t.active && isRental(t))
+    for (const n of [3, 6, 12, complete.length]) {
+      for (const t of rentals) {
+        const r = rentalBaseline(t, instances, complete.slice(-n), complete)
+        if (r.method !== 'ratchet') continue
+        expect(r.occMonths).toBeLessThanOrEqual(complete.length)
+        expect(r.letMonths).toBeLessThanOrEqual(r.occMonths)
+        expect(r.occupancy).toBeGreaterThan(0)
+        expect(r.occupancy).toBeLessThanOrEqual(1)
+        expect(r.value).toBeLessThanOrEqual(r.currentRent)
+      }
+    }
+  })
+
+  it('the rent and occupancy of a rental do not depend on the basis chosen', () => {
+    for (const t of templates.filter((t) => t.active && isRental(t))) {
+      const values = [3, 6, 12, complete.length].map((n) => rentalBaseline(t, instances, complete.slice(-n), complete).value)
+      expect(new Set(values).size).toBe(1)
+    }
+  })
+})
+
+// ------------------- Saved, headline and Plan agree with each other (S24 S54 S55 S61 S46)
+
+describe('Saved: what landed in savings, from recorded balances (S24)', () => {
+  const today = { y: 2026, m: 12, day: 2 }
+  const templates = [
+    tpl('pay', 'Income'), tpl('bill', 'Expense'),
+    tpl('chk', 'Balance', { name: 'MAIN CHECKING BALANCE' }),
+    tpl('sav', 'Balance', { name: 'RAINY DAY SAVINGS', accountKind: 'savings' }),
+    tpl('contrib', 'Transfer', { amount: -500 }),
+  ]
+  const flows = span(2026, 1, 11).flatMap(({ y, m }) => [
+    inst('pay', y, m, 'Income', 4000), inst('bill', y, m, 'Expense', -1500),
+    inst('chk', y, m, 'Balance', 3000 + m * 10),
+  ])
+  // balances: [month, amount, estimated?]
+  const run = (balances, missions = []) => buildProjection({
+    templates, missions, today,
+    instances: [...flows, ...balances.map(([m, v, est]) => inst('sav', 2026, m, 'Balance', v, { estimated: !!est }))],
+  })
+
+  it('is the next month\'s balance minus this one\'s, labelled with the month it landed in', () => {
+    // Oct 10,000 -> Nov 10,500 -> Dec 10,600. What landed in November is 100
+    // (Dec - Nov). The old figure was Nov - Oct = 500, October's, labelled NOV.
+    const r = run([[10, 10000], [11, 10500], [12, 10600]])
+    expect(r.saved).toBe(100)
+    expect(r.savedMonth).toEqual({ y: 2026, m: 11 })
+    expect(r.savedBlocked).toBeNull()
+  })
+
+  it('does not use a balance the app filled in: it falls back to a recorded pair and says why', () => {
+    const r = run([[10, 10000], [11, 10500], [12, 10600, true]])
+    expect(r.saved).toBe(500)                        // Nov - Oct, both recorded
+    expect(r.savedMonth).toEqual({ y: 2026, m: 10 })
+    expect(r.savedBlocked).toMatchObject({ why: 'estimated', month: { y: 2026, m: 12 }, landed: { y: 2026, m: 11 }, guess: 100 })
+  })
+
+  it('does not let an estimated balance make Saved echo the commitment', () => {
+    // Nov and Dec are the app's own carry-forward plus the 500 ticked paid, so
+    // Dec - Nov is exactly the commitment whatever really happened.
+    const r = run([[9, 9500], [10, 10000], [11, 10500, true], [12, 11000, true]])
+    expect(r.rates.committed).toBe(500)
+    expect(r.savedBlocked.guess).toBe(500)           // what the old maths would have shown
+    expect(r.savedMonth).toEqual({ y: 2026, m: 9 })  // Oct - Sep, the newest recorded pair
+    expect(r.saved).toBe(500)
+    expect(r.savingsEstimated).toBe(true)            // and the headline is told to say so
+  })
+
+  it('shows nothing, not a guess, when no recorded pair exists', () => {
+    const r = run([[10, 10000, true], [11, 10500, true], [12, 11000, true]])
+    expect(r.saved).toBeNull()
+    expect(r.savedBlocked).toMatchObject({ why: 'estimated', guess: 500 })
+  })
+
+  it('says the balance is missing when the new month has none yet', () => {
+    const r = run([[9, 9500], [10, 10000], [11, 10500]])
+    expect(r.saved).toBe(500)                        // Oct landed: Nov - Oct
+    expect(r.savedMonth).toEqual({ y: 2026, m: 10 })
+    expect(r.savedBlocked).toMatchObject({ why: 'missing', month: { y: 2026, m: 12 } })
+    expect(r.savingsAt).toEqual({ y: 2026, m: 11 })  // the origin is the last one recorded
+    expect(r.savingsEstimated).toBe(false)
+  })
+})
+
+describe('Saved: mission money leaving in the month is not a shortfall (S54)', () => {
+  const today = { y: 2026, m: 12, day: 2 }
+  const templates = [
+    tpl('pay', 'Income'), tpl('bill', 'Expense'),
+    tpl('chk', 'Balance', { name: 'MAIN CHECKING BALANCE' }),
+    tpl('sav', 'Balance', { name: 'RAINY DAY SAVINGS', accountKind: 'savings' }),
+    tpl('contrib', 'Transfer', { amount: -500 }),
+  ]
+  const flows = span(2026, 1, 11).flatMap(({ y, m }) => [
+    inst('pay', y, m, 'Income', 4000), inst('bill', y, m, 'Expense', -1500), inst('chk', y, m, 'Balance', 3000),
+  ])
+  const run = (decemberBalance, missions, tpls = templates) => buildProjection({
+    templates: tpls, missions, today,
+    instances: [...flows, inst('sav', 2026, 10, 'Balance', 20000), inst('sav', 2026, 11, 'Balance', 20000),
+      inst('sav', 2026, 12, 'Balance', decemberBalance)],
+  })
+  const noCommitment = templates.filter((t) => t.key !== 'contrib')
+  const zeroCommitment = templates.map((t) => (t.key === 'contrib' ? { ...t, amount: 0 } : t))
+  const trip = (extra = {}) => ({ id: 't', description: 'Elm Street trip', targetAmount: 12000,
+    targetDate: { year: 2026, month: 11 }, checked: false, status: 'achieved', ...extra })
+
+  it('names the mission and what Saved would be if it was spent', () => {
+    // 20,000 -> 8,500: down 11,500 in November, with 12,000 due that month.
+    const r = run(8500, [trip()])
+    expect(r.saved).toBe(-11500)
+    expect(r.savedMissions.items).toEqual([{ description: 'Elm Street trip', amount: 12000 }])
+    expect(r.savedMissions.ifSpent).toBe(500)
+  })
+
+  it('counts a ticked mission still waiting to settle, but not a lapsed, dropped or unticked one', () => {
+    expect(run(8500, [trip({ status: 'active', checked: true })]).savedMissions.total).toBe(12000)
+    for (const extra of [{ status: 'lapsed' }, { status: 'abandoned' }, { status: 'active', checked: false }]) {
+      expect(run(8500, [trip(extra)]).savedMissions).toBeNull()
+    }
+  })
+
+  it('a real shortfall is still flagged: the gap is judged on what went in if the mission money was spent', () => {
+    // Committed 500, a 12,000 mission achieved in November.
+    const a = run(8000, [trip()])                    // Saved -12,000: 0 went in
+    expect(a.saved).toBe(-12000)
+    expect(a.savedMissions.ifSpent).toBe(0)
+    expect(a.savedMissions.short).toBe(500)
+    const b = run(5000, [trip()])                    // Saved -15,000: 3,000 more left than the mission
+    expect(b.savedMissions.ifSpent).toBe(-3000)
+    expect(b.savedMissions.short).toBe(3500)
+  })
+
+  it('no shortfall is flagged when the commitment went in even after the mission', () => {
+    expect(run(8500, [trip()]).savedMissions.short).toBeNull()      // 500 went in
+    expect(run(9500, [trip()]).savedMissions.short).toBeNull()      // 1,500 went in
+  })
+
+  it('gives both readings whenever Saved is short in a mission month, with no cliff at zero', () => {
+    // Committed 500, a 12,000 mission due. The ledger cannot tell whether the
+    // mission money came out of savings, so neither reading is picked.
+    const cases = [[19999, -1], [20000, 0], [20200, 200], [20499, 499]]
+    for (const [balance, saved] of cases) {
+      const r = run(balance, [trip()])
+      expect(r.saved).toBe(saved)
+      expect(r.savedMissions.ifSpent).toBe(saved + 12000)     // from savings: the commitment is covered
+      expect(r.savedMissions.short).toBeNull()                // so it is not a shortfall either way
+      expect(r.savedMissions.shortIfNot).toBe(500 - saved)    // from elsewhere: short by this much
+    }
+  })
+
+  it('no commitment is judged like a commitment of nothing: savings should not fall', () => {
+    for (const tpls of [noCommitment, zeroCommitment]) {
+      // Down 15,000 with a 12,000 mission due: a 3,000 fall on both readings.
+      const both = run(5000, [trip()], tpls)
+      expect(both.rates.committed ?? 0).toBe(0)
+      expect(both.savedMissions.ifSpent).toBe(-3000)
+      expect(both.savedMissions.short).toBe(3000)
+      expect(both.savedMissions.shortIfNot).toBeNull()
+      // Down 11,500: a fall only if the mission was paid from elsewhere.
+      const one = run(8500, [trip()], tpls)
+      expect(one.savedMissions.short).toBeNull()
+      expect(one.savedMissions.shortIfNot).toBe(11500)
+      // Held or rose: nothing to explain.
+      expect(run(20000, [trip()], tpls).savedMissions).toBeNull()
+      expect(run(20300, [trip()], tpls).savedMissions).toBeNull()
+    }
+  })
+
+  it('under a dollar short is not short: the screen shows whole dollars', () => {
+    expect(run(20499.5, [trip()]).savedMissions).toBeNull()               // 50 cents under the commitment
+    const r = run(8499.6, [trip()])                                       // 499.60 went in if spent
+    expect(r.savedMissions.short).toBeNull()
+    expect(r.savedMissions.shortIfNot).toBe(12000)                     // in the dollars the screen prints
+    expect(r.savedMissions.ifSpent).toBe(500)
+  })
+
+  it('verdicts are taken on the dollars the screen prints, so the same figures never read differently', () => {
+    // With nothing committed: -0.60 prints as -$1 and is treated as -1; -0.40 prints as $0 and is nothing.
+    expect(run(19999.4, [trip()], noCommitment).savedMissions.shortIfNot).toBe(1)
+    expect(run(19999.6, [trip()], noCommitment).savedMissions).toBeNull()
+    // Committed 500: 499.40 went in if spent, which prints as $499, so it is $1 short either way, not covered.
+    const near = run(8499.4, [trip()])
+    expect(near.savedMissions.short).toBe(1)
+    expect(near.savedMissions.shortIfNot).toBeNull()
+    // 499.60 prints as $500: covered.
+    expect(run(8499.6, [trip()]).savedMissions.short).toBeNull()
+  })
+
+  it('what went in is the printed Saved plus the printed mission amounts, so the sum adds up on screen', () => {
+    const two = (amount) => [trip({ id: 'a', description: 'A', targetAmount: amount }), trip({ id: 'b', description: 'B', targetAmount: amount })]
+    // Saved prints -$102 both times, and each mission prints $51 both times: the same screen, the same verdict.
+    const cents = run(19898.4, two(50.5), noCommitment)       // -101.60, two of 50.50
+    const whole = run(19898, two(51), noCommitment)           // -102.00, two of 51.00
+    for (const r of [cents, whole]) {
+      expect(r.savedMissions.ifSpent).toBe(0)
+      expect(r.savedMissions.short).toBeNull()
+      expect(r.savedMissions.shortIfNot).toBe(102)
+    }
+  })
+
+  it('a commitment that prints as $0 is worded and judged as none', () => {
+    const tiny = templates.map((t) => (t.key === 'contrib' ? { ...t, amount: -0.4 } : t))
+    const r = run(19900, [trip()], tiny)
+    expect(r.savedMissions.committed).toBe(0)
+    expect(r.savedMissions.shortIfNot).toBe(100)
+    expect(run(19900, [trip()], noCommitment).savedMissions).toEqual(r.savedMissions)
+  })
+
+  it('short on both readings: only the both-ways shortfall is reported', () => {
+    const r = run(8000, [trip()])                             // Saved -12,000: 0 went in even if spent
+    expect(r.savedMissions.short).toBe(500)
+    expect(r.savedMissions.shortIfNot).toBeNull()
+  })
+
+  it('says nothing when the balance did not fall short, or the mission is due another month', () => {
+    expect(run(20500, [trip()]).savedMissions).toBeNull()                       // 500 went in: nothing to explain
+    expect(run(8500, [trip({ targetDate: { year: 2026, month: 12 } })]).savedMissions).toBeNull()
+  })
+})
+
+describe('headline: Individual does not pass for the monthly need (S55)', () => {
+  const today = { y: 2026, m: 8, day: 4 }
+  const rates = { capacity: 2000, maxPossible: 1500, committed: 500 }
+  const g = (id, amt) => ({ id, description: id, targetAmount: amt, targetDate: { year: 2027, month: 8 }, checked: true, status: 'active' })
+  const two = [g('a', 12000), g('b', 12000)]
+
+  it('reports what all of them need together in either mode', () => {
+    const ind = missionMath(two, 0, rates, 'individual', today)
+    const cum = missionMath(two, 0, rates, 'cumulative', today)
+    expect(ind.headline).toBe(1000)               // the largest single mission
+    expect(ind.together).toBe(2000)               // 24,000 over 12 months
+    expect(cum.headline).toBe(2000)
+    expect(cum.together).toBe(2000)
+  })
+
+  it('flags "possible alone, not together" in Individual mode too', () => {
+    // 1,000 each is within the 1,500 leanest figure; 2,000 together is not.
+    expect(missionMath(two, 0, rates, 'individual', today).overCapacity).toBe(true)
+    expect(missionMath(two, 0, { ...rates, maxPossible: 2500 }, 'individual', today).overCapacity).toBe(false)
+  })
+
+  it('has no together figure with nothing ticked', () => {
+    expect(missionMath([], 0, rates, 'individual', today).together).toBeNull()
+    expect(missionMath(two, null, rates, 'individual', today).together).toBeNull()
+  })
+})
+
+describe('history and missions are separate steps (S61)', () => {
+  const today = { y: 2026, m: 12, day: 2 }
+  const templates = [tpl('pay', 'Income'), tpl('bill', 'Expense'),
+    tpl('chk', 'Balance', { name: 'MAIN CHECKING BALANCE' }),
+    tpl('sav', 'Balance', { name: 'RAINY DAY SAVINGS', accountKind: 'savings' })]
+  const instances = [...span(2026, 1, 11).flatMap(({ y, m }) => [
+    inst('pay', y, m, 'Income', 4000), inst('bill', y, m, 'Expense', -1500),
+    inst('chk', y, m, 'Balance', 3000), inst('sav', y, m, 'Balance', 1000 * m)]),
+  inst('sav', 2026, 12, 'Balance', 12000)]
+  const mission = { id: 'm', description: 'Roof', targetAmount: 14000, targetDate: { year: 2027, month: 12 }, checked: true, status: 'active' }
+
+  it('gives the same answer as the one-call form', () => {
+    const args = { templates, instances, missions: [mission], today, mode: 'individual', horizonMonths: 36 }
+    expect(applyMissions(buildHistory(args), args)).toEqual(buildProjection(args))
+  })
+
+  it('a different set of missions re-uses the history untouched', () => {
+    const h = buildHistory({ templates, instances, today })
+    const none = applyMissions(h, { missions: [], today })
+    const one = applyMissions(h, { missions: [mission], today })
+    expect(none.missions.headline).toBeNull()
+    expect(one.missions.headline).toBeGreaterThan(0)
+    // The history figures are the very same objects, not recomputed copies.
+    expect(one.baselines).toBe(h.baselines)
+    expect(one.burn).toBe(h.burn)
+    expect(one.observedMinBurn).toBe(h.observedMinBurn)
+  })
+
+  it('hands back a history that is not ok as it is', () => {
+    const h = buildHistory({ templates, instances: [], today })
+    expect(h.ok).toBe(false)
+    expect(applyMissions(h, { missions: [mission], today })).toBe(h)
+  })
+})
+
+describe('Plan starts from the same recurring figures as Projections (S46)', () => {
+  const today = { y: 2026, m: 12, day: 2 }
+  const templates = [
+    tpl('pay', 'Income', { frequency: 'monthly' }),
+    tpl('refund', 'Income', { episodic: true }),
+    tpl('rent', 'Expense'),
+    tpl('visa', 'Expense', { category: 'Credit Card' }),
+  ]
+  const instances = span(2026, 1, 11).flatMap(({ y, m }) => [
+    inst('pay', y, m, 'Income', 5000), inst('rent', y, m, 'Expense', -1800), inst('visa', y, m, 'Expense', -700),
+    ...(m === 4 ? [inst('refund', y, m, 'Income', 11000)] : []),
+  ])
+  const h = buildHistory({ templates, instances, today })
+
+  it('leaves one-offs out and shows card payments as their own figure', () => {
+    const f = planFigures(h)
+    expect(f.income).toBe(5000)
+    expect(f.bills).toBe(-2500)
+    expect(f.remainder).toBe(2500)
+    expect(f.cardPayments).toBe(700)
+    // The old Plan averaged every row: the 11,000 refund made the typical
+    // month's income 6,000 and its remainder 3,500.
+    expect(f.remainder).toBe(h.rates.income + h.rates.bills)
+  })
+
+  it('carries Projections\' own measured spending and capacity, so the tabs can be compared', () => {
+    const f = planFigures(h)
+    expect(f.everyday).toBe(h.burn.ok ? h.burn.value : null)
+    expect(f.capacity).toBe(h.rates.capacity)
+  })
+
+  it('has no figures when there is too little history', () => {
+    expect(planFigures(buildHistory({ templates, instances: [], today }))).toBeNull()
   })
 })

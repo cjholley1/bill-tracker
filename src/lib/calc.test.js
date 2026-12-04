@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { monthTotals, billProgress, needsAmountList } from './calc.js'
+import { monthTotals, billProgress, needsAmountList, propertyStats } from './calc.js'
 
 const bill = (name, amount, extra = {}) => ({ name, type: 'Expense', amount, paid: false, ...extra })
 
@@ -58,5 +58,46 @@ describe('needsAmountList: the "needs an amount" banner', () => {
   })
   it('skips anything the app can already fill in from history', () => {
     expect(run([t('filled'), t('blank')], () => undefined, (x) => (x.key === 'filled' ? 30 : 0))).toEqual(['blank'])
+  })
+})
+
+describe('property cash flow counts only rent ticked received', () => {
+  // Synthetic: rent of 1500 and a mortgage of 1000 for each of the 12 closed
+  // months before July 2026; only the first 5 rents were ticked received.
+  const today = { y: 2026, m: 7, day: 10 }
+  const months = Array.from({ length: 12 }, (_, k) => {
+    const x = 2025 * 12 + 6 + k           // Jul 2025 .. Jun 2026
+    return { y: Math.floor(x / 12), m: (x % 12) + 1 }
+  })
+  const rows = (ticked) => months.flatMap(({ y, m }, k) => [
+    { type: 'Income', category: 'UNIT-D', name: 'UNIT-D RENT', amount: 1500, paid: k < ticked, year: y, month: m },
+    { type: 'Expense', category: 'UNIT-D', name: 'UNIT-D MORTGAGE', amount: -1000, paid: true, year: y, month: m },
+  ])
+
+  it('rent entered but not ticked is not income', () => {
+    const s = propertyStats(rows(5), 'UNIT-D', today)
+    expect(s.income).toBe(5 * 1500)
+    expect(s.cashflow).toBe(5 * 1500 - 12 * 1000)
+    expect(s.rentMonths).toBe(5)
+    expect(s.unreceivedMonths).toBe(7)
+  })
+
+  it('a fully ticked year is unchanged', () => {
+    const s = propertyStats(rows(12), 'UNIT-D', today)
+    expect(s.income).toBe(18000)
+    expect(s.cashflow).toBe(6000)
+    expect(s.unreceivedMonths).toBe(0)
+  })
+
+  it('a month that also took rent is not counted as unreceived', () => {
+    const dup = [...rows(12), { type: 'Income', category: 'UNIT-D', name: 'UNIT-D RENT', amount: 1500, paid: false, year: 2026, month: 3 }]
+    const s = propertyStats(dup, 'UNIT-D', today)
+    expect(s.rentMonths).toBe(12)
+    expect(s.unreceivedMonths).toBe(0)
+  })
+
+  it('a placeholder $0 row is not an unreceived rent', () => {
+    const s = propertyStats([{ type: 'Income', category: 'UNIT-D', amount: 0, paid: false, year: 2026, month: 5 }], 'UNIT-D', today)
+    expect(s.unreceivedMonths).toBe(0)
   })
 })

@@ -61,23 +61,29 @@ export function monthlySeries(instances, months, filterFn, valueFn = (i) => i.am
 export function propertyStats(instances, propName, today) {
   const months = trailingMonths(12, today)
   const map = byMonth(instances)
-  let income = 0, expense = 0, mortgage = 0, rentMonths = 0
+  let income = 0, expense = 0, mortgage = 0, rentMonths = 0, unreceivedMonths = 0
   for (const { y, m } of months) {
     const list = (map.get(monthKey(y, m)) || []).filter((i) => i.category === propName)
-    let mi = 0
+    let mi = 0, unticked = false
     for (const i of list) {
-      if (i.type === 'Income') { income += Math.abs(i.amount); if (i.paid && i.amount) mi += Math.abs(i.amount) }
-      else if (i.type === 'Expense') {
+      // Only rent ticked received is income. The app fills each month's rent in
+      // at the expected figure, unticked; counting it here made a unit that
+      // never paid read as cash-flow positive.
+      if (i.type === 'Income') {
+        if (i.paid && i.amount) { income += Math.abs(i.amount); mi += Math.abs(i.amount) }
+        else if (i.amount) unticked = true
+      } else if (i.type === 'Expense') {
         const amt = i.isCredit ? Math.abs(i.amount) : -Math.abs(i.amount)
         expense += amt
         if (/mortgage|heloc/i.test(i.name)) mortgage += amt
       }
     }
     if (mi > 0) rentMonths++
+    if (unticked && mi === 0) unreceivedMonths++   // a month that also took rent is let
   }
   const cashflow = income + expense
   const noi = cashflow - mortgage // add debt service back out
-  return { income, expense, cashflow, mortgage, noi, rentMonths, months: months.length,
+  return { income, expense, cashflow, mortgage, noi, rentMonths, unreceivedMonths, months: months.length,
     cashflowMonthly: cashflow / (months.length || 1) }
 }
 

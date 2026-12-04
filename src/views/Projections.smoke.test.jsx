@@ -13,8 +13,15 @@ const hasLive = existsSync(resolve(liveDir, 'instances.json'))
 const live = (f) => JSON.parse(readFileSync(resolve(liveDir, f), 'utf8'))
 
 const ctx = { current: null }
+// The real useToday hands back the same object until the date changes; so does this.
+const { TODAY } = vi.hoisted(() => ({ TODAY: { y: 2026, m: 8, day: 4 } }))
 vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current }))
-vi.mock('../lib/useToday', () => ({ useToday: () => ({ y: 2026, m: 8, day: 4 }) }))
+vi.mock('../lib/useToday', () => ({ useToday: () => TODAY }))
+// Everything real, except that the history step is counted.
+vi.mock('../lib/projections', async (orig) => {
+  const actual = await orig()
+  return { ...actual, buildHistory: vi.fn(actual.buildHistory) }
+})
 
 const { Projections } = await import('./Projections.jsx')
 
@@ -44,11 +51,17 @@ describe('Projections renders', () => {
     expect(render({})).toContain('Not enough')
   })
 
-  it.skipIf(!hasLive)('on the live ledger, with no savings account yet', () => {
-    const html = render({ templates: live('templates.json'), instances: live('instances.json') })
+  it.skipIf(!hasLive)('on the live ledger, renders whatever state its savings account is in', () => {
+    const templates = live('templates.json')
+    const html = render({ templates, instances: live('instances.json') })
     expect(html).toContain('Projections')
-    expect(html).toContain('No savings account yet')
-    // Nothing may render a bare zero where a figure is genuinely unknown.
+    // The "no account" prompt belongs to a ledger without a savings account and
+    // to no other.
+    const hasSavings = templates.some((t) => t.type === 'Balance' && (t.accountKind === 'savings' || /savings/i.test(t.name || '')))
+    if (hasSavings) expect(html).not.toContain('No savings account yet')
+    else expect(html).toContain('No savings account yet')
+    // Nothing may render a bare zero where a figure is genuinely unknown: no
+    // missions are ticked here, so the headline figure is an em dash.
     expect(html).toContain('—')
   })
 
@@ -117,8 +130,8 @@ describe('Projections renders', () => {
 
 // ---------------------------------------------------------------- chart display
 
-const { chartScale, fmtTick, dotZone, labelPositions, Chart, MissionSheet } = await import('./Projections.jsx')
-const { projectionSeries, missionMath } = await import('../lib/projections.js')
+const { chartScale, fmtTick, dotZone, labelPositions, Chart, MissionSheet, MissionRow } = await import('./Projections.jsx')
+const { projectionSeries, missionMath, buildHistory } = await import('../lib/projections.js')
 const React = await import('react')
 
 const day = { y: 2026, m: 8, day: 4 }
@@ -196,6 +209,42 @@ describe('chart dots', () => {
     const under = labelPositions([{ id: 'a', nx: 0.30, ny: 0.2 }, { id: 'b', nx: 0.34, ny: 0.25 }])
     expect(under.get('a')).toBe('bottom')
   })
+  it('puts two missions on the very same spot one above, one below, so both can be read', () => {
+    const same = labelPositions([{ id: 'a', nx: 0.5, ny: 0.4 }, { id: 'b', nx: 0.5, ny: 0.4 }])
+    expect(new Set([same.get('a'), same.get('b')])).toEqual(new Set(['top', 'bottom']))
+    // A third on the spot goes to the side.
+    const three = labelPositions([{ id: 'a', nx: 0.5, ny: 0.4 }, { id: 'b', nx: 0.5, ny: 0.4 }, { id: 'c', nx: 0.5, ny: 0.4 }])
+    expect(new Set([...three.values()]).size).toBe(3)
+  })
+  it('spreads a tight cluster of three dots over different sides, and overlaps less than stacking them all above', () => {
+    // Three missions in consecutive months at nearly the same height, as in a
+    // chart where the dates are close and the amounts alike. Three labels this
+    // wide cannot all be clear of each other here; what is promised is that they
+    // are spread over three sides and overlap less than the labels all on top.
+    const pts = [{ id: 'a', nx: 0.033, ny: 0.45 }, { id: 'b', nx: 0.05, ny: 0.46 }, { id: 'c', nx: 0.067, ny: 0.47 }]
+    const pos = labelPositions(pts)
+    expect(new Set([...pos.values()]).size).toBe(3)
+    // The rectangles labelPositions itself works with (w 0.2, h 0.06).
+    const rect = (p, side) => {
+      const w = 0.2, H = 0.06
+      if (side === 'right') return { x0: p.nx + 0.02, x1: p.nx + 0.02 + w, y0: p.ny - H / 2, y1: p.ny + H / 2 }
+      if (side === 'left') return { x0: p.nx - 0.02 - w, x1: p.nx - 0.02, y0: p.ny - H / 2, y1: p.ny + H / 2 }
+      return side === 'top'
+        ? { x0: p.nx - w / 2, x1: p.nx + w / 2, y0: p.ny + 0.03, y1: p.ny + 0.03 + H }
+        : { x0: p.nx - w / 2, x1: p.nx + w / 2, y0: p.ny - 0.03 - H, y1: p.ny - 0.03 }
+    }
+    const lap = (r, o) => Math.max(0, Math.min(r.x1, o.x1) - Math.max(r.x0, o.x0)) * Math.max(0, Math.min(r.y1, o.y1) - Math.max(r.y0, o.y0))
+    const total = (side) => {
+      let t = 0
+      for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) t += lap(rect(pts[i], side(pts[i])), rect(pts[j], side(pts[j])))
+      return t
+    }
+    expect(total((p) => pos.get(p.id))).toBeLessThan(total(() => 'top') / 2)
+  })
+  it('keeps a label inside the plot: none to the left of a dot at the far left edge', () => {
+    const pts = [{ id: 'a', nx: 0.02, ny: 0.5 }, { id: 'b', nx: 0.03, ny: 0.5 }, { id: 'c', nx: 0.03, ny: 0.52 }, { id: 'd', nx: 0.04, ny: 0.5 }]
+    expect([...labelPositions(pts).values()]).not.toContain('left')
+  })
 })
 
 describe('Chart hooks', () => {
@@ -235,5 +284,208 @@ describe('mission sheet', () => {
     const html = sheet({ id: 'm', description: 'Harbor Flat deposit', targetAmount: 3000, targetDate: { year: 2027, month: 6 }, status: 'active', checked: true })
     expect(html).not.toContain('<option value="2026"')
     expect(html).not.toContain('already passed')
+  })
+})
+
+// ------------------------------------------------------------- mission rows
+
+describe('mission row dates (S27)', () => {
+  const row = (month, year, extra = {}) => renderToString(
+    <MissionRow g={{ id: 'g', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year, month }, checked: false, status: 'active', ...extra }}
+      r={undefined} today={{ y: 2026, m: 12, day: 3 }} onOpen={() => {}} onToggle={() => {}} />)
+
+  it('says how long a past date has been overdue, not "this month"', () => {
+    const html = row(3, 2026)
+    expect(html).toContain('overdue 9 mo')
+    expect(html).not.toContain('this month')
+    expect(html).toContain('re-date it or drop it')     // never ticked, so nothing will settle it
+  })
+  it('keeps "this month" for this month and a plain count for a future one', () => {
+    expect(row(12, 2026)).toContain('this month')
+    expect(row(12, 2026)).not.toContain('overdue')
+    expect(row(5, 2027)).toContain('5 mo')
+  })
+  it('does not tell a ticked mission to be re-dated: it will settle itself', () => {
+    const html = row(3, 2026, { checked: true })
+    expect(html).toContain('overdue 9 mo')
+    expect(html).not.toContain('re-date it or drop it')
+  })
+})
+
+// ------------------------------------------------- the headline and the toggle
+
+describe('headline card (S55, S24)', () => {
+  const templates = [
+    { key: 'pay', name: 'PAY', type: 'Income', category: 'Income', active: true, frequency: 'monthly', amount: 0 },
+    { key: 'bill', name: 'BILL', type: 'Expense', category: 'Bill', active: true, frequency: 'monthly', amount: 0 },
+    { key: 'chk', name: 'MAIN CHECKING BALANCE', type: 'Balance', category: 'Balance', active: true, frequency: 'monthly', amount: 0 },
+    { key: 'sv', name: 'RAINY DAY SAVINGS', type: 'Balance', category: 'Balance', accountKind: 'savings', active: true, frequency: 'monthly', amount: 0 },
+  ]
+  const ledger = (estimatedNow) => {
+    const rows = []
+    let id = 0
+    const add = (key, y, m, type, amount, extra = {}) => rows.push({ id: `r${id++}`, templateKey: key, year: y, month: m, type, amount, paid: true, ...extra })
+    for (let m = 1; m <= 8; m++) {
+      add('pay', 2026, m, 'Income', 4000); add('bill', 2026, m, 'Expense', -1500); add('chk', 2026, m, 'Balance', 3000)
+      add('sv', 2026, m, 'Balance', 1000 * m, m === 8 ? { estimated: estimatedNow } : {})
+    }
+    return rows
+  }
+  const m = (id, amount) => ({ id, description: id, targetAmount: amount, targetDate: { year: 2027, month: 8 }, checked: true, status: 'active' })
+  const two = [m('Alpha', 12000), m('Bravo', 12000)]
+
+  it('says what the figure is when Individual is on, with the toggle inside the card', () => {
+    localStorage.setItem('bt.projMode', 'individual')
+    const html = render({ templates, instances: ledger(false), missions: two })
+    expect(html).toContain('Largest single mission needs')
+    expect(html).not.toContain('covers 2 missions')
+    expect(html).toContain('together need')
+    // The switch now sits in the headline card, ahead of the chart's legend.
+    expect(html.indexOf('Cumulative')).toBeGreaterThan(-1)
+    expect(html.indexOf('Cumulative')).toBeLessThan(html.indexOf('On track'))
+    localStorage.setItem('bt.projMode', 'cumulative')
+    const cum = render({ templates, instances: ledger(false), missions: two })
+    expect(cum).toContain('Save this much every month')
+    expect(cum).toContain('covers 2 missions')
+  })
+
+  it('marks a headline that rests on an estimated savings balance, and not one that does not', () => {
+    localStorage.setItem('bt.projMode', 'cumulative')
+    const est = render({ templates, instances: ledger(true), missions: two })
+    expect(est).toContain('Based on an estimated')
+    expect(est).toContain('hollow dot')
+    expect(render({ templates, instances: ledger(false), missions: two })).not.toContain('Based on an estimated')
+  })
+})
+
+// ----------------------------------------- Saved in a month a mission fell due (S54)
+
+describe('Saved tile in a mission month (S54)', () => {
+  const tpl = (key, name, type, extra = {}) => ({ key, name, type, category: type, active: true, frequency: 'monthly', amount: 0, ...extra })
+  const templates = [
+    tpl('pay', 'PAY', 'Income'), tpl('bill', 'BILL', 'Expense'),
+    tpl('chk', 'MAIN CHECKING BALANCE', 'Balance'),
+    tpl('sv', 'RAINY DAY SAVINGS', 'Balance', { accountKind: 'savings' }),
+    tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500 }),
+  ]
+  // Today is Aug 2026. July's saving is Aug minus Jul, both recorded.
+  const ledger = (augBalance) => {
+    const rows = []
+    let id = 0
+    const add = (key, m, type, amount) => rows.push({ id: `s${id++}`, templateKey: key, year: 2026, month: m, type, amount, paid: true })
+    for (let m = 1; m <= 8; m++) {
+      add('pay', m, 'Income', 4000); add('bill', m, 'Expense', -1500); add('chk', m, 'Balance', 3000)
+      add('sv', m, 'Balance', m === 8 ? augBalance : 20000)
+    }
+    return rows
+  }
+  const trip = { id: 't', description: 'Trip', targetAmount: 12000, targetDate: { year: 2026, month: 7 }, checked: false, status: 'achieved' }
+
+  it('still says so, in amber, when less than the commitment went in even counting the mission as spent', () => {
+    // 20,000 -> 5,000: Saved -15,000. The 12,000 trip explains 12,000 of it; the
+    // other 3,000 is a real fall, so -3,000 went in against 500 committed.
+    const html = render({ templates, instances: ledger(5000), missions: [trip] })
+    const text = html.replace(/<!-- -->/g, '')
+    expect(text).toContain('$3,500 less went in during JUL 26 than you committed to, even counting the mission money as spent')
+    expect(text).toMatch(/text-amber-300">\$3,500 less went in/)
+  })
+
+  it('a balance that held gets both readings, in neutral, not a verdict', () => {
+    // 20,000 -> 20,000: Saved 0 against 500 committed, with the 12,000 trip due.
+    const text = render({ templates, instances: ledger(20000), missions: [trip] }).replace(/<!-- -->/g, '')
+    expect(text).toContain('If it came out of savings, $12,000 went in, which covers what you committed to.')
+    expect(text).toContain('If it was paid from elsewhere, $500 less went in than you committed to.')
+    expect(text).not.toContain('less went in during')
+    expect(text).not.toMatch(/text-amber-300">[^<]*less went in/)
+  })
+
+  it('with nothing committed, a fall beyond the mission money is said in amber and worded as a fall', () => {
+    const none = templates.filter((t) => t.key !== 'go')
+    // 20,000 -> 5,000 with the 12,000 trip due: savings fell 3,000 either way.
+    const text = render({ templates: none, instances: ledger(5000), missions: [trip] }).replace(/<!-- -->/g, '')
+    expect(text).toMatch(/text-amber-300">Savings fell by \$3,000 during JUL 26, even counting the mission money as spent\./)
+    expect(text).not.toContain('than you committed to')
+    // 20,000 -> 8,500: a fall only if the trip was paid from elsewhere.
+    const soft = render({ templates: none, instances: ledger(8500), missions: [trip] }).replace(/<!-- -->/g, '')
+    expect(soft).toContain('If it came out of savings, $500 went in. If it was paid from elsewhere, savings fell by $11,500.')
+    expect(soft).not.toMatch(/text-amber-300">Savings fell/)
+  })
+
+  it('with nothing committed, cents either side of a dollar read the way the tile prints them', () => {
+    const none = templates.filter((t) => t.key !== 'go')
+    // The Saved tile: its figure and colour, as rendered.
+    const tile = (html) => html.replace(/<!-- -->/g, '').match(/font-mono font-bold (text-[a-z]+-\d+)">([^<]*)<\/div><div[^>]*>Saved</)
+    // Down 60 cents prints as -$1: treated as a one-dollar fall, with both readings, in neutral.
+    const down = render({ templates: none, instances: ledger(19999.4), missions: [trip] })
+    expect(tile(down).slice(1)).toEqual(['text-slate-300', '-$1'])
+    expect(down.replace(/<!-- -->/g, '')).toContain('If it was paid from elsewhere, savings fell by $1.')
+    // Down 40 cents prints as $0: nothing fell, so no sentence and no red.
+    const flat = render({ templates: none, instances: ledger(19999.6), missions: [trip] })
+    expect(tile(flat).slice(1)).toEqual(['text-emerald-400', '$0'])
+    expect(flat.replace(/<!-- -->/g, '')).not.toContain('fell due in')
+  })
+
+  it('the line under the tiles is worked out from the dollars the tiles print', () => {
+    // Committed prints $499 and Saved prints $501 both times: the line says $2 more both times.
+    const page = (go, aug) => render({ templates: templates.map((t) => (t.key === 'go' ? { ...t, amount: go } : t)), instances: ledger(aug), missions: [trip] }).replace(/<!-- -->/g, '')
+    for (const text of [page(-499.4, 20500.6), page(-499, 20501)]) {
+      expect(text).toContain('$2 more went in during JUL 26 than you committed to.')
+      expect(text).not.toContain('$1 more went in')
+    }
+  })
+
+  it('is quiet about a shortfall when the commitment went in once the mission money is set aside', () => {
+    // 20,000 -> 8,500: Saved -11,500, 500 went in after the 12,000 trip.
+    const text = render({ templates, instances: ledger(8500), missions: [trip] }).replace(/<!-- -->/g, '')
+    expect(text).toContain('fell due in JUL 26')
+    expect(text).not.toContain('less went in during')
+  })
+})
+
+// -------------------------------------------- the screen does not redo the history
+
+describe('ticking a mission does not re-scan the ledger (S61)', () => {
+  // renderToString renders once, so call the component with a stand-in for the
+  // hooks that keeps useMemo's cache between calls, as React does between renders.
+  const cache = []
+  const renderAgain = () => {
+    const internals = React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher
+    const prev = internals.current
+    let at = 0
+    internals.current = {
+      useState: (init) => { const i = at++; if (!(i in cache)) cache[i] = typeof init === 'function' ? init() : init; return [cache[i], () => {}] },
+      useMemo: (fn, deps) => {
+        const i = at++
+        if (cache[i] && cache[i].deps.length === deps.length && cache[i].deps.every((d, k) => Object.is(d, deps[k]))) return cache[i].value
+        cache[i] = { deps, value: fn() }
+        return cache[i].value
+      },
+      useEffect: () => { at++ },
+      useRef: (v) => { const i = at++; return (cache[i] ??= { current: v }) },
+    }
+    try { Projections({ onNavigate: () => {} }) } finally { internals.current = prev }
+  }
+
+  it('re-runs the history only when the ledger, basis or the lean-spending inputs change', () => {
+    const templates = [{ key: 'pay', name: 'PAY', type: 'Income', category: 'Income', active: true, frequency: 'monthly', amount: 0 }]
+    const instances = []
+    for (let m = 1; m <= 7; m++) instances.push({ id: `p${m}`, templateKey: 'pay', year: 2026, month: m, type: 'Income', amount: 4000, paid: true })
+    const prefs = { regimeAnchor: { year: 2026, month: 2 } }
+    const mission = { id: 'm', description: 'Roof', targetAmount: 9000, targetDate: { year: 2027, month: 8 }, checked: false, status: 'active' }
+    const set = (over) => { ctx.current = { ...base, templates, instances, prefs, missions: [], ...over } }
+    localStorage.setItem('bt.projBasis', '12m')
+    buildHistory.mockClear()
+
+    set({}); renderAgain()
+    expect(buildHistory).toHaveBeenCalledTimes(1)
+    set({ missions: [{ ...mission, checked: true }] }); renderAgain()          // a tick
+    set({ missions: [{ ...mission, checked: false }] }); renderAgain()         // and an untick
+    // Every snapshot hands back a new prefs object with the same values.
+    set({ prefs: { ...prefs, autoMarkAutopay: false } }); renderAgain()
+    expect(buildHistory).toHaveBeenCalledTimes(1)
+    set({ instances: [...instances] }); renderAgain()                          // the ledger itself changed
+    expect(buildHistory).toHaveBeenCalledTimes(2)
+    set({ instances: ctx.current.instances, prefs: { ...prefs, minBurnOverride: 900 } }); renderAgain()
+    expect(buildHistory).toHaveBeenCalledTimes(3)
   })
 })

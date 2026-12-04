@@ -121,6 +121,13 @@ function PropertyCard({ p, onEdit }) {
         {coc && <KPI label="Cash-on-cash" value={`${coc}%`} tone="text-sky-300" />}
       </div>
 
+      {p.isRental && s.unreceivedMonths > 0 && (
+        <p className="mt-2 text-[10px] text-amber-300">
+          {s.unreceivedMonths} {s.unreceivedMonths === 1 ? 'month has' : 'months have'} rent entered but not ticked received, so
+          {s.unreceivedMonths === 1 ? ' it is' : ' they are'} left out of the cash flow above.
+        </p>
+      )}
+
       {missing.length > 0 && (
         <p className="mt-2 text-[10px] text-slate-600">
           Add {missing.join(' + ')} to unlock {unlocks}.

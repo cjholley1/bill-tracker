@@ -5,7 +5,13 @@ import { useToday } from '../lib/useToday'
 import { fmt, parseAmount } from '../lib/money'
 import { CATEGORY_ORDER, CATEGORY_EMOJI } from '../lib/status'
 import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO } from '../lib/frequency'
-import { accountKindOf } from '../lib/projections'
+import { accountKindOf, currentValueUse, overrideMonthly } from '../lib/projections'
+
+// What the sheet says under the current value when the forecast does not use it.
+const VALUE_UNUSED = {
+  oneoff: 'Not used while One-off is on: a one-off is kept out of the forecast.',
+  amount: 'Not used: a transfer with a usual amount is counted from that amount.',
+}
 import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from '../components/ui'
 
 // Manage the recurring bills themselves. Edits propagate to unpaid current and
@@ -87,7 +93,7 @@ function Row({ t, onOpen }) {
             {freq !== 'monthly' && <span className="font-bold text-sky-500">{freqLabel(freq).toUpperCase()}</span>}
             {t.autopay && <span className="font-bold text-sky-500">AUTO</span>}
             {t.episodic && <span className="font-bold text-amber-500">ONE-OFF</span>}
-            {t.currentOverride != null && <span className="font-bold text-emerald-500">SET</span>}
+            {t.currentOverride != null && !VALUE_UNUSED[currentValueUse(t)] && <span className="font-bold text-emerald-500">SET</span>}
           </div>
         </div>
         <div className={`shrink-0 font-mono font-bold ${t.type === 'Income' ? 'text-emerald-400' : 'text-slate-200'}`}>
@@ -183,8 +189,9 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
       frequency: freq,
       anchorDate: needsAnchor ? (form.anchorDate || null) : null,
       nextDue: needsNextDue ? (form.nextDue || { year: today.y, month: today.m }) : null,
-      // Projections inputs. currentOverride is a monthly figure and is stored as
-      // null when blank so "not set" and "set to zero" stay different things.
+      // Projections inputs. currentOverride is the amount of one payment (so a
+      // monthly figure only on a monthly bill) and is stored as null when blank
+      // so "not set" and "set to zero" stay different things.
       episodic: !!form.episodic,
       currentOverride: parseAmount(String(form.currentOverride)) ?? null,
     }
@@ -193,6 +200,10 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
     else await saveTemplate(t, fields)
     onClose()
   }
+
+  // Judged on the sheet as it stands now, so the wording follows a change of
+  // schedule, type, usual amount or the One-off toggle before saving.
+  const valueUse = currentValueUse({ ...form, amount: parseAmount(String(form.amount)) })
 
   return (
     <Sheet open={isOpen} onClose={onClose} title={isNew ? 'New recurring item' : `Edit: ${t.name}`}>
@@ -310,12 +321,20 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
 
       {!isBalance && (
         <>
-          <Field label="Current monthly value (optional)">
+          <Field label={valueUse === 'payment' ? 'Current amount per payment (optional)' : 'Current monthly value (optional)'}>
             <AmountEditor value={form.currentOverride} onCommit={(v) => set('currentOverride', v)} />
             <p className="mt-1 text-xs text-slate-500">
-              Overrides what Projections infers from history. Use it when you already know the
-              figure — a unit just re-let, a raise that history hasn't caught up with.
+              {VALUE_UNUSED[valueUse]
+                || 'Overrides what Projections infers from history. Use it when you already know the figure — a unit just re-let, a raise that history hasn\'t caught up with.'}
             </p>
+            {valueUse === 'payment' && (
+              <p className="mt-1 text-xs text-slate-500">
+                Enter one payment, not a monthly figure. Projections works out the monthly figure from the schedule
+                {parseAmount(String(form.currentOverride))
+                  ? `: ${fmt(overrideMonthly({ ...form, currentOverride: parseAmount(String(form.currentOverride)) }))} a month.`
+                  : '.'}
+              </p>
+            )}
           </Field>
 
           <div className="mb-4 rounded-xl bg-slate-800/60 px-4 py-2">

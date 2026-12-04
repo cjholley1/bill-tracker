@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useData, DEFAULT_ENVELOPES } from '../lib/DataContext'
-import { todayParts, trailingMonths, monthKey, MONTHS_FULL } from '../lib/dates'
+import { useToday } from '../lib/useToday'
+import { trailingMonths, monthKey, MONTHS_FULL, MONTHS } from '../lib/dates'
+import { BASIS_KEY, buildHistory, planFigures } from '../lib/projections'
 import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, monthTotals, byMonth } from '../lib/calc'
 import { Card, Btn, Sheet, Field, TextInput } from '../components/ui'
@@ -8,8 +10,8 @@ import { Card, Btn, Sheet, Field, TextInput } from '../components/ui'
 const weekly = (n) => n * 12 / 52
 
 export function Plan() {
-  const { instances, plan, savePlan } = useData()
-  const today = todayParts()
+  const { templates, instances, plan, savePlan, prefs } = useData()
+  const today = useToday()
   // 'typical' | 'month', remembered across tab switches like Projections does
   const [basis, setBasis] = useState(() => {
     const v = localStorage.getItem('bt.planBasis')
@@ -23,9 +25,26 @@ export function Plan() {
   const thisMonth = useMemo(() => {
     const t = monthTotals(forMonth(instances, today.y, today.m).filter((i) => i.category !== 'Transfer'))
     return t
-  }, [instances])
+  }, [instances, today])
 
-  const typical = useMemo(() => {
+  // The typical month starts from the same recurring figures as Projections, on
+  // the basis chosen there, so the two tabs cannot quietly say different things
+  // about what is left after bills. A basis with nothing in it falls back to the
+  // last 12 months.
+  const anchor = prefs?.regimeAnchor || null
+  const anchorKey = anchor ? `${anchor.year}-${anchor.month}` : ''
+  const minBurnOverride = prefs?.minBurnOverride ?? null
+  const figures = useMemo(() => {
+    const args = { templates, instances, today, anchor, minBurnOverride }
+    const chosen = localStorage.getItem(BASIS_KEY) || '12m'
+    let h = buildHistory({ ...args, basis: chosen })
+    if (!h.ok) h = buildHistory({ ...args, basis: '12m' })
+    return planFigures(h)
+  }, [templates, instances, today, anchorKey, minBurnOverride])
+
+  // Before there is enough history for that, a plain average of what is on
+  // record. It counts one-offs and card payments, and the screen says so.
+  const rawAverage = useMemo(() => {
     const months = trailingMonths(12, today)
     const map = byMonth(instances)
     let inc = 0, exp = 0, n = 0
@@ -36,7 +55,11 @@ export function Plan() {
       inc += t.income; exp += t.expense; n++
     }
     return n ? { income: inc / n, expense: exp / n, net: (inc + exp) / n, n } : { income: 0, expense: 0, net: 0, n: 0 }
-  }, [instances])
+  }, [instances, today])
+
+  const typical = figures
+    ? { income: figures.income, expense: figures.bills, net: figures.remainder, n: figures.months }
+    : rawAverage
 
   const src = basis === 'typical' ? typical : thisMonth
   const remainder = Math.max(0, src.net)
@@ -55,7 +78,7 @@ export function Plan() {
 
       <Card className="mt-4 p-4">
         <div className="flex gap-2">
-          {[['typical', `Typical month (avg of ${typical.n || 0})`], ['month', `${MONTHS_FULL[today.m - 1]} actuals`]].map(([k, label]) => (
+          {[['typical', figures ? `Typical month (${typical.n} mo)` : `Typical month (avg of ${typical.n || 0})`], ['month', `${MONTHS_FULL[today.m - 1]} (scheduled)`]].map(([k, label]) => (
             <button key={k} onClick={() => setBasis(k)}
               className={`flex-1 rounded-xl px-2 py-2 text-xs font-bold transition ${
                 basis === k ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'}`}>
@@ -81,6 +104,18 @@ export function Plan() {
           <div className="mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs font-bold text-red-400">
             Bills exceed income on this basis — nothing to allocate.
           </div>
+        )}
+        <p className="mt-3 text-[11px] text-slate-500">
+          {basis === 'month'
+            ? `Every row set up for ${MONTHS_FULL[today.m - 1]}, paid or not, so this is what the month is scheduled to be, not what has happened so far.`
+            : figures
+              ? `The same recurring figures Projections starts from (${MONTHS[figures.from.m - 1]} ${figures.from.y} to ${MONTHS[figures.to.m - 1]} ${figures.to.y}): one-offs are left out, and rent counts by how much of the time the unit is let.`
+              : `Not enough history for Projections' figures yet, so this is a plain average of the last ${typical.n} months. It counts one-offs, and any card payments, in full.`}
+        </p>
+        {basis === 'typical' && figures && figures.cardPayments > 0 && (
+          <p className="mt-1 text-[11px] text-slate-500">
+            {`Bills include ${fmt(figures.cardPayments)} a month of card payments. Whatever you put on those cards is already counted there, so an envelope for the same spending would count it twice.`}
+          </p>
         )}
       </Card>
 
@@ -127,12 +162,49 @@ export function Plan() {
         </Card>
       </div>
 
+      {basis === 'typical' && figures && <VersusProjections f={figures} remainder={remainder} allocated={allocated} over={over} />}
+
       <div className="mt-4 flex gap-3">
         <Btn tone="dark" className="flex-1" onClick={() => setEditSheet(true)}>✏️ Edit envelopes</Btn>
         <Btn tone="dark" className="flex-1" onClick={() => savePlan({ envelopes: DEFAULT_ENVELOPES })}>Reset defaults</Btn>
       </div>
 
       <EnvelopeEditor open={editSheet} onClose={() => setEditSheet(false)} envelopes={envelopes} savePlan={savePlan} />
+    </div>
+  )
+}
+
+// Says why this tab's savings figure and Projections' Capacity are not the same
+// number. Both start from the same remainder; they differ in who decides what is
+// spent on everyday things: the envelopes here, the balances there.
+function VersusProjections({ f, remainder, allocated, over }) {
+  const planned = remainder * allocated / 100
+  const toSave = over ? null : remainder * (100 - allocated) / 100
+  return (
+    <Card className="mt-4 p-4">
+      <div className="text-xs font-black uppercase tracking-widest text-slate-500">Versus Projections</div>
+      <p className="mt-2 text-xs text-slate-400">
+        Both tabs start from {fmtSigned(f.remainder)} left after bills. Projections works out what you can save
+        by taking off what you really spent on everyday things, measured from your balances. This tab
+        takes off what the envelopes say you will spend. The two agree when the envelopes add up to what
+        you really spend.
+      </p>
+      <dl className="mt-3 space-y-1 text-xs">
+        <Line k={`Envelopes (${allocated}% of the remainder)`} v={fmt(planned)} />
+        <Line k="What you really spend (Projections)" v={f.everyday == null ? '—' : fmt(f.everyday)} />
+        <Line k="Left to save, by this plan" v={over ? 'OVER' : fmt(toSave)} strong />
+        <Line k="Capacity, by Projections" v={f.capacity == null ? '—' : fmtSigned(f.capacity)} strong />
+        {f.committed != null && <Line k="Already set up to move to savings" v={fmt(f.committed)} />}
+      </dl>
+    </Card>
+  )
+}
+
+function Line({ k, v, strong }) {
+  return (
+    <div className="flex items-baseline gap-2">
+      <dt className={`min-w-0 flex-1 ${strong ? 'font-bold text-slate-200' : 'text-slate-400'}`}>{k}</dt>
+      <dd className={`shrink-0 font-mono ${strong ? 'font-bold text-slate-100' : 'text-slate-300'}`}>{v}</dd>
     </div>
   )
 }
