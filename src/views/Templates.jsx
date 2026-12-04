@@ -2,17 +2,18 @@ import { useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { ordinalDay, MONTHS, MONTHS_FULL } from '../lib/dates'
 import { useToday } from '../lib/useToday'
-import { fmt, parseAmount } from '../lib/money'
+import { fmt, parseAmount, amountProblem, amountText } from '../lib/money'
 import { CATEGORY_ORDER, CATEGORY_EMOJI } from '../lib/status'
 import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO } from '../lib/frequency'
 import { accountKindOf, currentValueUse, overrideMonthly } from '../lib/projections'
+import { signedAsTyped } from '../lib/writeGuards'
+import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from '../components/ui'
 
 // What the sheet says under the current value when the forecast does not use it.
 const VALUE_UNUSED = {
   oneoff: 'Not used while One-off is on: a one-off is kept out of the forecast.',
   amount: 'Not used: a transfer with a usual amount is counted from that amount.',
 }
-import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from '../components/ui'
 
 // Manage the recurring bills themselves. Edits propagate to unpaid current and
 // future months only; history is never rewritten.
@@ -104,7 +105,7 @@ function Row({ t, onOpen }) {
       <button
         onClick={() => setDormant(t, t.active)}
         title={t.active ? 'Make dormant' : 'Make live'}
-        className={`mr-3 shrink-0 rounded-lg px-2.5 py-2 text-[10px] font-black ${
+        className={`mr-3 min-h-11 shrink-0 rounded-lg px-2.5 py-2 text-[10px] font-black ${
           t.active ? 'bg-emerald-500/15 text-emerald-400' : 'bg-slate-700/50 text-slate-400'}`}
       >
         {t.active ? 'LIVE' : 'DORMANT'}
@@ -156,7 +157,7 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
           autopay: false, active: true, frequency: 'monthly', anchorDate: '', nextDue: null,
           episodic: false, currentOverride: '', accountKind: 'checking' }
       : { name: t.name, category: t.category, type: t.type, dueDay: t.dueDay ?? '', dueDay2: t.dueDay2 ?? '',
-          amount: t.amount ? Math.abs(t.amount) : '', autopay: !!t.autopay, active: !!t.active,
+          amount: t.amount ? amountText(t.amount, { signed: signedAsTyped(t.type) }) : '', autopay: !!t.autopay, active: !!t.active,
           frequency: t.frequency || 'monthly', anchorDate: t.anchorDate || '', nextDue: t.nextDue || null,
           episodic: !!t.episodic, currentOverride: t.currentOverride ?? '',
           accountKind: accountKindOf(t) })
@@ -171,8 +172,19 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
   const needsTwoDays = freq === 'semimonthly'
   const hidesDueDay = freq === 'oneoff'
 
+  // The form shows a size; only a transfer or a balance can go either way.
+  const allowNegative = signedAsTyped(form.type)
+
   const save = async () => {
-    const amt = parseAmount(String(form.amount)) ?? 0
+    // Text an amount field could not read is never saved as 0 or as a shorter
+    // number. The field says what is wrong; the sheet stays open.
+    if (amountProblem(form.amount, { allowNegative }) || amountProblem(form.currentOverride, { allowNegative: true })) return
+    const typedAmt = parseAmount(String(form.amount))
+    // An emptied field on a bill that has a usual amount is far more often a
+    // slip than a decision, and it would reach every month that follows the
+    // bill. It is not saved as 0; a real 0 is typed.
+    if (typedAmt == null && !isNew && t.amount) { set('blankAmount', true); return }
+    const amt = typedAmt ?? 0
     const d = parseInt(form.dueDay, 10)
     const d2 = parseInt(form.dueDay2, 10)
     const valid = (x) => !Number.isNaN(x) && x >= 1 && x <= 31
@@ -284,7 +296,13 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
 
       <div className="grid grid-cols-2 gap-3">
         <Field label={form.type === 'Income' ? 'Usual amount' : 'Usual amount'}>
-          <AmountEditor value={form.amount} onCommit={(v) => set('amount', v)} />
+          <AmountEditor value={form.amount} allowNegative={allowNegative}
+            onCommit={(v) => setForm((f) => ({ ...f, amount: v, blankAmount: false }))} />
+          {form.blankAmount && (
+            <p role="alert" className="mt-1 text-xs font-bold text-red-400">
+              Blank would clear the usual amount. Type 0 if it has none.
+            </p>
+          )}
         </Field>
         {!hidesDueDay && (
           <Field label={needsTwoDays ? 'First day' : 'Due day (1-31)'}>
@@ -303,7 +321,7 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
       </div>
 
       {isBalance && (
-        <Field label="Account kind">
+        <Field label="Account kind" as="div">
           <div className="flex gap-1 rounded-xl bg-slate-800 p-1">
             {[['checking', '💳 Checking'], ['savings', '🏦 Savings']].map(([v, label]) => (
               <button key={v} type="button" onClick={() => set('accountKind', v)}
@@ -322,7 +340,8 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
       {!isBalance && (
         <>
           <Field label={valueUse === 'payment' ? 'Current amount per payment (optional)' : 'Current monthly value (optional)'}>
-            <AmountEditor value={form.currentOverride} onCommit={(v) => set('currentOverride', v)} />
+            {/* Read as a size (projections takes Math.abs), so a stored minus is let be. */}
+            <AmountEditor value={form.currentOverride} onCommit={(v) => set('currentOverride', v)} allowNegative />
             <p className="mt-1 text-xs text-slate-500">
               {VALUE_UNUSED[valueUse]
                 || 'Overrides what Projections infers from history. Use it when you already know the figure — a unit just re-let, a raise that history hasn\'t caught up with.'}

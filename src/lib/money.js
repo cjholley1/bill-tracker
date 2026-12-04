@@ -21,24 +21,97 @@ export const fmtExact = (n) => (Number.isInteger(Math.round(Math.abs(n || 0) * 1
 // Sum in integer cents so repeated float additions cannot drift.
 export const sumCents = (xs) => xs.reduce((s, x) => s + Math.round((x || 0) * 100), 0) / 100
 
-// Parse user input: "$1,234.56", "(50)", or "=1200/12+5" style math.
-// Returns a number or null if unparseable.
+// A figure as typed: optional $, thousands commas only in real groups of three.
+const NUMBER = /\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\$?\.\d+/y
+
+// Parse user input: "$1,234.56", "(50)", "100+20", or "=1200/12+5" style math
+// (x and ÷ work too). The whole text has to be read: anything it cannot read
+// ("12abc", "1.2.3", "=50%", "1200 12") gives null, never a shortened number.
 export function parseAmount(raw) {
   if (raw == null) return null
-  let s = String(raw).trim()
+  let s = String(raw).trim().replace(/−/g, '-')
+  if (s.startsWith('=')) s = s.slice(1).trim()
   if (s === '') return null
-  if (s.startsWith('=')) {
-    const expr = s.slice(1).replace(/[^0-9+\-*/().]/g, '')
-    if (!expr) return null
-    try {
-      const val = Function(`"use strict"; return (${expr})`)()
-      return Number.isFinite(val) ? Math.round(val * 100) / 100 : null
-    } catch { return null }
+  // Accounting negative: "(50)" is -50. "=(50)" is plain arithmetic, 50.
+  const acct = String(raw).trim().match(/^\(\s*([$\d,.]+)\s*\)$/)
+  if (acct) s = `-${acct[1]}`
+
+  let pos = 0
+  const skip = () => { while (s[pos] === ' ') pos++ }
+  const peek = () => { skip(); return s[pos] }
+  const OPS = { '+': '+', '-': '-', '*': '*', x: '*', X: '*', '×': '*', '/': '/', '÷': '/' }
+  const op = (want) => {
+    const c = peek()
+    if (OPS[c] && want.includes(OPS[c])) { pos++; return OPS[c] }
+    return null
   }
-  let neg = false
-  if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1) }
-  s = s.replace(/[$,\s]/g, '')
-  const val = parseFloat(s)
-  if (!Number.isFinite(val)) return null
-  return Math.round((neg ? -val : val) * 100) / 100
+  // expr := term (+|- term)* ; term := unary (*|/ unary)* ; unary := -unary | (expr) | number
+  const unary = () => {
+    const sign = op('+-')
+    if (sign) return sign === '-' ? -unary() : unary()
+    if (peek() === '(') {
+      pos++
+      const v = expr()
+      if (peek() !== ')') throw new Error('unclosed')
+      pos++
+      return v
+    }
+    NUMBER.lastIndex = pos
+    const m = NUMBER.exec(s)
+    if (!m) throw new Error('not a number')
+    pos = NUMBER.lastIndex
+    return Number(m[0].replace(/[$,]/g, ''))
+  }
+  const term = () => {
+    let v = unary()
+    for (let o; (o = op('*/'));) v = o === '*' ? v * unary() : v / unary()
+    return v
+  }
+  const expr = () => {
+    let v = term()
+    for (let o; (o = op('+-'));) v = o === '+' ? v + term() : v - term()
+    return v
+  }
+  try {
+    const val = expr()
+    skip()
+    if (pos !== s.length || !Number.isFinite(val)) return null
+    return Math.round(val * 100) / 100 || 0
+  } catch { return null }
+}
+
+// What is wrong with typed amount text, for the field to say so: 'unreadable'
+// when there is text the parser cannot read, 'negative' when a minus is typed
+// where the form stores the size and the type decides the sign. Blank is not a
+// problem (callers treat blank as "nothing entered").
+export function amountProblem(raw, { allowNegative = false } = {}) {
+  if (raw == null || String(raw).trim() === '') return null
+  const v = parseAmount(raw)
+  if (v == null) return 'unreadable'
+  if (!allowNegative && v < 0) return 'negative'
+  return null
+}
+
+// A stored amount as the text a field starts with: its size to the cent, with
+// no float noise ("4312.57", "2048.30", "1200", "10.50"). Where a figure is
+// stored exactly as typed (a balance, a transfer) the field shows its sign too,
+// so what is on screen is what is stored.
+export function amountText(n, { signed = false } = {}) {
+  if (n == null || n === '') return ''
+  const c = Math.round(Math.abs(Number(n)) * 100)
+  if (!Number.isFinite(c)) return ''
+  const s = c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2)
+  return signed && Number(n) < 0 && c !== 0 ? `-${s}` : s
+}
+
+// A plain figure for a field that is not money to the cent (a rate, a price):
+// digits with an optional minus, $, thousands commas and %, nothing worked out and
+// nothing rounded. Blank is null (not set); text it cannot fully read is
+// undefined, so a caller can refuse it and never store some other number.
+export function plainNumber(raw) {
+  const s = String(raw ?? '').trim()
+  if (s === '') return null
+  const m = /^(-)?\s*\$?\s*(?:(\d{1,3}(?:,\d{3})+|\d+)(\.\d*)?|(\.\d+))\s*%?$/.exec(s)
+  if (!m) return undefined
+  return Number((m[1] || '') + (m[2] || '0').replace(/,/g, '') + (m[3] || m[4] || '')) || 0   // never -0
 }

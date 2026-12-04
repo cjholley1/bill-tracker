@@ -1,5 +1,6 @@
 import { isAdhoc } from './frequency'
 import { accountKindOf } from './projections'
+import { plainNumber, parseAmount } from './money'
 
 // Expenses are stored negative, income/balances positive. Enforced at every
 // write so a single bad row can never flip a month's net again.
@@ -10,14 +11,27 @@ export function signed(type, amount) {
   return n // Transfer may legitimately be either direction
 }
 
-// Forms show an amount without its sign, so "typed the same figure" has to be
-// judged on what would be stored. A Transfer's direction is not shown in the
-// form, so for a Transfer the same size counts as the same figure.
-function sameAmount(type, typed, stored) {
-  const next = signed(type, typed)
+// Amounts are money: two figures that agree to the cent are the same figure.
+// A stored sum can carry float noise (2048.2999999999997); a form shows it as
+// 2048.30, and saving that unchanged is not an edit.
+// Rounded on the size, the way a form shows it (amountText), so a negative
+// figure at a half cent compares equal to its own text.
+const cents = (n) => { const v = Number(n) || 0; return Math.sign(v) * Math.round(Math.abs(v) * 100) || 0 }
+
+// The one rule for a figure's sign, used wherever a figure is stored: typed on
+// a row or a bill, generated for a new month, or passed from a bill to its rows.
+//   A balance or a transfer can go either way, so it is the number itself,
+//   sign included, and its field shows the sign.
+//   Anything else is typed and shown as a size. It keeps the direction already
+//   recorded (`stored`), so an imported refund stays a refund and an untouched
+//   save changes nothing; its type sets the direction only when no figure is
+//   recorded yet.
+export const signedAsTyped = (type) => type === 'Transfer' || type === 'Balance'
+export function storedAmount(type, figure, stored = 0) {
+  const n = Number(figure) || 0
+  if (signedAsTyped(type)) return n
   const cur = Number(stored) || 0
-  if (next === cur) return true
-  return type === 'Transfer' && Math.abs(next) === Math.abs(cur)
+  return (cents(cur) !== 0 ? Math.sign(cur) * Math.abs(n) : signed(type, n)) || 0   // never -0
 }
 
 const FLAGS = ['autopay', 'active', 'episodic']
@@ -37,7 +51,24 @@ export function templateChanges(t, fields) {
   const changed = {}
   for (const [k, v] of Object.entries(fields)) {
     if (k === 'amount') {
-      if (!sameAmount(fields.type || t.type, v, t.amount)) changed.amount = signed(fields.type || t.type, v)
+      // A change of type re-signs the figure; otherwise its direction is kept.
+      const type = fields.type || t.type
+      const next = storedAmount(type, v, type === t.type ? t.amount : 0)
+      if (cents(next) !== cents(t.amount)) changed.amount = next
+    } else if (k === 'currentOverride') {
+      // An untouched field sends back what the parser reads from the stored
+      // figure, so that reading is "unchanged", even for a figure kept below a
+      // cent. "Not set" is exactly what the forecast takes as not set: nothing
+      // stored, or empty text. Anything else is "unchanged" only when the
+      // forecast (which reads it as a number) and the sheet (which shows what
+      // the parser reads) see the same figure; text from an import that the two
+      // read differently is written on any save, a clear included.
+      const raw = t[k]
+      const unset = raw == null || raw === ''
+      const was = unset ? null : parseAmount(String(raw))
+      const agrees = was != null && (typeof raw === 'number' ? Number.isFinite(raw) : Math.abs(Number(raw) - was) <= 0.0051)
+      const same = v == null ? unset : agrees && cents(v) === cents(was)
+      if (!same) changed[k] = v
     } else if (k in ASSUMED && t[k] == null) {
       // Judged against what the app would assume AFTER this save: a rename can
       // change the assumed account kind, and the kind the form showed must hold.
@@ -69,6 +100,29 @@ export function dormantRemovable(i, expected) {
 // healed or presumed figures, or a figure that still equals what the template
 // said before. A row holding any other figure (typed, or imported from the old
 // spreadsheet) or a note is that month's own record and keeps it.
+// What a saved change to a bill does to one of its unpaid rows from this month
+// on. `changed` is what templateChanges returned; `appFigures` are the figures
+// the app itself could have put in this row. The row takes the bill's new
+// figure by the one sign rule (storedAmount): a balance or transfer as the bill
+// holds it, anything else in the row's own direction, or the new type's when
+// the type changed. A balance filled in this way is the app's figure, not a
+// recorded one, so it carries the estimate mark.
+export function billRowPatch(t, changed, i, appFigures) {
+  const patch = {}
+  for (const f of ['name', 'category', 'type', 'dueLabel', 'autopay']) {
+    if (f in changed) patch[f] = changed[f]
+  }
+  // A figure that belongs to one month (typed, imported, or annotated) is
+  // that month's record -- a template edit must never overwrite it.
+  if ('amount' in changed && amountFollowsTemplate(i, appFigures)) {
+    const type = changed.type || t.type
+    patch.amount = storedAmount(type, changed.amount, 'type' in changed ? 0 : i.amount)
+    if (type === 'Balance') patch.estimated = true
+  }
+  if ('dueDay' in changed && !i.userOverride) patch.dueDay = changed.dueDay
+  return patch
+}
+
 export function amountFollowsTemplate(i, expected) {
   if (i.userOverride || i.notes) return false
   if (!i.amount || i.healed || i.estimated) return true
@@ -111,12 +165,13 @@ export function planInstanceEdit(inst, fields) {
   let byHand = false
   if ('amount' in fields) {
     const n = Number(fields.amount) || 0
-    // A credit is stored positive whatever its type, so it keeps its sign.
-    const same = inst.isCredit
-      ? Math.abs(n) === Math.abs(Number(inst.amount) || 0)
-      : sameAmount(inst.type, n, inst.amount)
+    const cur = Number(inst.amount) || 0
+    // A credit is stored positive whatever its type; the rest follow the one
+    // sign rule above.
+    const next = inst.isCredit ? Math.abs(n) : storedAmount(inst.type, n, cur)
+    const same = inst.isCredit ? Math.abs(cents(n)) === Math.abs(cents(cur)) : cents(next) === cents(cur)
     if (!same) {
-      patch.amount = inst.isCredit ? Math.abs(n) : signed(inst.type, n)
+      patch.amount = next
       patch.estimated = false // a typed figure is recorded, not presumed
       byHand = true
     }
@@ -136,4 +191,26 @@ export function planInstanceEdit(inst, fields) {
 export function withoutId(d) {
   const { id, ...rest } = d
   return rest
+}
+
+// What saving the property sheet changes, and which figures it cannot read.
+// Only a field that differs is written: a save with nothing changed writes
+// nothing, a stored 0 stays 0, and a figure the form cannot fully read is
+// reported so the save is refused instead of storing "not set" over it.
+const PROPERTY_NUMBERS = ['interestRate', 'managementFee', 'maintenanceReserve', 'rentAmount',
+  'purchasePrice', 'estValue', 'mortgageBalance', 'cashInvested']
+const PROPERTY_TEXT = ['mortgageHolder', 'insuranceCarrier', 'notes']
+export function propertyChanges(p, form) {
+  const patch = {}
+  const unreadable = []
+  for (const k of PROPERTY_NUMBERS) {
+    const v = plainNumber(form[k])
+    // A figure stored as text ("1200") is the same figure, not an edit.
+    const cur = p[k] == null || p[k] === '' ? null : Number(p[k])
+    if (v === undefined) unreadable.push(k)
+    else if (v !== cur) patch[k] = v
+  }
+  for (const k of PROPERTY_TEXT) if ((form[k] || '') !== (p[k] || '')) patch[k] = form[k] || ''
+  if (!!form.isRental !== !!p.isRental) patch.isRental = !!form.isRental
+  return { patch, unreadable }
 }

@@ -4,8 +4,8 @@ import { todayParts } from '../lib/dates'
 import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, propertyStats } from '../lib/calc'
 import { Card, Chip, Sheet, Field, TextInput, Toggle, Btn } from '../components/ui'
+import { propertyChanges } from '../lib/writeGuards'
 
-const num = (v) => (v === '' || v == null ? null : Number(String(v).replace(/[$,%\s]/g, '')) || null)
 
 export function Properties() {
   const { properties, instances } = useData()
@@ -156,21 +156,23 @@ function PropertySheet({ p, onClose }) {
   if (!p && lastId) setLastId(null)
   if (!p || !form) return null
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
+  // Only what differs is written, and a figure the form cannot read is flagged
+  // and refused: it is never stored as "not set" or as some other number.
+  const { patch, unreadable } = propertyChanges(p, form)
   // plain function (not a component) so inputs keep focus across re-renders
   const numField = (k, label) => (
     <Field label={label}>
-      <TextInput inputMode="decimal" value={form[k]} onChange={(e) => set(k, e.target.value)} placeholder="—" />
+      <TextInput inputMode="decimal" value={form[k]} onChange={(e) => set(k, e.target.value)} placeholder="—"
+        aria-invalid={unreadable.includes(k) ? true : undefined} />
+      {unreadable.includes(k) && (
+        <p role="alert" className="mt-1 text-xs font-bold text-red-400">Not understood. Check the figure.</p>
+      )}
     </Field>
   )
   const save = async () => {
-    await saveProperty(id, {
-      name: p.name, isRental: form.isRental, mortgageHolder: form.mortgageHolder,
-      insuranceCarrier: form.insuranceCarrier, notes: form.notes,
-      interestRate: num(form.interestRate), managementFee: num(form.managementFee),
-      maintenanceReserve: num(form.maintenanceReserve), rentAmount: num(form.rentAmount),
-      purchasePrice: num(form.purchasePrice), estValue: num(form.estValue),
-      mortgageBalance: num(form.mortgageBalance), cashInvested: num(form.cashInvested),
-    })
+    if (unreadable.length) return
+    // A property with no record of its own yet is created with its name.
+    if (Object.keys(patch).length) await saveProperty(id, p.id ? patch : { name: p.name, ...patch })
     onClose()
   }
   return (

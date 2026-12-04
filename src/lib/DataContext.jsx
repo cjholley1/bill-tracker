@@ -7,7 +7,7 @@ import { occurrencesIn, advanceNextDue, instanceId, adhocInstanceId, isAdhoc, is
 import { accountKindOf, isContribution, midx } from './projections'
 import { configureCategories } from './status'
 import { needsAmountList } from './calc'
-import { signed, templateChanges, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, planInstanceEdit, withoutId } from './writeGuards'
+import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, planInstanceEdit, withoutId } from './writeGuards'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -126,7 +126,7 @@ export function DataProvider({ children }) {
       const ym = i.year * 12 + i.month
       if (ym > nowYm) continue // future rows are forecasts, not evidence
       const prev = m.get(i.templateKey) || { ym: 0, amount: 0, recent: new Set() }
-      if (ym > prev.ym) { prev.ym = ym; prev.amount = Math.abs(i.amount) }
+      if (ym > prev.ym) { prev.ym = ym; prev.amount = i.amount }   // as recorded: a transfer's direction is part of it
       if (nowYm - ym <= 3) prev.recent.add(ym)
       m.set(i.templateKey, prev)
     }
@@ -139,7 +139,7 @@ export function DataProvider({ children }) {
   // reviving a one-off purchase or a stale paycheck every month would be worse
   // than leaving it blank. Anything left at 0 surfaces in "needs review".
   const effectiveAmount = useCallback((t) => {
-    if (t.amount) return Math.abs(t.amount)
+    if (t.amount) return t.amount   // signed as stored; storedAmount() gives each row its sign
     if (t.frequency === 'oneoff' || t.frequency === 'manual') return 0
     const h = history.get(t.key)
     if (!h) return 0
@@ -205,16 +205,18 @@ export function DataProvider({ children }) {
             if (t.type === 'Balance') {
               const prevInst = byId.get(instanceId(t.key, prev.y, prev.m))
               if (prevInst) {
-                amount = Math.abs(prevInst.amount)
+                amount = prevInst.amount   // an overdrawn account stays overdrawn
                 estimated = true
                 if (accountKindOf(t) === 'savings') amount += paidContribution(prev.y, prev.m)
+              } else if (amount) {
+                estimated = true   // filled in from the bill's own figure: still a presumption
               }
             }
             ops.push((b) => b.set(doc(db, 'instances', id), {
               templateKey: t.key, year: y, month: m, seq: occ.seq,
               name: t.name, category: t.category, type: t.type,
               dueDay: occ.day ?? null, dueLabel: t.dueLabel || '',
-              amount: signed(t.type, amount), autopay: !!t.autopay,
+              amount: storedAmount(t.type, amount), autopay: !!t.autopay,
               paid: false, userOverride: false, notes: '', estimated,
             }))
           } else if (
@@ -225,9 +227,12 @@ export function DataProvider({ children }) {
             !existing.userOverride && effectiveAmount(t)
           ) {
             ops.push((b) => b.update(doc(db, 'instances', id), {
-              amount: signed(t.type, effectiveAmount(t)),
+              amount: storedAmount(t.type, effectiveAmount(t)),
               dueDay: occ.day ?? existing.dueDay ?? null,
               healed: true,
+              // A balance the app fills in was never recorded, so it carries the
+              // estimate mark like any other presumed balance.
+              ...(t.type === 'Balance' ? { estimated: true } : {}),
             }))
           }
         }
@@ -285,7 +290,7 @@ export function DataProvider({ children }) {
       if (!savingsKeys.has(i.templateKey) || !i.amount) continue
       const ix = midx(i.year, i.month)
       if (ix > target) continue
-      sums.set(ix, (sums.get(ix) || 0) + Math.abs(i.amount))
+      sums.set(ix, (sums.get(ix) || 0) + i.amount)
       if (ix > bestIdx) bestIdx = ix
     }
     return bestIdx === -Infinity ? null : sums.get(bestIdx)
@@ -351,7 +356,7 @@ export function DataProvider({ children }) {
   const addAdhoc = useCallback(async (t, y, m, { amount, dueDay, notes, isCredit }) => {
     const stamp = `${y}${m}${Math.floor(Math.random() * 1e6)}`
     const id = adhocInstanceId(t.key, y, m, stamp)
-    const amt = isCredit ? Math.abs(amount) : signed(t.type, amount)
+    const amt = isCredit ? Math.abs(amount) : storedAmount(t.type, amount)
     await setDoc(doc(db, 'instances', id), {
       templateKey: t.key, year: y, month: m, seq: 99,
       name: t.name, category: t.category, type: t.type,
@@ -424,16 +429,8 @@ export function DataProvider({ children }) {
       })
       return
     } else {
-      const propagate = {}
-      for (const f of ['name', 'category', 'type', 'dueLabel', 'autopay']) {
-        if (f in changed) propagate[f] = changed[f]
-      }
       for (const i of affected) {
-        const patch = { ...propagate }
-        // A figure that belongs to one month (typed, imported, or annotated) is
-        // that month's record -- a template edit must never overwrite it.
-        if ('amount' in changed && amountFollowsTemplate(i, appFigures(i))) patch.amount = signed(changed.type || t.type, changed.amount)
-        if ('dueDay' in changed && !i.userOverride) patch.dueDay = changed.dueDay
+        const patch = billRowPatch(t, changed, i, appFigures(i))
         if (Object.keys(patch).length) ops.push((b) => b.update(doc(db, 'instances', i.id), patch))
       }
     }
@@ -449,7 +446,7 @@ export function DataProvider({ children }) {
     await setDoc(doc(db, 'templates', key), {
       key, active: true, autopay: false, notes: '', dueLabel: '', dueDay: null,
       frequency: 'monthly', nextDue: null, anchorDate: null, dueDay2: null,
-      sortOrder: maxSort + 1, ...fields, amount: signed(type, fields.amount ?? 0),
+      sortOrder: maxSort + 1, ...fields, amount: storedAmount(type, fields.amount ?? 0),
     })
     return key
   }, [templates, clearUndo])

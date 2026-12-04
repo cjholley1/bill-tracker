@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { useToday } from '../lib/useToday'
 import { cmpMonth, addMonths, MONTHS_FULL, MONTHS } from '../lib/dates'
-import { fmt, fmtSigned, fmtExact, isNegative, sumCents, parseAmount } from '../lib/money'
+import { fmt, fmtSigned, fmtExact, isNegative, sumCents, parseAmount, amountProblem, amountText } from '../lib/money'
 import { forMonth, monthTotals, billProgress, missedBills } from '../lib/calc'
 import { displayStatus, CATEGORY_ORDER, CATEGORY_EMOJI, GROUP_CATEGORIES } from '../lib/status'
 import { occurrencesIn, nextDueAfter } from '../lib/frequency'
@@ -292,11 +292,16 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
                       {i.estimated && <span className="ml-1 font-bold text-amber-400" title="Estimated — carried forward, not recorded">*</span>}
                     </div>
                     <div className="w-32">
+                      {/* The exact balance, to the cent. The editor commits only text
+                          that was changed, so tapping in and out writes nothing; text
+                          it cannot read stays in the field, flagged, and is not saved. */}
                       <AmountEditor
-                        value={Math.round(i.amount)}
+                        value={amountText(i.amount, { signed: true })}
+                        allowNegative
                         onCommit={(raw) => {
+                          if (amountProblem(raw, { allowNegative: true })) return
                           const v = parseAmount(raw)
-                          if (v != null && v !== i.amount) updateInstance(i, { amount: v })
+                          if (v != null) updateInstance(i, { amount: v })
                         }}
                         className={`!py-2 text-sm ${i.estimated ? 'text-slate-400 italic' : ''}`}
                       />
@@ -306,7 +311,10 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
                 {rows.some((i) => i.estimated) && <EstimateNote y={y} m={m} />}
                 <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-sm font-bold">
                   <span className="text-slate-400">Total</span>
-                  <span className="font-mono text-emerald-400">{fmt(rows.reduce((s, i) => s + i.amount, 0))}</span>
+                  {(() => {
+                    const total = rows.reduce((s, i) => s + (i.amount || 0), 0)
+                    return <span className={`font-mono ${isNegative(total) ? 'text-red-400' : 'text-emerald-400'}`}>{fmtSigned(total)}</span>
+                  })()}
                 </div>
               </div>
             </Card>

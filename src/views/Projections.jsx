@@ -6,7 +6,7 @@ import {
 import { useData } from '../lib/DataContext'
 import { useToday } from '../lib/useToday'
 import { MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
-import { fmt, fmtSigned, isNegative, dollars, parseAmount } from '../lib/money'
+import { fmt, fmtSigned, isNegative, dollars, parseAmount, amountProblem } from '../lib/money'
 import {
   ITEM_NOUN, BASES, HORIZONS, MIN_MONTHS, BASIS_KEY, buildHistory, applyMissions, dotLabels, monthsUntil, midx,
 } from '../lib/projections'
@@ -255,7 +255,7 @@ function Headline({ p, mode, setMode }) {
       )}
       {p.savingsEstimated && p.savings != null && (
         <p className="mt-2 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-300">
-          Based on an estimated {monthLabel(p.savingsAt)} savings balance ({fmt(p.savings)}), not one you
+          Based on an estimated {monthLabel(p.savingsAt)} savings balance ({fmtSigned(p.savings)}), not one you
           recorded. Record the real one on the Month tab.
         </p>
       )}
@@ -281,7 +281,7 @@ function Headline({ p, mode, setMode }) {
           <br />headline = the largest of those (Individual: need = that {N.singular} alone)
         </Formula>
         <dl className="mt-2 space-y-1">
-          <Row k="Savings now" v={p.savings == null ? '—' : fmt(p.savings)}
+          <Row k="Savings now" v={p.savings == null ? '—' : fmtSigned(p.savings)}
             note={p.savingsAt ? `recorded ${monthLabel(p.savingsAt)}${p.savingsEstimated ? ' · estimated' : ''}` : ''} />
           <Row k="Mode" v={p.mode === 'cumulative' ? 'Cumulative' : 'Individual'} />
           <Row k="Ticked" v={`${m.checked}`} />
@@ -730,7 +730,7 @@ function ChartBody({ p, today, horizon }) {
 
       <div className="mt-2 space-y-1 text-[11px] text-slate-500">
         <p>
-          Starts from {p.savingsEstimated ? `an estimated ${fmt(p.savings)} (hollow dot)` : `${fmt(p.savings)}`} today and
+          Starts from {p.savingsEstimated ? `an estimated ${fmtSigned(p.savings)} (hollow dot)` : fmtSigned(p.savings)} today and
           resets to your real balance every month, so if mission money actually goes out the
           whole chart re-derives from the truth.
         </p>
@@ -774,7 +774,7 @@ function ChartTip({ active, payload, savings }) {
     <div className="flex items-center gap-2">
       <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: color }} />
       <span className="text-slate-400">{name}</span>
-      <span className="ml-auto font-mono text-slate-200">{v == null ? '—' : fmt(v)}</span>
+      <span className="ml-auto font-mono text-slate-200">{v == null ? '—' : fmtSigned(v)}</span>
     </div>
   )
   // The two boundary lines are named for the zones they close, as in the legend.
@@ -961,9 +961,13 @@ export function MissionSheet({ g, open, onClose, today }) {
   const inPast = midx(Number(form.year), Number(form.month)) < midx(today.y, today.m)
 
   const save = async () => {
+    if (amountProblem(form.targetAmount)) return // the field says what is wrong; never saved as 0
+    // A mission with no target is not a mission: blank or zero is refused.
+    const target = Math.abs(parseAmount(String(form.targetAmount)) ?? 0)
+    if (!target) { set('noTarget', true); return }
     const fields = {
       description: form.description.trim() || 'Untitled',
-      targetAmount: Math.abs(parseAmount(String(form.targetAmount)) ?? 0),
+      targetAmount: target,
       targetDate: { year: Number(form.year), month: Number(form.month) },
     }
     if (isNew) await addMission(fields)
@@ -984,7 +988,10 @@ export function MissionSheet({ g, open, onClose, today }) {
       </Field>
 
       <Field label="Target amount">
-        <AmountEditor value={form.targetAmount} onCommit={(v) => set('targetAmount', v)} />
+        <AmountEditor value={form.targetAmount} onCommit={(v) => setForm((f) => ({ ...f, targetAmount: v, noTarget: false }))} />
+        {form.noTarget && (
+          <p role="alert" className="mt-1 text-xs font-bold text-red-400">Enter the amount this mission needs.</p>
+        )}
       </Field>
 
       <Field label="Target month">
@@ -1080,8 +1087,8 @@ function Assumptions({ p, prefs, savePrefs }) {
               <dl className="mt-2 space-y-1">
                 <Row k="Income in window" v={fmt(b.income)} />
                 <Row k="Bills in window" v={fmtSigned(b.bills)} />
-                <Row k="Balance start" v={fmt(b.balanceStart)} note={monthLabel(b.from)} />
-                <Row k="Balance end" v={fmt(b.balanceEnd)} note={monthLabel(b.to)} />
+                <Row k="Balance start" v={fmtSigned(b.balanceStart)} note={monthLabel(b.from)} />
+                <Row k="Balance end" v={fmtSigned(b.balanceEnd)} note={monthLabel(b.to)} />
                 <Row k="Accounts counted" v={`${b.accounts}`}
                   note={b.skippedAccounts.length ? `${b.skippedAccounts.join(', ')} left out` : 'recorded at both ends'} />
                 {b.movedToNewAccounts > 0 && (
@@ -1156,10 +1163,10 @@ function Assumptions({ p, prefs, savePrefs }) {
             </p>
             <div className="mt-2 flex items-end gap-2">
               <div className="flex-1">
-                <AmountEditor value={lean} onCommit={(v) => setLean(v)} />
+                <AmountEditor value={lean} onCommit={(v) => setLean(v)} allowNegative />
               </div>
               <Btn tone="dark" className="!py-2.5 text-xs"
-                onClick={() => savePrefs({ minBurnOverride: parseAmount(String(lean)) ?? null })}>
+                onClick={() => { if (!amountProblem(lean, { allowNegative: true })) savePrefs({ minBurnOverride: parseAmount(String(lean)) ?? null }) }}>
                 Use this
               </Btn>
               {p.minBurnIsOverride && (

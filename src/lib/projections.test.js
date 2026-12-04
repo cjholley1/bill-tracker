@@ -3,11 +3,11 @@ import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import {
-  median, isEpisodic, accountKindOf, balanceAt, completeMonths, basisWindow,
+  median, isEpisodic, accountKindOf, balanceAt, balanceOfKeys, completeMonths, basisWindow,
   billerBaseline, rentalBaseline, baselines, burnRate, minObservedBurn,
   derivedRates, missionMath, projectionSeries, dotLabels, monthsUntil, midx,
   buildProjection, buildHistory, applyMissions, planFigures, committedFrom, isRental, MIN_MONTHS,
-  currentValueUse,
+  currentValueUse, savingsReading,
 } from './projections.js'
 import { configureCategories } from './status.js'
 
@@ -1049,6 +1049,16 @@ describe('basis windows', () => {
     expect(basisWindow('anchor', rows, today).reason).toMatch(/No anchor/)
   })
 
+  it('an overdrawn account counts against the balance total', () => {
+    const over = [
+      { type: 'Balance', templateKey: 'chk', year: 2026, month: 5, amount: -250 },
+      { type: 'Balance', templateKey: 'sav', year: 2026, month: 5, amount: 1000 },
+    ]
+    expect(balanceAt(over, 2026, 5)).toBe(750)
+    expect(balanceAt(over, 2026, 5, 'checking', new Map([['chk', 'checking'], ['sav', 'savings']]))).toBe(-250)
+    expect(balanceOfKeys(over, 2026, 5, new Set(['chk', 'sav']))).toBe(750)
+  })
+
   it('balanceAt returns null for a month with nothing recorded', () => {
     expect(balanceAt(rows, 2026, 3)).toBeNull()
   })
@@ -1572,5 +1582,18 @@ describe('Plan starts from the same recurring figures as Projections (S46)', () 
 
   it('has no figures when there is too little history', () => {
     expect(planFigures(buildHistory({ templates, instances: [], today }))).toBeNull()
+  })
+})
+
+describe('a savings account that is overdrawn in a month', () => {
+  const kinds = new Map([['sv', 'savings'], ['ck', 'checking']])
+  const row = (month, amount, more = {}) => ({ type: 'Balance', templateKey: 'sv', year: 2026, month, amount, ...more })
+  it('reads below zero, the same way the balance beside it does', () => {
+    expect(savingsReading([row(10, -100)], 2026, 10, kinds)).toEqual({ value: -100, estimated: false })
+    expect(balanceAt([row(10, -100)], 2026, 10, 'savings', kinds)).toBe(-100)
+  })
+  it('counts against the other savings accounts of that month', () => {
+    const rows = [row(10, -100), { ...row(10, 250, { estimated: true }), templateKey: 'sv2' }]
+    expect(savingsReading(rows, 2026, 10, new Map([...kinds, ['sv2', 'savings']]))).toEqual({ value: 150, estimated: true })
   })
 })

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
-import { parseAmount } from '../lib/money'
+import { parseAmount, amountProblem, amountText } from '../lib/money'
 import { MONTHS_FULL, cmpMonth, todayParts } from '../lib/dates'
 import { useData } from '../lib/DataContext'
+import { signedAsTyped } from '../lib/writeGuards'
 
 // Edit one month's occurrence of a bill. Amount edits here affect THIS month
 // only. A changed amount, day or paid mark is marked as a user override, so a
@@ -17,7 +18,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
 
   useEffect(() => {
     if (!inst) return
-    setAmount(String(Math.abs(inst.amount ?? 0)))
+    setAmount(amountText(inst.amount ?? 0, { signed: signedAsTyped(inst.type) && !inst.isCredit }))
     setDueDay(inst.dueDay ?? '')
     setNotes(inst.notes || '')
     setPaid(!!inst.paid)
@@ -31,8 +32,15 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   const now = todayParts()
   const removableLeftover = !inst.adhoc && !inst.paid && template && template.active === false &&
     cmpMonth(inst.year, inst.month, now.y, now.m) >= 0
+  // The form shows a size and the type sets the sign, except for a transfer or
+  // a balance: those can go either way, so the field shows the sign and takes
+  // a typed minus. A credit is stored positive.
+  const allowNegative = signedAsTyped(inst.type) && !inst.isCredit
 
   const save = async () => {
+    // Text the field could not read (or a minus it would drop) is never saved
+    // as some other figure. The field says what is wrong; the sheet stays open.
+    if (amountProblem(amount, { allowNegative })) return
     const fields = { notes, paid }
     const parsed = parseAmount(amount)
     if (parsed != null) fields.amount = parsed // DataContext applies the sign
@@ -44,7 +52,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   }
 
   return (
-    <Sheet open={!!inst} onClose={onClose} title={inst.name}>
+    <Sheet open={!!inst} onClose={onClose} title={inst.name} dirty={paid !== !!inst.paid}>
       <div className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
         {inst.category} · {MONTHS_FULL[inst.month - 1]} {inst.year} only
         {inst.adhoc && <span className="ml-2 text-slate-400">· one-off</span>}
@@ -53,7 +61,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
 
       <div className="grid grid-cols-2 gap-3">
         <Field label={inst.isCredit ? 'Credit amount' : inst.type === 'Income' ? 'Amount received' : 'Amount'}>
-          <AmountEditor value={amount} onCommit={setAmount} />
+          <AmountEditor value={amount} onCommit={setAmount} allowNegative={allowNegative} />
         </Field>
         <Field label="Day of month">
           <TextInput inputMode="numeric" value={dueDay} onChange={(e) => setDueDay(e.target.value)} placeholder="—" />
@@ -72,7 +80,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
       </div>
 
       {template && !adding && (
-        <button onClick={() => setAdding(true)} className="mt-4 w-full text-center text-sm font-bold text-sky-400">
+        <button onClick={() => setAdding(true)} className="mt-2 min-h-11 w-full text-center text-sm font-bold text-sky-400">
           + Add an extra charge or credit for this bill →
         </button>
       )}
@@ -85,26 +93,26 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
         />
       )}
 
-      {inst.adhoc && (
-        <button
-          onClick={async () => { await deleteInstance(inst); onClose() }}
-          className="mt-4 w-full text-center text-sm font-bold text-red-400">
-          Delete this one-off entry
+      {onEditTemplate && !inst.adhoc && (
+        <button onClick={() => onEditTemplate(inst.templateKey)} className="mt-2 min-h-11 w-full text-center text-sm font-bold text-sky-400">
+          Edit recurring bill (all future months) →
         </button>
+      )}
+
+      {/* Removing a row is a full-size button, last and set apart from the
+          links, and it has an Undo (deleteInstance keeps the row for it). */}
+      {inst.adhoc && (
+        <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
+          onClick={async () => { await deleteInstance(inst); onClose() }}>
+          Delete this one-off entry
+        </Btn>
       )}
 
       {removableLeftover && (
-        <button
-          onClick={async () => { await deleteInstance(inst); onClose() }}
-          className="mt-4 w-full text-center text-sm font-bold text-red-400">
+        <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
+          onClick={async () => { await deleteInstance(inst); onClose() }}>
           This bill is dormant. Remove this month's entry
-        </button>
-      )}
-
-      {onEditTemplate && !inst.adhoc && (
-        <button onClick={() => onEditTemplate(inst.templateKey)} className="mt-4 w-full text-center text-sm font-bold text-sky-400">
-          Edit recurring bill (all future months) →
-        </button>
+        </Btn>
       )}
     </Sheet>
   )
@@ -119,6 +127,7 @@ function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
   const [isCredit, setIsCredit] = useState(false)
 
   const submit = async () => {
+    if (amountProblem(amount)) return // the field says what is wrong
     const amt = parseAmount(amount)
     if (amt == null || !amt) return
     const d = parseInt(day, 10)

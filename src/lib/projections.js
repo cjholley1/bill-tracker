@@ -136,7 +136,7 @@ export function balanceAt(instances, y, m, kind = null, kindByKey = null) {
     if (i.type !== 'Balance' || i.year !== y || i.month !== m) continue
     if (kind && kindByKey && kindByKey.get(i.templateKey) !== kind) continue
     if (!i.amount) continue
-    sum += Math.abs(i.amount)
+    sum += i.amount   // an overdrawn account counts against the total
     any = true
   }
   return any ? round2(sum) : null
@@ -154,7 +154,7 @@ export function savingsReading(instances, y, m, kinds) {
   for (const i of instances) {
     if (i.type !== 'Balance' || i.year !== y || i.month !== m || !i.amount) continue
     if (kinds.get(i.templateKey) !== 'savings') continue
-    sum += Math.abs(i.amount)
+    sum += i.amount // signed: an overdrawn savings account counts against the total
     any = true
     if (i.estimated) estimated = true
   }
@@ -176,7 +176,7 @@ export function balanceOfKeys(instances, y, m, keys) {
   for (const i of instances) {
     if (i.type !== 'Balance' || i.year !== y || i.month !== m) continue
     if (!keys.has(i.templateKey)) continue
-    sum += Math.abs(i.amount || 0)
+    sum += i.amount || 0
   }
   return round2(sum)
 }

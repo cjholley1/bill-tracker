@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBackLayer } from './useBackLayer'
 import { MONTHS_FULL } from '../lib/dates'
+import { amountProblem, fmtCents, parseAmount } from '../lib/money'
 
 export function Card({ children, className = '' }) {
   return <div className={`rounded-2xl bg-slate-900 border border-slate-800 ${className}`}>{children}</div>
@@ -19,9 +20,15 @@ export function Chip({ tone = 'slate', children, onClick }) {
   )
 }
 
-// Bottom sheet used for all editing -- thumb-friendly on a phone
-export function Sheet({ open, onClose, title, children }) {
+// Bottom sheet used for all editing -- thumb-friendly on a phone.
+// A tap on the dimmed area closes it only while nothing has been typed into it
+// and the caller reports nothing changed (`dirty`): that tap is how a phone
+// keyboard gets dismissed, and it must not throw the form away. Cancel, Save
+// and the back gesture still close it.
+export function Sheet({ open, onClose, title, children, dirty = false }) {
   const panel = useRef(null)
+  const [typed, setTyped] = useState(false)
+  useEffect(() => { if (open) setTyped(false) }, [open])
   useEffect(() => {
     document.body.style.overflow = open ? 'hidden' : ''
     return () => { document.body.style.overflow = '' }
@@ -38,9 +45,9 @@ export function Sheet({ open, onClose, title, children }) {
   if (!open) return null
   return (
     <div className="fixed inset-0 z-50">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/60" onClick={() => { if (!typed && !dirty) onClose?.() }} />
       <div ref={panel} role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}
-        tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && onClose?.()}
+        tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && onClose?.()} onInput={() => setTyped(true)}
         className="animate-sheet absolute bottom-0 left-0 right-0 max-h-[88dvh] outline-none overflow-y-auto rounded-t-3xl bg-slate-900 border-t border-slate-700 p-5 pb-[calc(20px+env(safe-area-inset-bottom))]">
         <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-slate-700" />
         {title && <h2 className="mb-4 text-lg font-bold text-slate-100">{title}</h2>}
@@ -50,12 +57,14 @@ export function Sheet({ open, onClose, title, children }) {
   )
 }
 
-export function Field({ label, children }) {
+// A caption over one input. A group of buttons passes as="div": inside a
+// <label>, a tap on the caption or help text clicks the first button.
+export function Field({ label, children, as: Tag = 'label' }) {
   return (
-    <label className="block mb-4">
+    <Tag className="block mb-4" {...(Tag === 'label' ? {} : { role: 'group', 'aria-label': label })}>
       <div className="mb-1.5 text-xs font-bold uppercase tracking-wide text-slate-400">{label}</div>
       {children}
-    </label>
+    </Tag>
   )
 }
 
@@ -109,18 +118,35 @@ export function MonthNav({ y, m, onChange, today }) {
   )
 }
 
-// numeric-ish amount input that accepts "=1200/12" math on blur
-export function AmountEditor({ value, onCommit, className = '' }) {
-  const [raw, setRaw] = useState(String(value ?? ''))
-  useEffect(() => setRaw(String(value ?? '')), [value])
+const AMOUNT_PROBLEM = {
+  unreadable: 'Not understood. Check the figure.',
+  negative: 'Type it without a minus sign.',
+}
+
+// Amount input that also takes math ("=1200/12", "100+20"). It hands the text
+// to onCommit on blur only when the text was changed, so tapping in and out
+// commits nothing. Text it cannot read stays in the field and is flagged; the
+// worked-out figure of a sum is shown under it.
+export function AmountEditor({ value, onCommit, className = '', allowNegative = false }) {
+  const seed = String(value ?? '')
+  const [raw, setRaw] = useState(seed)
+  useEffect(() => setRaw(seed), [seed])
+  const problem = amountProblem(raw, { allowNegative })
+  const isSum = /^\s*=|.[-+*/x\u00d7\u00f7]/.test(raw.trim())
+  const worked = !problem && isSum ? parseAmount(raw) : null
   return (
-    <input
-      value={raw}
-      inputMode="decimal"
-      onChange={(e) => setRaw(e.target.value)}
-      onBlur={() => onCommit(raw)}
-      onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
-      className={`${inputCls} text-right font-mono ${className}`}
-    />
+    <>
+      <input
+        value={raw}
+        inputMode="decimal"
+        aria-invalid={problem ? true : undefined}
+        onChange={(e) => setRaw(e.target.value)}
+        onBlur={() => { if (raw !== seed) onCommit(raw) }}
+        onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
+        className={`${inputCls} text-right font-mono ${problem ? '!border-red-500' : ''} ${className}`}
+      />
+      {problem && <p role="alert" className="mt-1 text-xs font-bold text-red-400">{AMOUNT_PROBLEM[problem]}</p>}
+      {worked != null && <p className="mt-1 text-right font-mono text-xs text-slate-400">= {worked < 0 ? '-' : ''}{fmtCents(worked)}</p>}
+    </>
   )
 }
