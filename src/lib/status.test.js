@@ -99,6 +99,19 @@ describe('displayStatus: what the screens show', () => {
     expect(displayStatus(row, 2026, 11, today)).toBe('needs-amount')
     expect(displayStatus(exp({ amount: 0, autopay: true }), 2026, 12, today)).toBe('needs-amount')
   })
+  it('a refund added with no bill reads as income does: expected, then received; a credit against a bill is unchanged', () => {
+    const today = { y: 2026, m: 12, day: 15 }
+    const refund = { id: 'oneoff_2026-12_x1', templateKey: null, adhoc: true, type: 'Expense', isCredit: true, amount: 40, dueDay: 2, paid: false }
+    expect(displayStatus(refund, 2026, 12, today)).toBe('expected')
+    expect(displayStatus({ ...refund, paid: true }, 2026, 12, today)).toBe('received')
+    expect(displayStatus(refund, 2026, 10, today)).toBe('expected')
+    expect(instanceStatus(refund, 2026, 12, today)).toBe('credit')   // the write-path status is untouched
+    const againstBill = { ...refund, id: 'phone_2026-12_x5', templateKey: 'phone' }
+    expect(displayStatus(againstBill, 2026, 12, today)).toBe('credit')
+    expect(displayStatus({ ...againstBill, paid: true }, 2026, 12, today)).toBe('credit')
+    expect(displayStatus({ ...refund, adhoc: false }, 2026, 12, today)).toBe('credit')
+    expect(status.isNoBillRefund({ ...refund, isCredit: false })).toBe(false)
+  })
   it('a paid $0 row and a credit keep their normal status', () => {
     const today = { y: 2026, m: 12, day: 15 }
     expect(displayStatus(exp({ amount: 0, paid: true }), 2026, 12, today)).toBe('paid')

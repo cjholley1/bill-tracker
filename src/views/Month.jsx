@@ -1,14 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
+import { MissedSheet } from '../components/MissedSheet'
 import { useData } from '../lib/DataContext'
+import { MonthTriage } from './MonthTriage'
 import { useToday } from '../lib/useToday'
-import { cmpMonth, addMonths, MONTHS_FULL, MONTHS } from '../lib/dates'
-import { fmt, fmtSigned, fmtExact, isNegative, sumCents, parseAmount, amountProblem, amountText } from '../lib/money'
+import { cmpMonth, addMonths } from '../lib/dates'
+import { fmt, fmtSigned, isNegative, sumCents, parseAmount, amountProblem, amountText } from '../lib/money'
 import { forMonth, monthTotals, billProgress, missedBills, nextMonthRows } from '../lib/calc'
 import { displayStatus, CATEGORY_ORDER, CATEGORY_EMOJI, GROUP_CATEGORIES } from '../lib/status'
+import { afterBills, rowKind } from '../lib/afterBills'
+import { AfterBillsNote, afterBillsFigure } from '../components/AfterBills'
 import { occurrencesIn, nextDueAfter } from '../lib/frequency'
+import { AddOneOff } from '../components/AddOneOff'
 import { BillCard, NotDueCard } from '../components/BillCard'
+import { AccountsLine, BalancesSheet } from '../components/Balances'
+import { accountsOf } from '../lib/balances'
 import { EditInstanceSheet } from '../components/EditInstanceSheet'
-import { Card, Chip, MonthNav, AmountEditor } from '../components/ui'
+import { Card, AmountEditor } from '../components/ui'
+import { MonthBar, AlertPills, SummaryCard } from '../components/MonthTop'
 
 const VIEW_KEY = 'bt.monthView'
 
@@ -19,12 +27,15 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
   const [editing, setEditing] = useState(null)
   const [view, setView] = useState(() => localStorage.getItem(VIEW_KEY) || 'sequential')
   const [showNotDue, setShowNotDue] = useState(false)
+  const [missedIds, setMissedIds] = useState(null) // the missed-bills sheet, open with these rows
 
   useEffect(() => { localStorage.setItem(VIEW_KEY, view) }, [view])
+  const [balancesOpen, setBalancesOpen] = useState(false)
 
   const monthList = useMemo(() => forMonth(instances, y, m), [instances, y, m])
   const totals = monthTotals(monthList.filter((i) => i.category !== 'Transfer'))
   const prog = billProgress(monthList)
+  const accounts = useMemo(() => accountsOf(monthList), [monthList])
   const rel = cmpMonth(y, m, today.y, today.m)
   const isCurrent = rel === 0
 
@@ -58,6 +69,11 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
     }
   }, [monthList, statuses, ahead])
 
+  // What the spending accounts hold once the month's bills are through (see lib/afterBills).
+  const after = useMemo(
+    () => afterBills(monthList, { kindOf: rowKind(new Map(templates.map((t) => [t.key, t]))), rel }),
+    [monthList, templates, rel])
+
   // Bills the schedule says aren't due this month -- the old spreadsheet's
   // green $0 fill-forward cells, kept visible so nothing feels lost.
   const notDue = useMemo(() => {
@@ -68,104 +84,30 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
       .map((t) => ({ t, next: nextDueAfter(t, y, m) }))
   }, [templates, monthList, y, m])
 
-  const pct = prog.totalAmt ? Math.round((prog.paidAmt / prog.totalAmt) * 100) : 0
-
   return (
     <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
-      <MonthNav y={y} m={m} onChange={(ny, nm) => setYm({ y: ny, m: nm })} today={today} />
+      <MonthBar y={y} m={m} today={today} onChange={(ny, nm) => setYm({ y: ny, m: nm })} view={view} setView={setView} />
 
-      {missed.length > 0 && (
-        <button
-          onClick={() => setYm({ y: missed[0].year, m: missed[0].month })}
-          className="mt-3 flex w-full items-center gap-3 rounded-2xl border border-red-500/50 bg-red-500/10 px-4 py-3 text-left"
-        >
-          <span className="text-2xl">⚠️</span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-black text-red-400">
-              {missed.length} unpaid {missed.length === 1 ? 'bill' : 'bills'} from earlier months
-            </span>
-            <span className="block truncate text-xs text-red-300/80">
-              {fmtExact(missedTotal)} · {missed.slice(0, 2).map((i) => `${i.name} (${MONTHS[i.month - 1]})`).join(', ')}
-              {missed.length > 2 ? ` +${missed.length - 2} more` : ''}
-            </span>
-          </span>
-          <span className="text-red-400">›</span>
-        </button>
-      )}
+      <AlertPills
+        missed={missed} missedTotal={missedTotal}
+        onMissed={() => setMissedIds(missed.map((i) => i.id))}
+        review={isCurrent ? needsReview : []} onReview={() => onNeedsReview?.()} />
 
-      {needsReview.length > 0 && isCurrent && (
-        <button
-          onClick={() => onNeedsReview?.()}
-          className="mt-3 flex w-full items-center gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-left"
-        >
-          <span className="text-2xl">✏️</span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-black text-amber-300">
-              {needsReview.length} {needsReview.length === 1 ? 'bill needs' : 'bills need'} an amount
-            </span>
-            <span className="block truncate text-xs text-amber-200/70">
-              {needsReview.slice(0, 3).map((t) => t.name).join(', ')}
-              {needsReview.length > 3 ? ` +${needsReview.length - 3} more` : ''}
-            </span>
-          </span>
-          <span className="text-amber-300">›</span>
-        </button>
-      )}
-
-      <Card className="mt-3 p-4">
-        <div className="flex items-end justify-between">
-          <div>
-            <div className="text-3xl font-black text-slate-100">{fmtExact(prog.remainingAmt)}</div>
-            <div className="text-xs font-bold uppercase tracking-wide text-slate-500">
-              {rel < 0 ? 'was left unpaid' : 'left to pay this month'}
-            </div>
-          </div>
-          <div className="text-right">
-            <div className="text-lg font-bold text-emerald-400">{prog.paidCount}/{prog.count}</div>
-            <div className="text-xs text-slate-500">bills paid</div>
-          </div>
-        </div>
-        <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-800">
-          <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
-        </div>
-        {(alerts.overdue.length > 0 || alerts.dueSoon.length > 0 || alerts.bankTotal > 0 || alerts.confirm.length > 0) && (
-          <div className="mt-3 flex flex-wrap gap-2">
-            {alerts.overdue.length > 0 && <Chip tone="red">⚠️ {alerts.overdue.length} OVERDUE</Chip>}
-            {alerts.dueSoon.length > 0 && <Chip tone="amber">🔔 {alerts.dueSoon.length} DUE SOON</Chip>}
-            {alerts.bankTotal > 0 && <Chip tone="blue">🏦 {fmt(alerts.bankTotal)} debits ≤3 days</Chip>}
-            {alerts.confirm.length > 0 && <Chip tone="amber">❓ {alerts.confirm.length} AUTOPAY TO CONFIRM</Chip>}
-          </div>
-        )}
-        <div className="mt-3 grid grid-cols-3 border-t border-slate-800 pt-3 text-center">
-          <div>
-            <div className="font-mono text-sm font-bold text-emerald-400">{fmt(totals.income)}</div>
-            <div className="text-[10px] font-bold uppercase text-slate-500">Income</div>
-          </div>
-          <div>
-            <div className="font-mono text-sm font-bold text-red-400">{fmt(totals.expense)}</div>
-            <div className="text-[10px] font-bold uppercase text-slate-500">Expenses</div>
-          </div>
-          <div>
-            <div className={`font-mono text-sm font-bold ${isNegative(totals.net) ? 'text-red-400' : 'text-emerald-400'}`}>
-              {fmtSigned(totals.net)}
-            </div>
-            <div className="text-[10px] font-bold uppercase text-slate-500">Net this month</div>
-          </div>
-        </div>
-      </Card>
-
-      <div className="mt-4 flex gap-1 rounded-xl bg-slate-800 p-1">
-        {[['sequential', '📅 Sequential'], ['grouped', '🗂️ Grouped']].map(([k, label]) => (
-          <button key={k} onClick={() => setView(k)}
-            className={`flex-1 rounded-lg py-2.5 text-sm font-bold transition ${
-              view === k ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <SummaryCard prog={prog} rel={rel} alerts={alerts}
+        figures={[
+          { label: 'In', value: fmt(totals.income), tone: 'text-emerald-400' },
+          { label: 'Out', value: fmt(totals.expense), tone: 'text-red-400' },
+          afterBillsFigure(after),
+        ]}
+        note={<AfterBillsNote ab={after} m={m} />}
+      >
+        <AccountsLine accounts={accounts} rel={rel} onOpen={() => setBalancesOpen(true)} />
+      </SummaryCard>
+      <BalancesSheet open={balancesOpen} onClose={() => setBalancesOpen(false)} accounts={accounts} y={y} m={m}
+        note={<EstimateNote y={y} m={m} fix="Check each against the bank, then Save." />} />
 
       {view === 'sequential'
-        ? <Sequential list={monthList} y={y} m={m} today={today} isCurrent={isCurrent}
+        ? <MonthTriage list={monthList} y={y} m={m} today={today} isCurrent={isCurrent} rel={rel}
             setPaid={setPaid} onOpen={setEditing} />
         : <Grouped list={monthList} y={y} m={m} today={today}
             setPaid={setPaid} onOpen={setEditing} updateInstance={updateInstance} />}
@@ -186,63 +128,11 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
         </div>
       )}
 
+      <MissedSheet ids={missedIds} today={today} onClose={() => setMissedIds(null)} onEdit={setEditing}
+        onOpenMonth={(yy, mm) => { setMissedIds(null); setYm({ y: yy, m: mm }) }} />
+      {/* Opened from the missed-bills sheet too: it comes after, so it stacks on top. */}
       <EditInstanceSheet inst={editing} onClose={() => setEditing(null)} onEditTemplate={onEditTemplate} />
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------- sequential
-function Sequential({ list, y, m, today, isCurrent, setPaid, onOpen }) {
-  const { dated, undated } = useMemo(() => {
-    const rows = list.filter((i) => i.type !== 'Balance' && i.amount !== 0)
-    return {
-      dated: rows.filter((i) => i.dueDay != null).sort((a, b) => a.dueDay - b.dueDay || a.name.localeCompare(b.name)),
-      undated: rows.filter((i) => i.dueDay == null).sort((a, b) => a.name.localeCompare(b.name)),
-    }
-  }, [list])
-
-  if (!dated.length && !undated.length) {
-    return (
-      <Card className="mt-4 p-6 text-center">
-        <div className="text-3xl">🗓️</div>
-        <div className="mt-1 font-bold text-slate-400">Nothing scheduled this month</div>
-      </Card>
-    )
-  }
-
-  // The traveling red line: everything before today's date, then the line, then
-  // the rest of the month. Only meaningful while viewing the current month.
-  const before = isCurrent ? dated.filter((i) => i.dueDay < today.day) : dated
-  const after = isCurrent ? dated.filter((i) => i.dueDay >= today.day) : []
-
-  return (
-    <div className="mt-4 space-y-2">
-      {before.map((i) => (
-        <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={onOpen} />
-      ))}
-
-      {isCurrent && (
-        <div className="flex items-center gap-3 py-2">
-          <div className="h-0.5 flex-1 rounded bg-red-500" />
-          <div className="whitespace-nowrap text-xs font-black tracking-widest text-red-400">
-            TODAY · {MONTHS[today.m - 1]} {today.day}
-          </div>
-          <div className="h-0.5 flex-1 rounded bg-red-500" />
-        </div>
-      )}
-
-      {after.map((i) => (
-        <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={onOpen} />
-      ))}
-
-      {undated.length > 0 && (
-        <>
-          <div className="pt-3 text-xs font-black uppercase tracking-widest text-slate-500">Anytime this month</div>
-          {undated.map((i) => (
-            <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={onOpen} compact />
-          ))}
-        </>
-      )}
+      <AddOneOff y={y} m={m} today={today} isCurrent={isCurrent} />
     </div>
   )
 }
@@ -250,7 +140,8 @@ function Sequential({ list, y, m, today, isCurrent, setPaid, onOpen }) {
 // A carried-forward balance is always a guess, but it is a much worse guess in
 // the month after a mission came due: money probably left the account, so the
 // figure reads high. That case gets said out loud rather than starred quietly.
-function EstimateNote({ y, m }) {
+// `fix` says how to record the figures where the note is shown.
+function EstimateNote({ y, m, fix = 'Type the real figure to fix it.' }) {
   const { missions } = useData()
   const prev = addMonths(y, m, -1)
   const dueLast = (missions || []).filter((g) =>
@@ -266,7 +157,7 @@ function EstimateNote({ y, m }) {
   }
   return (
     <p className="pt-1 text-[11px] text-amber-400/80">
-      * carried forward from last month, not recorded. Type the real figure to fix it.
+      * carried forward from last month, not recorded. {fix}
     </p>
   )
 }
@@ -292,7 +183,7 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
         if (cat === 'Balance') {
           return (
             <Card key={cat} className="mt-4 p-4">
-              <div className="mb-2 text-sm font-black uppercase tracking-wide text-slate-300">🏦 Account balances</div>
+              <div className="mb-2 text-sm font-black uppercase tracking-wide text-slate-300">🏦 Balances on the 1st</div>
               <div className="space-y-2">
                 {rows.map((i) => (
                   <div key={i.id} className="flex items-center justify-between gap-3">
@@ -321,7 +212,7 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
                 ))}
                 {rows.some((i) => i.estimated) && <EstimateNote y={y} m={m} />}
                 <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-sm font-bold">
-                  <span className="text-slate-400">Total</span>
+                  <span className="text-slate-400">Total, savings included</span>
                   {(() => {
                     const total = rows.reduce((s, i) => s + (i.amount || 0), 0)
                     return <span className={`font-mono ${isNegative(total) ? 'text-red-400' : 'text-emerald-400'}`}>{fmtSigned(total)}</span>

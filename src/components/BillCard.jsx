@@ -43,8 +43,8 @@ export function BillCard({ inst, y, m, today, onTogglePaid, onOpen, compact = fa
         </div>
         <div className="shrink-0 text-right">
           <div className={`font-mono text-base font-bold ${
-            inst.type === 'Income' || isCredit ? 'text-emerald-400' : isDone ? 'text-slate-500' : 'text-slate-100'}`}>
-            {isCredit ? '+' : ''}{fmtExact(inst.amount)}
+            inst.type === 'Income' || inst.isCredit ? 'text-emerald-400' : isDone ? 'text-slate-500' : 'text-slate-100'}`}>
+            {inst.isCredit ? '+' : ''}{fmtExact(inst.amount)}
           </div>
           <div className={`text-[11px] font-black tracking-wide ${st.text}`}>{st.label}</div>
         </div>

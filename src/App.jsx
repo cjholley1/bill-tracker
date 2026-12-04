@@ -4,6 +4,7 @@ import { useData } from './lib/DataContext'
 import { useToday } from './lib/useToday'
 import { NavBar } from './components/NavBar'
 import { UndoToast } from './components/UndoToast'
+import { WriteNotice } from './components/WriteNotice'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { useBackLayer } from './components/useBackLayer'
 import { Login } from './views/Login'
@@ -124,6 +125,7 @@ export default function App() {
         </ErrorBoundary>
       </div>
       <UndoToast />
+      <WriteNotice />
       <NavBar tab={tab} onChange={changeTab} />
     </div>
   )

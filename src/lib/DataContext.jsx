@@ -5,8 +5,11 @@ import { auth, db } from '../firebase'
 import { monthKey, todayParts, cmpMonth, addMonths } from './dates'
 import { occurrencesIn, planMonth, keptIds, withReadDays, advanceNextDue, instanceId, adhocInstanceId, isAdhoc, isIntervalFreq } from './frequency'
 import { accountKindOf, isContribution, midx } from './projections'
+import { addOneOffWith } from './oneOff'
 import { configureCategories } from './status'
-import { needsAmountList, gapMonths } from './calc'
+import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
+import { writeSlots } from './offerWrite'
+import { saveBalancesWith } from './balances'
 import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
 
 const Ctx = createContext(null)
@@ -38,6 +41,16 @@ export { signed }
 // had is removed again rather than stored as null.
 const restoreOf = (obj, keys) =>
   Object.fromEntries(keys.map((k) => [k, obj[k] === undefined ? deleteField() : obj[k]]))
+
+// The month rows as the Month screen's new writes see them (lib/offerWrite.js):
+// one batch of row updates, one new row, one row deleted, and the marker that
+// removes a field.
+const rowStore = {
+  update: (list) => commitAll(list.map(({ id, patch }) => (b) => b.update(doc(db, 'instances', id), patch))),
+  set: (id, data) => setDoc(doc(db, 'instances', id), data),
+  remove: (id) => deleteDoc(doc(db, 'instances', id)),
+  deleted: () => deleteField(),
+}
 
 const sameMonth = (a, b) => !!a && !!b && a.year === b.year && a.month === b.month
 
@@ -295,7 +308,7 @@ export function DataProvider({ children }) {
     const ops = []
     for (const { y, m } of months) {
       const snap = await getDocs(query(collection(db, 'instances'), where('year', '==', y), where('month', '==', m)))
-      if (snap.metadata?.fromCache || snap.size > 0) continue
+      if (!serverMonthUnopened(snap)) continue
       const prev = addMonths(y, m, -1)
       for (const t of templates) {
         if (!t.active) continue
@@ -385,6 +398,11 @@ export function DataProvider({ children }) {
 
   // ---------------------------------------------------------------- actions
   const clearUndo = useCallback(() => setUndoAction(null), [])
+  // A failed change, said on screen (components/WriteNotice) until dismissed;
+  // retireUndo retires one action's Undo only; offer offers a change's Undo
+  // without waiting for the server (all in lib/offerWrite.js, tested there).
+  const [notice, setNotice] = useState(null)
+  const { retireUndo, dismissNotice, offer } = useMemo(() => writeSlots(setUndoAction, setNotice), [])
   // userOverride records that a human decided an amount, due day or paid mark,
   // so the autopay sweeper and template edits never fight the user. Undo puts
   // back both the paid mark and the flag as they were.
@@ -484,6 +502,16 @@ export function DataProvider({ children }) {
     setUndoAction({ label: `Added one-off: ${t.name}`, at: Date.now(), undo: () => deleteDoc(doc(db, 'instances', id)) })
     return id
   }, [])
+
+  // The month's balances, saved from one sheet: every row's change in one
+  // batch, with one Undo that puts each field back exactly as stored. It hands
+  // the write to the database and returns its promise without waiting for the
+  // server, so the sheet closes and Undo is offered at once; if the server
+  // refuses it, the Undo goes and the screen says so (lib/offerWrite.js).
+  // `writes` are [{ id, patch }] from planBalancesSave.
+  const saveBalances = useCallback((writes) => offer(saveBalancesWith(rowStore, byId, writes),
+    'The balances were not saved: the server refused them. They are as they were.',
+    'The balances were not saved: it went wrong on this phone before they were sent. They are as they were.'), [byId, offer])
 
   const activeIntent = useRef(new Map())
   const saveTemplate = useCallback(async (t, fields) => {
@@ -671,20 +699,37 @@ export function DataProvider({ children }) {
     setUndoAction({ label: `Deleted: ${inst.name}`, at: Date.now(),
       undo: () => setDoc(doc(db, 'instances', inst.id), withoutId(doc0)) })
   }, [byId])
+
+  // A one-off row that belongs to no bill, from the Month + button. `data` is
+  // planOneOff's; `id` is made once per sheet opening, so a second tap can only
+  // write the same document again, never a second one. It does not wait for
+  // the server: the sheet closes and Undo (which deletes the row) is offered at
+  // once; if the server refuses it, the Undo goes and the screen says so
+  // (lib/offerWrite.js). Returns the write's promise.
+  const addOneOff = useCallback((id, data) => offer(addOneOffWith(rowStore, byId, id, data),
+    `${data.name} was not added: the server refused it.`,
+    `${data.name} was not added: it went wrong on this phone before it was sent.`), [byId, offer])
+
   const signOut = () => fbSignOut(auth)
 
   const value = useMemo(() => ({
+    addOneOff,
     user, ready, error,
     templates: templates || [], instances: instances || [], properties: properties || [],
     missions: missions || [], plan, prefs, templateFor, needsReview, categorySignature,
+    notice, dismissNotice, retireUndo,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     setDormant, saveProperty, savePlan, savePrefs, deleteInstance, signOut,
     addMission, saveMission, deleteMission, effectiveAmount,
     undoAction, clearUndo,
+    saveBalances,
   }), [effectiveAmount, user, ready, error, templates, instances, properties, missions, plan, prefs, categorySignature,
+    notice, dismissNotice, retireUndo,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
+    addOneOff,
     setDormant, templateFor, needsReview, addMission, saveMission, deleteMission,
-    undoAction, clearUndo])
+    undoAction, clearUndo,
+    saveBalances])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

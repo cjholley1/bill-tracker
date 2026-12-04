@@ -113,10 +113,25 @@ export function needsAmountList(templates, { effectiveAmount, lastYm, nowYm }) {
  * most `max`, the ones nearest today, oldest first. A month holding any row,
  * and anything before the first record, is never listed.
  */
+/**
+ * Whether a row shows that the app opened its month. A one-off with no bill
+ * (added from the Month + button) does not: such a month is still filled in
+ * like an empty one, by gapMonths here and by the back-fill's server check.
+ */
+export const opensMonth = (i) => !(i.templateKey == null && i.adhoc)
+
+/**
+ * The back-fill's check of one month as the server answered for it: true only
+ * when that answer is fresh from the server (not the phone's cache) and holds
+ * no row that opensMonth. Then the month may be filled in.
+ */
+export const serverMonthUnopened = (snap) => !snap.metadata?.fromCache && !snap.docs.some((d) => opensMonth(d.data()))
+
 export function gapMonths(instances, today, max = 12) {
   const now = today.y * 12 + today.m
   let latest = -Infinity
   for (const i of instances) {
+    if (!opensMonth(i)) continue
     const k = i.year * 12 + i.month
     if (k < now && k > latest) latest = k
   }

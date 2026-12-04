@@ -33,6 +33,9 @@ export function instanceStatus(inst, y, m, today) {
   return 'upcoming'
 }
 
+// A refund added on its own from the Month + button: no bill behind it.
+export const isNoBillRefund = (inst) => !!inst?.isCredit && inst.templateKey == null && !!inst.adhoc
+
 // A bill the page can act on: a real expense with an amount to pay. A $0 row is a
 // placeholder waiting for a figure, and a credit is money coming back.
 // displayStatus below applies the same rule to the chips and cards.
@@ -49,12 +52,16 @@ function daysUntil(y, m, dueDay, today) {
 
 /**
  * What to SHOW for a row. instanceStatus is left exactly as it was; this wraps it
- * for the screens (cards, chips) with two display-only differences:
+ * for the screens (cards, chips) with three display-only differences:
+ *   - a refund added from the Month + button, with no bill behind it, is money
+ *     the owner waits for: 'expected' until ticked, then 'received', as income
+ *     is (a credit against a bill stays 'credit', as it always was)
  *   - an unpaid expense with no amount is 'needs-amount', never overdue/upcoming
  *   - a bill in a later month that falls within 3 days of today gets the same
  *     due-soon / autopay-soon status as one in this month
  */
 export function displayStatus(inst, y, m, today) {
+  if (isNoBillRefund(inst)) return inst.paid ? 'received' : 'expected'
   const base = instanceStatus(inst, y, m, today)
   if (inst?.type !== 'Expense' || inst.isCredit || inst.paid) return base
   if (!inst.amount) return 'needs-amount'

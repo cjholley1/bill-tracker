@@ -20,6 +20,22 @@ export function Chip({ tone = 'slate', children, onClick }) {
   )
 }
 
+// The page behind stays still while any sheet is open. Sheets can stack (a
+// bill's sheet over the missed-bills sheet), so they share one count: the page
+// scrolls again only when the last open sheet lets go. `style` is the page
+// body's style; returns the release, which counts once however often called.
+let openSheets = 0
+export function holdScroll(style) {
+  openSheets++
+  style.overflow = 'hidden'
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    if (--openSheets === 0) style.overflow = ''
+  }
+}
+
 // Bottom sheet used for all editing -- thumb-friendly on a phone.
 // A tap on the dimmed area closes it only while nothing has been typed into it
 // and the caller reports nothing changed (`dirty`): that tap is how a phone
@@ -29,10 +45,8 @@ export function Sheet({ open, onClose, title, children, dirty = false }) {
   const panel = useRef(null)
   const [typed, setTyped] = useState(false)
   useEffect(() => { if (open) setTyped(false) }, [open])
-  useEffect(() => {
-    document.body.style.overflow = open ? 'hidden' : ''
-    return () => { document.body.style.overflow = '' }
-  }, [open])
+  // The page behind stays still while this or any other sheet is open (holdScroll).
+  useEffect(() => (open ? holdScroll(document.body.style) : undefined), [open])
   // The phone back gesture closes the sheet instead of leaving the app.
   useBackLayer(!!open, onClose)
   // Move focus into the sheet and give it back on close (screen readers, keyboards).

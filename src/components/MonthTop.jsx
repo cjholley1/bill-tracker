@@ -1,0 +1,115 @@
+import { MONTHS_FULL, addMonths } from '../lib/dates'
+import { fmt, fmtExact } from '../lib/money'
+import { Card, Chip } from './ui'
+
+// The top of the Month screen, kept short so the first bill starts about a
+// quarter of the way down a phone: one row for the month and the view switch,
+// the two banners as one row of pills, and the summary card at half height.
+
+export const MONTH_VIEWS = [
+  ['sequential', '📅', 'By date'],
+  ['grouped', '🗂️', 'By group'],
+]
+
+// ‹ December 2026 › with the view switch beside it as two icons.
+export function MonthBar({ y, m, today, onChange, view, setView }) {
+  const isNow = y === today.y && m === today.m
+  const step = (d) => { const n = addMonths(y, m, d); onChange(n.y, n.m) }
+  return (
+    <div className="flex items-center gap-2">
+      <button onClick={() => step(-1)} aria-label="Previous month"
+        className="h-11 w-11 shrink-0 rounded-xl bg-slate-800 text-xl text-slate-300 active:bg-slate-700">‹</button>
+      <button onClick={() => !isNow && onChange(today.y, today.m)} className="min-w-0 flex-1 text-center">
+        {/* On the narrowest phones the full name would be cut off: "Dec 2026" there. */}
+        <div className="truncate text-lg font-extrabold text-slate-100">
+          <span className="min-[400px]:hidden">{MONTHS_FULL[m - 1].slice(0, 3)} {y}</span>
+          <span className="hidden min-[400px]:inline">{MONTHS_FULL[m - 1]} {y}</span>
+        </div>
+        {!isNow && <div className="text-[11px] font-bold text-emerald-400">tap for today</div>}
+      </button>
+      <button onClick={() => step(1)} aria-label="Next month"
+        className="h-11 w-11 shrink-0 rounded-xl bg-slate-800 text-xl text-slate-300 active:bg-slate-700">›</button>
+      <div className="flex shrink-0 gap-0.5 rounded-xl bg-slate-800 p-1" role="group" aria-label="View">
+        {MONTH_VIEWS.map(([k, icon, label]) => (
+          <button key={k} onClick={() => setView(k)} aria-label={label} aria-pressed={view === k}
+            className={`h-9 w-10 rounded-lg text-base ${view === k ? 'bg-emerald-500' : 'opacity-60 grayscale'}`}>
+            <span aria-hidden="true">{icon}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// The missed-bills and needs-an-amount banners as one row of pills. They wrap
+// onto a second line on a narrow phone rather than scroll out of sight.
+export function AlertPills({ missed, missedTotal, onMissed, review, onReview }) {
+  if (!missed.length && !review.length) return null
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5 min-[400px]:gap-2">
+      {missed.length > 0 && (
+        <button onClick={onMissed}
+          className="flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full border border-red-500/50 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-black text-red-400 min-[400px]:gap-1.5 min-[400px]:px-3 min-[400px]:text-xs">
+          ⚠️ {missed.length} missed · {fmtExact(missedTotal)} <span aria-hidden="true">›</span>
+        </button>
+      )}
+      {review.length > 0 && (
+        <button onClick={onReview}
+          className="flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1.5 text-[11px] font-black text-amber-300 min-[400px]:gap-1.5 min-[400px]:px-3 min-[400px]:text-xs">
+          ✏️ {review.length} need{review.length === 1 ? 's' : ''} an amount <span aria-hidden="true">›</span>
+        </button>
+      )}
+    </div>
+  )
+}
+
+// The alert chips, as the full-height card has always shown them.
+export function AlertChips({ alerts }) {
+  const { overdue, dueSoon, bankTotal, confirm } = alerts
+  if (!overdue.length && !dueSoon.length && !(bankTotal > 0) && !confirm.length) return null
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {overdue.length > 0 && <Chip tone="red">⚠️ {overdue.length} OVERDUE</Chip>}
+      {dueSoon.length > 0 && <Chip tone="amber">🔔 {dueSoon.length} DUE SOON</Chip>}
+      {bankTotal > 0 && <Chip tone="blue">🏦 {fmt(bankTotal)} debits ≤3 days</Chip>}
+      {confirm.length > 0 && <Chip tone="amber">❓ {confirm.length} AUTOPAY TO CONFIRM</Chip>}
+    </div>
+  )
+}
+
+// The summary card at about half its old height: the big figure with "left to
+// pay" beside it, the bar, the chips, and the figures on one line under them.
+// `figures` are [{ label, value, tone }]; `note` is a small line under them;
+// anything else goes in as children at the bottom of the card.
+export function SummaryCard({ prog, rel, alerts, figures, note, children }) {
+  const pct = prog.totalAmt ? Math.round((prog.paidAmt / prog.totalAmt) * 100) : 0
+  return (
+    <Card className="mt-2 px-4 py-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className="text-2xl font-black text-slate-100">{fmtExact(prog.remainingAmt)}</span>
+          <span className="whitespace-nowrap text-[11px] font-bold uppercase tracking-wide text-slate-500">
+            {rel < 0 ? 'left unpaid' : 'left to pay'}
+          </span>
+        </div>
+        <div className="shrink-0 text-sm font-bold text-emerald-400">
+          {prog.paidCount}/{prog.count} <span className="text-xs font-normal text-slate-500">paid</span>
+        </div>
+      </div>
+      <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
+        <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
+      </div>
+      <AlertChips alerts={alerts} />
+      <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono text-xs">
+        {figures.map(({ label, value, tone }) => (
+          <span key={label} className="whitespace-nowrap">
+            <span className="font-sans text-[10px] font-bold uppercase text-slate-500">{label} </span>
+            <span className={`font-bold ${tone}`}>{value}</span>
+          </span>
+        ))}
+      </div>
+      {note && <p className="mt-0.5 text-[11px] leading-snug text-slate-500">{note}</p>}
+      {children}
+    </Card>
+  )
+}

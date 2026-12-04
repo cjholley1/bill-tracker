@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { todayParts, MONTHS, cmpMonth } from '../lib/dates'
 import { fmt } from '../lib/money'
+import { isNoBillRefund } from '../lib/status'
 import { Card } from '../components/ui'
 
 // The beloved Excel view: bills down, months across, tap a cell to toggle paid.
@@ -18,8 +19,9 @@ export function Matrix() {
       i.year === year && (i.type === 'Expense' || (showIncome && i.type === 'Income')) && i.amount !== 0)
     const byBill = new Map()
     for (const i of list) {
-      if (!byBill.has(i.templateKey)) byBill.set(i.templateKey, { name: i.name, dueDay: i.dueDay ?? 99, type: i.type, cells: {} })
-      byBill.get(i.templateKey).cells[i.month] = i
+      const key = i.templateKey ?? i.id   // a one-off with no bill is a line of its own
+      if (!byBill.has(key)) byBill.set(key, { key, name: i.name, dueDay: i.dueDay ?? 99, type: i.type, cells: {} })
+      byBill.get(key).cells[i.month] = i
     }
     return [...byBill.values()].sort((a, b) => a.dueDay - b.dueDay || a.name.localeCompare(b.name))
   }, [instances, year, showIncome])
@@ -61,7 +63,7 @@ export function Matrix() {
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.name} className="border-b border-slate-800/60">
+                <tr key={r.key} className="border-b border-slate-800/60">
                   <td className="sticky left-0 z-10 max-w-[110px] truncate bg-slate-900 px-2 py-1.5 font-semibold text-slate-300">
                     {r.name}
                   </td>
@@ -70,14 +72,17 @@ export function Matrix() {
                     if (!i) return <td key={idx} className="px-1.5 py-1.5 text-center text-slate-700">·</td>
                     const past = cmpMonth(i.year, i.month, today.y, today.m) < 0 ||
                       (cmpMonth(i.year, i.month, today.y, today.m) === 0 && (i.dueDay ?? 99) < today.day)
+                    // A refund added with no bill is money back, drawn as income is and
+                    // with its sign, never as a late bill. Credits against a bill as ever.
+                    const back = isNoBillRefund(i)
                     const cls = i.paid
                       ? 'text-emerald-400'
-                      : i.type === 'Income' ? 'text-slate-500'
+                      : i.type === 'Income' || back ? 'text-slate-500'
                       : past ? (i.autopay ? 'text-sky-400' : 'text-red-400 font-bold') : 'text-slate-400'
                     return (
                       <td key={idx} className="px-1 py-1 text-center">
                         <button onClick={() => setPaid(i, !i.paid)} className={`rounded-md px-1 py-0.5 font-mono ${cls} active:bg-slate-800`}>
-                          {i.paid ? '✓' : '·'}{Math.round(Math.abs(i.amount))}
+                          {i.paid ? '✓' : '·'}{back ? '+' : ''}{Math.round(Math.abs(i.amount))}
                         </button>
                       </td>
                     )

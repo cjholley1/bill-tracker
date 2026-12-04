@@ -608,7 +608,7 @@ export function burnRate(instances, templates, window) {
     if (i.type === 'Balance') { if (inBalances(i) && i.estimated) estimated++; continue }
     if (!inFlows(i)) continue
     if (i.type === 'Transfer') continue        // moving your own money is not a flow
-    const ep = episodicKeys.has(i.templateKey)
+    const ep = episodicKeys.has(i.templateKey) || (i.templateKey == null && !!i.adhoc)
     const a = i.amount || 0
     if (i.type === 'Income') {
       // Every income row with an amount counts here, ticked or not, rent and pay
