@@ -1,4 +1,5 @@
-import { isAdhoc } from './frequency'
+import { isAdhoc, planMonth } from './frequency'
+import { cmpMonth, addMonths } from './dates'
 import { accountKindOf } from './projections'
 import { plainNumber, parseAmount } from './money'
 
@@ -144,16 +145,54 @@ export function earlierFigures(i, pastRows) {
     .map((p) => p.amount)
 }
 
-// Which rows opening the app may mark paid by itself: this month's autopay
-// expenses whose day has passed. Never a row the owner decided by hand, never a
-// row of a dormant bill, and never a row carrying a note -- a note may be the
-// reason it will not go through ("card expired"), and a wrong "paid" hides a
-// missed payment, while an unmarked one only asks to be confirmed.
+// Which rows opening the app may mark paid by itself: autopay expenses whose
+// day has passed -- this month's, and the month just ended's (every day of it
+// has passed, including the last, which can never be "before today" in its own
+// month). Older months are left alone: a payment that never went through must
+// stay visible in the missed-bills banner. Never a row the owner decided by
+// hand, never a row of a dormant bill, never a bill with no due day, and never
+// a row carrying a note -- a note may be the reason it will not go through
+// ("card expired"), and a wrong "paid" hides a missed payment, while an
+// unmarked one only asks to be confirmed.
 export function autoMarkable(i, today, dormantKeys) {
-  return i.year === today.y && i.month === today.m && i.type === 'Expense' &&
-    !!i.autopay && !i.paid && !i.userOverride && !i.notes &&
-    !dormantKeys.has(i.templateKey) &&
-    i.dueDay != null && i.dueDay < today.day && !!i.amount
+  if (i.type !== 'Expense' || !i.autopay || i.paid || i.userOverride || i.notes ||
+      dormantKeys.has(i.templateKey) || i.dueDay == null || !i.amount) return false
+  const prev = addMonths(today.y, today.m, -1)
+  return (i.year === today.y && i.month === today.m && i.dueDay < today.day) ||
+    (i.year === prev.y && i.month === prev.m)
+}
+
+// A schedule change (how often, next due, anchor date, days) leaves FUTURE rows
+// the new schedule no longer wants. `t` is the bill as it will be saved; `rows`
+// are its stored rows. Of the unwanted ones, only those the app filled in itself
+// go (see dormantRemovable); a row with the owner's own figure, a note, a paid
+// mark or an override stays and is counted. The current month is never touched.
+// `expectedFor(row)` is every figure the app could have put in that row.
+// Whether a saved change to a bill changes when its rows fall. A first nextDue
+// on a bill that had none is the sheet filling a blank, not a new schedule.
+const SCHEDULE_FIELDS = ['frequency', 'nextDue', 'anchorDate', 'dueDay', 'dueDay2']
+export function scheduleChanged(t, changed) {
+  return SCHEDULE_FIELDS.some((f) => f in changed && !(f === 'nextDue' && !t.nextDue))
+}
+
+export function staleScheduleRows(t, rows, today, expectedFor) {
+  const removable = []
+  let kept = 0
+  if (t.active === false) return { removable, kept }
+  const months = new Map()
+  for (const r of rows) {
+    if (r.templateKey !== t.key || cmpMonth(r.year, r.month, today.y, today.m) <= 0) continue
+    const k = r.year * 12 + r.month
+    if (!months.has(k)) months.set(k, [])
+    months.get(k).push(r)
+  }
+  for (const list of months.values()) {
+    for (const r of planMonth(t, list[0].year, list[0].month, list).leftover) {
+      if (dormantRemovable(r, expectedFor(r))) removable.push(r)
+      else kept++
+    }
+  }
+  return { removable, kept }
 }
 
 // What a hand edit of one row actually changes. `patch` is the only thing
@@ -179,6 +218,9 @@ export function planInstanceEdit(inst, fields) {
   if ('paid' in fields && !!fields.paid !== !!inst.paid) { patch.paid = !!fields.paid; byHand = true }
   if ('dueDay' in fields && (fields.dueDay ?? null) !== (inst.dueDay ?? null)) {
     patch.dueDay = fields.dueDay ?? null
+    // Marks the day as typed, so the 1st on a bill with no day of its own is
+    // not read as the old default.
+    if (patch.dueDay != null && !inst.dayByHand) patch.dayByHand = true
     byHand = true
   }
   if ('notes' in fields && (fields.notes || '') !== (inst.notes || '')) patch.notes = fields.notes || ''

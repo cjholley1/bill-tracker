@@ -27,7 +27,10 @@ export const isIntervalFreq = (id) => ['quarterly', 'semiannual', 'annual'].incl
 
 const monthIndex = (y, m) => y * 12 + (m - 1)
 const fromIndex = (idx) => ({ y: Math.floor(idx / 12), m: (idx % 12) + 1 })
-const daysInMonth = (y, m) => new Date(y, m, 0).getDate()
+const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate()
+// Whole days since 1970 for a calendar date. Dates are counted in whole days, never
+// in milliseconds from a local midnight, so a clock change cannot move one.
+const dayNumber = (y, m, d) => Date.UTC(y, m - 1, d) / 86400000
 
 // Parse 'YYYY-MM-DD' without timezone drift (Date('2026-07-21') is UTC midnight,
 // which lands on the 20th in US timezones).
@@ -40,6 +43,8 @@ export function parseISO(s) {
 export const toISO = (dt) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`
 
 const clampDay = (day, y, m) => Math.min(Math.max(day || 1, 1), daysInMonth(y, m))
+// A bill with no due day has no day: it is not filed on the 1st.
+const dayOrNull = (day, y, m) => (day ? clampDay(day, y, m) : null)
 
 /**
  * Every occurrence of a template inside one month.
@@ -53,25 +58,20 @@ export function occurrencesIn(t, y, m) {
 
   if (freq === 'manual') {
     const nd = t.nextDue
-    return nd && nd.year === y && nd.month === m ? [{ day: clampDay(t.dueDay, y, m), seq: 1 }] : []
+    return nd && nd.year === y && nd.month === m ? [{ day: dayOrNull(t.dueDay, y, m), seq: 1 }] : []
   }
 
   if (freq === 'biweekly') {
     const anchor = parseISO(t.anchorDate)
     if (!anchor) return []
     const out = []
-    const first = new Date(y, m - 1, 1)
-    const last = new Date(y, m, 0)
-    // step backwards/forwards from the anchor in 14-day strides to the month start
-    const MS = 14 * 24 * 60 * 60 * 1000
-    const strides = Math.floor((first - anchor) / MS)
-    let d = new Date(anchor.getTime() + strides * MS)
-    while (d < first) d = new Date(d.getTime() + MS)
+    const a = dayNumber(anchor.getFullYear(), anchor.getMonth() + 1, anchor.getDate())
+    const first = dayNumber(y, m, 1)
+    const last = dayNumber(y, m, daysInMonth(y, m))
+    // 14 calendar days at a time, from the anchor's day to the first one inside the month
+    let n = a + Math.ceil((first - a) / 14) * 14
     let seq = 1
-    while (d <= last) {
-      out.push({ day: d.getDate(), seq: seq++ })
-      d = new Date(d.getTime() + MS)
-    }
+    for (; n <= last; n += 14) out.push({ day: new Date(n * 86400000).getUTCDate(), seq: seq++ })
     return out
   }
 
@@ -79,6 +79,9 @@ export function occurrencesIn(t, y, m) {
     const a = clampDay(t.dueDay || 1, y, m)
     const b = clampDay(t.dueDay2 || 15, y, m)
     const [d1, d2] = a <= b ? [a, b] : [b, a]
+    // Both days landing on one date (second day left blank, or 30 and 31 in
+    // February) is one occurrence, never two rows on the same day.
+    if (d1 === d2) return [{ day: d1, seq: 1 }]
     return [{ day: d1, seq: 1 }, { day: d2, seq: 2 }]
   }
 
@@ -87,14 +90,106 @@ export function occurrencesIn(t, y, m) {
     const nd = t.nextDue
     if (!nd) return [] // no schedule set yet -> never guess
     const diff = monthIndex(y, m) - monthIndex(nd.year, nd.month)
-    return diff >= 0 && diff % every === 0 ? [{ day: clampDay(t.dueDay, y, m), seq: 1 }] : []
+    return diff >= 0 && diff % every === 0 ? [{ day: dayOrNull(t.dueDay, y, m), seq: 1 }] : []
   }
 
   // monthly
-  return [{ day: clampDay(t.dueDay, y, m), seq: 1 }]
+  return [{ day: dayOrNull(t.dueDay, y, m), seq: 1 }]
 }
 
 export const isDueIn = (t, y, m) => occurrencesIn(t, y, m).length > 0
+
+// Why a "Twice a month" bill cannot be saved with these two days, or null.
+// Both days are needed and they must differ: a blank or equal second day used
+// to put two rows, and two amounts, on one date.
+export function twiceMonthlyProblem(d1, d2) {
+  const ok = (x) => Number.isInteger(x) && x >= 1 && x <= 31
+  if (!ok(d1) || !ok(d2)) return 'Twice a month needs two days, each from 1 to 31.'
+  if (d1 === d2) return 'The two days must be different, or the bill lands twice on the same date.'
+  return null
+}
+
+// Rows made while the engine filed a day-less bill on the 1st carry day 1 that
+// nobody chose. Read such a row as undated. Only the stored document would be
+// wrong to rewrite, so this is applied when rows are read, never written back.
+// A day typed into the row by hand (dayByHand) is kept, also when it is the 1st.
+// Every schedule whose rows take their day from the bill's one due day. A
+// One-off bill is here for the rows it kept from before it was made One-off.
+// Not here: every two weeks (days come from the anchor) and twice a month (a
+// missing first day means the 1st, as its schedule has always read it).
+const FOLLOWS_DUE_DAY = ['monthly', 'quarterly', 'semiannual', 'annual', 'manual', 'oneoff']
+export function withReadDays(rows, templates) {
+  const undated = new Set((templates || [])
+    .filter((t) => !t.dueDay && FOLLOWS_DUE_DAY.includes(t.frequency || 'monthly')).map((t) => t.key))
+  if (!undated.size) return rows
+  return rows.map((r) => (r.dueDay === 1 && !r.dayByHand && undated.has(r.templateKey) && !r.adhoc && !isAdhoc(r.id)
+    ? { ...r, dueDay: null } : r))
+}
+
+// Row ids a month keeps for a bill besides those of its dates. A twice-a-month
+// bill keeps its second id even when both days land on one date (equal days, or
+// the 30th and 31st in February): an older version made that row, and browsing
+// a month must not remove it.
+export function keptIds(t, y, m) {
+  return (t.frequency || 'monthly') === 'semimonthly' ? [instanceId(t.key, y, m, 2)] : []
+}
+
+/**
+ * Which stored row is each occurrence of a template in one month, and which ids
+ * a new row may take. `rows` are the stored instances of that month.
+ * Every id an occurrence already has is kept. Only an every-two-weeks bill
+ * needs matching by day: its rows may sit a day early (dates once ran a day
+ * early and missed an occurrence on the 1st), on a day the owner chose, on the
+ * days of an anchor since changed, or on no day at all. A row on the
+ * occurrence's day is that occurrence; every other stored row of the bill is
+ * the nearest occurrence still without one. So a month never holds more rows
+ * of a bill than it has dates: a new row is made only when the bill has fewer
+ * rows than dates, and it takes the first id nobody holds, so it can never
+ * overwrite a stored one.
+ * @returns { slots: [{ occ, id, idSeq, row|null }], leftover: rows no occurrence claims }
+ */
+export function planMonth(t, y, m, rows) {
+  const mine = rows.filter((r) => r.templateKey === t.key && r.year === y && r.month === m && !isAdhoc(r.id))
+  const slots = occurrencesIn(t, y, m).map((occ) =>
+    ({ occ, idSeq: occ.seq, id: instanceId(t.key, y, m, occ.seq), row: null }))
+  const claimed = new Set()
+  if ((t.frequency || 'monthly') !== 'biweekly') {
+    for (const sl of slots) {
+      sl.row = mine.find((r) => r.id === sl.id) || null
+      if (sl.row) claimed.add(sl.row.id)
+    }
+    return { slots, leftover: mine.filter((r) => !claimed.has(r.id)) }
+  }
+  const take = (sl, pick) => {
+    if (sl.row) return
+    const r = mine.find((x) => !claimed.has(x.id) && pick(x))
+    if (r) { sl.row = r; claimed.add(r.id) }
+  }
+  for (const sl of slots) take(sl, (r) => r.dueDay === sl.occ.day)
+  // Nearest day first; a row with no day goes last, in id order.
+  const pairs = []
+  for (const sl of slots) {
+    if (sl.row) continue
+    for (const r of mine) {
+      if (!claimed.has(r.id)) pairs.push({ sl, r, far: r.dueDay == null ? 99 : Math.abs(r.dueDay - sl.occ.day) })
+    }
+  }
+  pairs.sort((a, b) => a.far - b.far || a.sl.occ.seq - b.sl.occ.seq || idSeqOf(a.r) - idSeqOf(b.r))
+  for (const { sl, r } of pairs) {
+    if (sl.row || claimed.has(r.id)) continue
+    sl.row = r; claimed.add(r.id)
+  }
+  const taken = new Set(mine.map((r) => r.id))
+  for (const sl of slots) {
+    if (sl.row) { sl.id = sl.row.id; sl.idSeq = idSeqOf(sl.row); continue }
+    let k = 1
+    while (taken.has(instanceId(t.key, y, m, k))) k++
+    sl.id = instanceId(t.key, y, m, k); sl.idSeq = k
+    taken.add(sl.id)
+  }
+  return { slots, leftover: mine.filter((r) => !claimed.has(r.id)) }
+}
+const idSeqOf = (row) => { const mm = /_(\d+)$/.exec(row.id); return mm ? Number(mm[1]) : 1 }
 
 /**
  * The next month at or after (y,m) in which this template is due.
@@ -114,12 +209,16 @@ export function nextDueAfter(t, y, m, lookahead = 24) {
  * After recording a payment for (y,m), where should nextDue land?
  * Interval frequencies step forward by their interval; 'manual' deliberately
  * does not move (the user points it at the next month themselves).
+ * nextDue only ever moves forward: paying an older month's row (a mis-tap, or
+ * tidying history) leaves it where it is. Returns null when there is nothing to move.
  */
 export function advanceNextDue(t, y, m) {
   const freq = t.frequency || 'monthly'
   if (!isIntervalFreq(freq)) return null
-  const { y: ny, m: nm } = fromIndex(monthIndex(y, m) + freqEvery(freq))
-  return { year: ny, month: nm }
+  const next = fromIndex(monthIndex(y, m) + freqEvery(freq))
+  const nd = t.nextDue
+  if (nd && nd.year != null && nd.month != null && monthIndex(nd.year, nd.month) >= monthIndex(next.y, next.m)) return null
+  return { year: next.y, month: next.m }
 }
 
 // Instance doc ids. Seq 1 keeps the original `key_YYYY-MM` shape so every

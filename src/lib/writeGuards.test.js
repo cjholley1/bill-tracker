@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { parseAmount } from './money'
 import { initializeApp } from 'firebase/app'
 import { initializeFirestore, doc, writeBatch, connectFirestoreEmulator } from 'firebase/firestore'
-import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, planInstanceEdit, withoutId, propertyChanges } from './writeGuards'
+import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, propertyChanges } from './writeGuards'
 
 // Synthetic data only.
 const rent = { id: 'elm-street-rent', key: 'elm-street-rent', type: 'Expense', amount: -120, autopay: false,
@@ -169,7 +169,8 @@ describe('which rows opening the app may mark paid by itself', () => {
     expect(autoMarkable(row({}), today, new Set(['stream']))).toBe(false)
     expect(autoMarkable(row({ dueDay: 6 }), today, none)).toBe(false)
     expect(autoMarkable(row({ dueDay: null }), today, none)).toBe(false)
-    expect(autoMarkable(row({ month: 11 }), today, none)).toBe(false)
+    expect(autoMarkable(row({ month: 10 }), today, none)).toBe(false)
+    expect(autoMarkable(row({ month: 1 }), today, none)).toBe(false)
     expect(autoMarkable(row({ amount: 0 }), today, none)).toBe(false)
     expect(autoMarkable(row({ autopay: false }), today, none)).toBe(false)
     expect(autoMarkable(row({ paid: true }), today, none)).toBe(false)
@@ -216,7 +217,7 @@ describe('S7: what a hand edit writes and what sets the override flag', () => {
 
   it('a paid mark or a changed due day sets the flag', () => {
     expect(planInstanceEdit(inst, sheet({ paid: true }))).toEqual({ paid: true, userOverride: true })
-    expect(planInstanceEdit(inst, sheet({ dueDay: 9 }))).toEqual({ dueDay: 9, userOverride: true })
+    expect(planInstanceEdit(inst, sheet({ dueDay: 9 }))).toEqual({ dueDay: 9, dayByHand: true, userOverride: true })
   })
 
   it('an already-set flag is left alone, never cleared', () => {
@@ -487,5 +488,116 @@ describe('the current value on a bill, saved untouched', () => {
     expect(templateChanges({ ...bill, currentOverride: '  ' }, { currentOverride: null })).toEqual({ currentOverride: null })
     // The sheet works this out as 0 times 12; the forecast reads it as 18.
     expect(templateChanges({ ...bill, currentOverride: '0x12' }, { currentOverride: 0 })).toEqual({ currentOverride: 0 })
+  })
+})
+
+describe('S1: the month just ended is swept once, older months are not', () => {
+  const today = { y: 2026, m: 12, day: 1 }
+  const none = new Set()
+  const row = (o) => ({ id: 'mortgage_2026-11', templateKey: 'mortgage', year: 2026, month: 11, type: 'Expense',
+    autopay: true, paid: false, dueDay: 30, amount: -1200, notes: '', ...o })
+  it('a bill due on the last day of last month is marked on the 1st', () => {
+    expect(autoMarkable(row({}), today, none)).toBe(true)
+  })
+  it('so is one due on the 27th, opened for the first time in the next month', () => {
+    expect(autoMarkable(row({ dueDay: 27 }), { y: 2026, m: 12, day: 20 }, none)).toBe(true)
+  })
+  it('works across the year end', () => {
+    expect(autoMarkable(row({ year: 2026, month: 12, dueDay: 31 }), { y: 2027, m: 1, day: 2 }, none)).toBe(true)
+  })
+  it('two months back and older are left for the missed-bills banner', () => {
+    expect(autoMarkable(row({ month: 10 }), today, none)).toBe(false)
+    expect(autoMarkable(row({ year: 2025, month: 11 }), today, none)).toBe(false)
+  })
+  it('the hand-decided, noted, dormant, undated and empty rows stay unmarked in last month too', () => {
+    expect(autoMarkable(row({ userOverride: true }), today, none)).toBe(false)
+    expect(autoMarkable(row({ notes: 'card expired' }), today, none)).toBe(false)
+    expect(autoMarkable(row({}), today, new Set(['mortgage']))).toBe(false)
+    expect(autoMarkable(row({ dueDay: null }), today, none)).toBe(false)
+    expect(autoMarkable(row({ amount: 0 }), today, none)).toBe(false)
+    expect(autoMarkable(row({ autopay: false }), today, none)).toBe(false)
+    expect(autoMarkable(row({ paid: true }), today, none)).toBe(false)
+  })
+  it('this month still waits for the day to pass', () => {
+    expect(autoMarkable(row({ month: 12, dueDay: 1 }), today, none)).toBe(false)
+    expect(autoMarkable(row({ month: 12, dueDay: 1 }), { y: 2026, m: 12, day: 2 }, none)).toBe(true)
+  })
+})
+
+describe('S3: a schedule change takes away the rows the app filled in itself', () => {
+  const today = { y: 2026, m: 12, day: 3 }
+  const ymid = (y, m) => `insure_${y}-${String(m).padStart(2, '0')}`
+  const mk = (y, m, o = {}) => ({ id: ymid(y, m), templateKey: 'insure', year: y, month: m, seq: 1,
+    type: 'Expense', amount: -100, paid: false, userOverride: false, notes: '', dueDay: 9, ...o })
+  const rows = [mk(2026, 12), mk(2027, 1), mk(2027, 2, { amount: -140 }), mk(2027, 3, { notes: 'renewal quote' }),
+    mk(2027, 4, { paid: true }), mk(2027, 5, { userOverride: true }), mk(2027, 6), mk(2027, 7, { amount: 0 }),
+    mk(2027, 8, { id: 'insure_2027-08_x5', adhoc: true })]
+  const expected = () => [-100]
+  const annualFromJune = { key: 'insure', type: 'Expense', active: true, frequency: 'annual', nextDue: { year: 2027, month: 6 }, dueDay: 9 }
+
+  it('monthly to annual: untouched future rows go, the current month and the one the schedule wants stay', () => {
+    const { removable } = staleScheduleRows(annualFromJune, rows, today, expected)
+    expect(removable.map((r) => r.id).sort()).toEqual(['insure_2027-01', 'insure_2027-07'])
+  })
+  it("rows with the owner's own figure, a note, a paid mark or an override stay, and are counted", () => {
+    const { removable, kept } = staleScheduleRows(annualFromJune, rows, today, expected)
+    const ids = removable.map((r) => r.id)
+    for (const keep of ['insure_2027-02', 'insure_2027-03', 'insure_2027-04', 'insure_2027-05', 'insure_2026-12', 'insure_2027-06', 'insure_2027-08_x5']) {
+      expect(ids).not.toContain(keep)
+    }
+    expect(kept).toBe(4)
+  })
+  it('a schedule that still wants every row removes none', () => {
+    const monthly = { ...annualFromJune, frequency: 'monthly', nextDue: null }
+    expect(staleScheduleRows(monthly, rows, today, expected).removable).toEqual([])
+  })
+  it('a dormant bill is left to the dormant rule', () => {
+    expect(staleScheduleRows({ ...annualFromJune, active: false }, rows, today, expected).removable).toEqual([])
+  })
+  it("another bill's rows are never considered", () => {
+    const other = [{ ...mk(2027, 1), templateKey: 'water', id: 'water_2027-01' }]
+    expect(staleScheduleRows(annualFromJune, other, today, expected).removable).toEqual([])
+  })
+  it('moving an every-two-weeks anchor keeps the rows: each is the nearest new date. Only a row beyond the new count goes, never a paid one', () => {
+    const pay = { key: 'pay', type: 'Income', active: true, frequency: 'biweekly', anchorDate: '2026-07-16' }
+    const pr = (id, dueDay, o = {}) => ({ id, templateKey: 'pay', year: 2027, month: 1, type: 'Income', amount: 0, dueDay, paid: false, notes: '', userOverride: false, ...o })
+    // Jan 2027 under the new anchor (a Thursday): 14, 28
+    const two = [pr('pay_2027-01', 12), pr('pay_2027-01_2', 26, { paid: true })]
+    expect(staleScheduleRows(pay, two, today, () => [])).toEqual({ removable: [], kept: 0 })
+    // three rows for two dates: the untouched one furthest from any date goes
+    const three = [pr('pay_2027-01', 1), pr('pay_2027-01_2', 15), pr('pay_2027-01_3', 29, { paid: true })]
+    expect(staleScheduleRows(pay, three, today, () => []).removable.map((r) => r.id)).toEqual(['pay_2027-01'])
+    // and when the extra one is paid it stays, counted as kept
+    const paidExtra = [pr('pay_2027-01', 1, { paid: true }), pr('pay_2027-01_2', 15), pr('pay_2027-01_3', 29)]
+    expect(staleScheduleRows(pay, paidExtra, today, () => [])).toMatchObject({ removable: [], kept: 1 })
+  })
+})
+
+describe('a due day typed into a row', () => {
+  const row = { id: 'r', type: 'Expense', amount: -40, paid: false, notes: '', dueDay: null, userOverride: false }
+  it('is marked as typed, so the 1st can be chosen on a bill with no day', () => {
+    expect(planInstanceEdit(row, { dueDay: 1 })).toEqual({ dueDay: 1, dayByHand: true, userOverride: true })
+    expect(planInstanceEdit({ ...row, dueDay: 1, dayByHand: true, userOverride: true }, { dueDay: 1 })).toEqual({})
+  })
+  it('clearing the day writes no mark, and a second change does not repeat it', () => {
+    expect(planInstanceEdit({ ...row, dueDay: 7 }, { dueDay: null })).toEqual({ dueDay: null, userOverride: true })
+    expect(planInstanceEdit({ ...row, dueDay: 7, dayByHand: true, userOverride: true }, { dueDay: 9 })).toEqual({ dueDay: 9 })
+  })
+  it('an untouched sheet writes nothing, whatever the row holds', () => {
+    expect(planInstanceEdit(row, { amount: 40, paid: false, notes: '', dueDay: null })).toEqual({})
+  })
+})
+
+describe('whether a saved bill change is a change of schedule', () => {
+  const quarterly = { key: 'q', frequency: 'quarterly', nextDue: null }
+  it('a first nextDue on a bill that had none is not', () => {
+    expect(scheduleChanged(quarterly, { nextDue: { year: 2026, month: 12 } })).toBe(false)
+    expect(scheduleChanged(quarterly, { nextDue: { year: 2026, month: 12 }, name: 'Insurance' })).toBe(false)
+  })
+  it('a moved nextDue, or any other schedule field, is', () => {
+    expect(scheduleChanged({ ...quarterly, nextDue: { year: 2026, month: 12 } }, { nextDue: { year: 2027, month: 1 } })).toBe(true)
+    expect(scheduleChanged(quarterly, { frequency: 'annual', nextDue: { year: 2026, month: 12 } })).toBe(true)
+    for (const f of ['frequency', 'anchorDate', 'dueDay', 'dueDay2']) expect(scheduleChanged(quarterly, { [f]: 1 })).toBe(true)
+    expect(scheduleChanged(quarterly, { name: 'x', amount: -5, autopay: true })).toBe(false)
   })
 })

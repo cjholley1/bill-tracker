@@ -1,13 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth'
-import { collection, doc, onSnapshot, setDoc, updateDoc, writeBatch, deleteDoc, deleteField } from 'firebase/firestore'
+import { collection, doc, onSnapshot, setDoc, updateDoc, writeBatch, deleteDoc, deleteField, getDocs, query, where } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import { monthKey, todayParts, cmpMonth, addMonths } from './dates'
-import { occurrencesIn, advanceNextDue, instanceId, adhocInstanceId, isAdhoc, isIntervalFreq } from './frequency'
+import { occurrencesIn, planMonth, keptIds, withReadDays, advanceNextDue, instanceId, adhocInstanceId, isAdhoc, isIntervalFreq } from './frequency'
 import { accountKindOf, isContribution, midx } from './projections'
 import { configureCategories } from './status'
-import { needsAmountList } from './calc'
-import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, planInstanceEdit, withoutId } from './writeGuards'
+import { needsAmountList, gapMonths } from './calc'
+import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId } from './writeGuards'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -39,10 +39,21 @@ export { signed }
 const restoreOf = (obj, keys) =>
   Object.fromEntries(keys.map((k) => [k, obj[k] === undefined ? deleteField() : obj[k]]))
 
+const sameMonth = (a, b) => !!a && !!b && a.year === b.year && a.month === b.month
+
+// A new row, exactly as materializeMonth and the back-fill both write it.
+const newRow = (t, y, m, occ, seq, amount, estimated) => ({
+  templateKey: t.key, year: y, month: m, seq,
+  name: t.name, category: t.category, type: t.type,
+  dueDay: occ.day ?? null, dueLabel: t.dueLabel || '',
+  amount: storedAmount(t.type, amount), autopay: !!t.autopay,
+  paid: false, userOverride: false, notes: '', estimated,
+})
+
 export function DataProvider({ children }) {
   const [user, setUser] = useState(undefined) // undefined = still resolving
   const [templates, setTemplates] = useState(null)
-  const [instances, setInstances] = useState(null)
+  const [stored, setInstances] = useState(null) // the documents exactly as stored: every write starts from these
   const [properties, setProperties] = useState(null)
   const [missions, setMissions] = useState(null)
   const [plan, setPlan] = useState(null)
@@ -103,13 +114,18 @@ export function DataProvider({ children }) {
     () => (categoriesLoaded ? configureCategories({ properties, config: categoryConfig }) : ''),
     [categoriesLoaded, properties, categoryConfig])
 
+  // What the screens read. A row that only has day 1 because the engine used to
+  // file day-less bills there reads as undated; the stored document is untouched.
+  const instances = useMemo(
+    () => (stored && templates ? withReadDays(stored, templates) : stored), [stored, templates])
+
   const ready = !!(user && templates && instances && properties && missions && plan && prefs && categoriesLoaded)
 
   const byId = useMemo(() => {
     const m = new Map()
-    if (instances) for (const i of instances) m.set(i.id, i)
+    if (stored) for (const i of stored) m.set(i.id, i)
     return m
-  }, [instances])
+  }, [stored])
 
   const templateFor = useCallback(
     (key) => (templates || []).find((t) => t.key === key) || null, [templates])
@@ -186,15 +202,19 @@ export function DataProvider({ children }) {
       const prev = addMonths(y, m, -1)
       const ops = []
       const wanted = new Set()
+      const monthRows = stored.filter((i) => i.year === y && i.month === m)
 
       for (const t of templates) {
         if (!t.active) continue
-        for (const occ of occurrencesIn(t, y, m)) {
-          const id = instanceId(t.key, y, m, occ.seq)
+        for (const id of keptIds(t, y, m)) wanted.add(id)
+        // Which stored row is each occurrence (see planMonth): ids and days already
+        // stored are kept, and an occurrence with no row gets an id nobody holds.
+        for (const { occ, id, idSeq, row: existing } of planMonth(t, y, m, monthRows).slots) {
           wanted.add(id)
-          const existing = byId.get(id)
+          wanted.add(instanceId(t.key, y, m, occ.seq))
 
           if (!existing) {
+            if (byId.has(id)) continue // never write over a row that is there
             // Balances carry the previous month's value forward as their default,
             // and a savings account also picks up whatever was actually
             // transferred in. Both are presumptions, so they are stamped
@@ -212,13 +232,7 @@ export function DataProvider({ children }) {
                 estimated = true   // filled in from the bill's own figure: still a presumption
               }
             }
-            ops.push((b) => b.set(doc(db, 'instances', id), {
-              templateKey: t.key, year: y, month: m, seq: occ.seq,
-              name: t.name, category: t.category, type: t.type,
-              dueDay: occ.day ?? null, dueLabel: t.dueLabel || '',
-              amount: storedAmount(t.type, amount), autopay: !!t.autopay,
-              paid: false, userOverride: false, notes: '', estimated,
-            }))
+            ops.push((b) => b.set(doc(db, 'instances', id), newRow(t, y, m, occ, idSeq, amount, estimated)))
           } else if (
             // Heal placeholders: a row imported at $0 that the user has never
             // touched, where we now know a real amount. This is what left
@@ -234,6 +248,16 @@ export function DataProvider({ children }) {
               // estimate mark like any other presumed balance.
               ...(t.type === 'Balance' ? { estimated: true } : {}),
             }))
+          } else if (
+            // An every-two-weeks row that nobody has touched takes its date's day
+            // (it sat a day early, had none, or the anchor moved). A paid, noted,
+            // hand-set or typed-into row keeps the day it has, and so does a row
+            // whose figure is no longer the bill's own.
+            (t.frequency || 'monthly') === 'biweekly' && occ.day != null && existing.dueDay !== occ.day &&
+            !existing.paid && !existing.notes && !existing.userOverride &&
+            amountFollowsTemplate(existing, [signed(t.type, t.amount), signed(t.type, effectiveAmount(t))])
+          ) {
+            ops.push((b) => b.update(doc(db, 'instances', id), { dueDay: occ.day }))
           }
         }
       }
@@ -242,7 +266,7 @@ export function DataProvider({ children }) {
       // (e.g. a bill switched from monthly to annual). Never touches the current
       // month, anything paid, anything with notes, or a hand-added one-off.
       if (cmpMonth(y, m, today.y, today.m) > 0) {
-        for (const i of instances) {
+        for (const i of stored) {
           if (i.year !== y || i.month !== m) continue
           if (i.paid || i.notes || i.userOverride || isAdhoc(i.id)) continue
           // Never remove a row that has money in it unless this code put it
@@ -257,12 +281,64 @@ export function DataProvider({ children }) {
     } finally {
       materializing.current.delete(k)
     }
-  }, [ready, templates, instances, byId, effectiveAmount, paidContribution])
+  }, [ready, templates, stored, byId, effectiveAmount, paidContribution])
 
-  // ---- auto-mark autopay bills once their date passes (current month only) ----
-  // Scoped to the current month on purpose: mass-marking history would erase the
-  // signal that something never actually went through. Past months surface in
-  // the missed-bills banner instead.
+  // ---- back-fill months the app was never opened in ------------------------
+  // A whole month with no rows at all, after the latest earlier month that has
+  // some, gets its rows (unpaid; balances carried forward and marked estimated)
+  // so history, the missed-bills banner and the forecasts see it. Only when one
+  // to three months are missing, once per calendar month the app is open. Before writing, each month
+  // is asked of the server: if that answer is not fresh, or any row is there, the
+  // month is left alone.
+  const backfillMonths = useCallback(async (months) => {
+    const made = new Map() // rows written in this pass, so each month carries the one before
+    const ops = []
+    for (const { y, m } of months) {
+      const snap = await getDocs(query(collection(db, 'instances'), where('year', '==', y), where('month', '==', m)))
+      if (snap.metadata?.fromCache || snap.size > 0) continue
+      const prev = addMonths(y, m, -1)
+      for (const t of templates) {
+        if (!t.active) continue
+        for (const occ of occurrencesIn(t, y, m)) {
+          const id = instanceId(t.key, y, m, occ.seq)
+          let amount = effectiveAmount(t)
+          let estimated = false
+          if (t.type === 'Balance') {
+            estimated = true // never recorded, so never presented as recorded
+            const prevId = instanceId(t.key, prev.y, prev.m)
+            const before = made.get(prevId) || byId.get(prevId)
+            if (before) {
+              amount = before.amount   // an overdrawn account stays overdrawn
+              if (accountKindOf(t) === 'savings') amount += paidContribution(prev.y, prev.m)
+            }
+          }
+          const data = newRow(t, y, m, occ, occ.seq, amount, estimated)
+          made.set(id, data)
+          ops.push((b) => b.set(doc(db, 'instances', id), data))
+        }
+      }
+    }
+    if (ops.length) await commitAll(ops)
+  }, [templates, byId, effectiveAmount, paidContribution])
+
+  const MAX_BACKFILL = 3
+  const backfilledFor = useRef(null)
+  useEffect(() => {
+    if (!ready) return
+    const t = todayParts()
+    const k = `${t.y}-${t.m}`
+    if (backfilledFor.current === k) return
+    backfilledFor.current = k
+    // A gap longer than a season is more likely a wrong clock than a break, and
+    // rows written for it cannot be undone: leave it as it is.
+    const months = gapMonths(stored, t)
+    if (months.length && months.length <= MAX_BACKFILL) backfillMonths(months).catch((e) => console.error('back-fill failed', e))
+  }, [ready, stored, backfillMonths])
+
+  // ---- auto-mark autopay bills once their date passes ---------------------
+  // This month's, and the month just ended's. Older months are left on purpose:
+  // mass-marking history would erase the signal that something never actually
+  // went through. They surface in the missed-bills banner instead.
   useEffect(() => {
     if (!ready || !prefs.autoMarkAutopay) return
     const t = todayParts()
@@ -321,35 +397,85 @@ export function DataProvider({ children }) {
   // userOverride records that a human decided an amount, due day or paid mark,
   // so the autopay sweeper and template edits never fight the user. Undo puts
   // back both the paid mark and the flag as they were.
+  // What a paid tick did to an interval bill's nextDue, by row, for this session:
+  // { after: the nextDue it wrote, back: the exact way to put the old one back }.
+  // Un-ticking the same row restores from here. Nothing about it is stored.
+  const tickLog = useRef(new Map())
+
+  // The nextDue change that marking a row paid or unpaid carries, with its exact
+  // inverse, or null. Ticking only moves nextDue forward. Un-ticking puts back
+  // what this session's tick wrote, and only while nextDue is still that.
+  const moveNextDue = useCallback((inst, paid) => {
+    const t = templateFor(inst.templateKey)
+    if (!t || !isIntervalFreq(t.frequency)) return null
+    let patch = null
+    if (paid) {
+      const to = advanceNextDue(t, inst.year, inst.month)
+      if (to) patch = { nextDue: to }
+    } else {
+      const e = tickLog.current.get(inst.id)
+      if (e && sameMonth(t.nextDue, e.after)) patch = e.back
+    }
+    return patch ? { t, patch, back: restoreOf(t, ['nextDue']) } : null
+  }, [templateFor])
+
+  // Writes a row's change together with its bill's nextDue change in one batch,
+  // and returns the undo that reverses both.
+  const writeWithMove = useCallback(async (inst, rowPatch, rowBack, paid, move) => {
+    await commitAll([
+      (b) => b.update(doc(db, 'instances', inst.id), rowPatch),
+      (b) => b.update(doc(db, 'templates', move.t.id), move.patch),
+    ])
+    if (paid) tickLog.current.set(inst.id, { after: move.patch.nextDue, back: move.back })
+    else tickLog.current.delete(inst.id)
+    return async () => {
+      await commitAll([
+        (b) => b.update(doc(db, 'instances', inst.id), rowBack),
+        (b) => b.update(doc(db, 'templates', move.t.id), move.back),
+      ])
+      if (paid) tickLog.current.delete(inst.id)
+      else tickLog.current.set(inst.id, { after: move.t.nextDue, back: move.patch })
+    }
+  }, [])
+
   const setPaid = useCallback(async (inst, paid) => {
-    await updateDoc(doc(db, 'instances', inst.id), { paid, userOverride: true })
-    setUndoAction({
-      label: `${paid ? 'Marked paid' : 'Marked unpaid'}: ${inst.name}`,
-      at: Date.now(),
-      undo: () => updateDoc(doc(db, 'instances', inst.id), restoreOf(inst, ['paid', 'userOverride'])),
-    })
+    const label = `${paid ? 'Marked paid' : 'Marked unpaid'}: ${inst.name}`
+    const rowBack = restoreOf(inst, ['paid', 'userOverride'])
     // Interval bills advance their own schedule: record this payment and the
     // next occurrence moves forward by the interval.
-    const t = templateFor(inst.templateKey)
-    if (paid && t && isIntervalFreq(t.frequency)) {
-      const next = advanceNextDue(t, inst.year, inst.month)
-      if (next) await updateDoc(doc(db, 'templates', t.id), { nextDue: next })
+    const move = moveNextDue(inst, paid)
+    if (!move) {
+      await updateDoc(doc(db, 'instances', inst.id), { paid, userOverride: true })
+      tickLog.current.delete(inst.id)
+      setUndoAction({ label, at: Date.now(), undo: () => updateDoc(doc(db, 'instances', inst.id), rowBack) })
+      return
     }
-  }, [templateFor])
+    const undo = await writeWithMove(inst, { paid, userOverride: true }, rowBack, paid, move)
+    setUndoAction({ label, at: Date.now(), undo })
+  }, [moveNextDue, writeWithMove])
 
   const updateInstance = useCallback(async (inst, fields) => {
     // Only what differs is written; a save with nothing different writes nothing.
     // The override flag is set only when an amount, due day or paid mark changed.
     const next = planInstanceEdit(inst, fields)
     if (!Object.keys(next).length) return
-    const before = restoreOf(inst, Object.keys(next))
-    await updateDoc(doc(db, 'instances', inst.id), next)
-    setUndoAction({
-      label: `Edited ${inst.name}`,
-      at: Date.now(),
-      undo: () => updateDoc(doc(db, 'instances', inst.id), before),
-    })
-  }, [])
+    // What a field held is what the document stores, not how the row reads.
+    const before = restoreOf(byId.get(inst.id) || inst, Object.keys(next))
+    // The sheet's Paid toggle moves an interval bill's nextDue like a tap does.
+    const move = 'paid' in next ? moveNextDue(inst, next.paid) : null
+    if (!move) {
+      if ('paid' in next) tickLog.current.delete(inst.id)
+      await updateDoc(doc(db, 'instances', inst.id), next)
+      setUndoAction({
+        label: `Edited ${inst.name}`,
+        at: Date.now(),
+        undo: () => updateDoc(doc(db, 'instances', inst.id), before),
+      })
+      return
+    }
+    const undo = await writeWithMove(inst, next, before, next.paid, move)
+    setUndoAction({ label: `Edited ${inst.name}`, at: Date.now(), undo })
+  }, [byId, moveNextDue, writeWithMove])
 
   // A one-off entry against a bill in a specific month: an extra charge, or a
   // credit (negative expense) like an insurance refund.
@@ -387,14 +513,14 @@ export function DataProvider({ children }) {
     await updateDoc(doc(db, 'templates', t.id), changed)
 
     const ops = []
-    const affected = instances.filter((i) =>
+    const affected = stored.filter((i) =>
       i.templateKey === t.key && !i.paid && !isAdhoc(i.id) &&
       cmpMonth(i.year, i.month, today.y, today.m) >= 0)
 
     // The figures the app itself could have put in a row of this bill: the
     // template's own, its history-based one, and (only when the template has no
     // figure, so rows were filled from history) any earlier month's actual.
-    const pastRows = t.amount ? [] : instances.filter((i) =>
+    const pastRows = t.amount ? [] : stored.filter((i) =>
       i.templateKey === t.key && cmpMonth(i.year, i.month, today.y, today.m) <= 0)
     const appFigures = (i) => [signed(t.type, t.amount), signed(t.type, effectiveAmount(t)), ...earlierFigures(i, pastRows)]
 
@@ -429,13 +555,51 @@ export function DataProvider({ children }) {
       })
       return
     } else {
+      // A schedule change takes away the future rows the new schedule no longer
+      // wants, but only those the app filled in itself (same rule as going
+      // dormant). A row with the owner's figure, a note, a paid mark or an
+      // override stays. The current month is never touched.
+      const stale = scheduleChanged(t, changed)
+        ? staleScheduleRows({ ...t, ...changed }, stored, today,
+          (i) => ('amount' in changed ? [...appFigures(i), changed.amount] : appFigures(i)))
+        : { removable: [], kept: 0 }
+      const gone = new Set(stale.removable.map((i) => i.id))
+      const patched = []
+      for (const i of stale.removable) ops.push((b) => b.delete(doc(db, 'instances', i.id)))
       for (const i of affected) {
+        if (gone.has(i.id)) continue
         const patch = billRowPatch(t, changed, i, appFigures(i))
-        if (Object.keys(patch).length) ops.push((b) => b.update(doc(db, 'instances', i.id), patch))
+        if (Object.keys(patch).length) {
+          ops.push((b) => b.update(doc(db, 'instances', i.id), patch))
+          patched.push([i, patch])
+        }
       }
+      if (ops.length) await commitAll(ops)
+      if (stale.removable.length) {
+        const n = stale.removable.length
+        setUndoAction({
+          label: `Saved ${t.name}: removed ${n} future ${n === 1 ? 'row' : 'rows'} it no longer applies to${stale.kept ? ` (kept ${stale.kept} edited)` : ''}`,
+          at: Date.now(),
+          undo: async () => {
+            // Rows the new schedule made since the save (this month's extra dates)
+            // go too, when the app filled them in and nobody has touched them.
+            const had = new Set(stored.filter((i) => i.templateKey === t.key).map((i) => i.id))
+            const now = await getDocs(query(collection(db, 'instances'), where('templateKey', '==', t.key)))
+            const added = now.docs.map((d) => ({ id: d.id, ...d.data() }))
+              .filter((i) => !had.has(i.id) && dormantRemovable(i, [...appFigures(i), ...('amount' in changed ? [changed.amount] : [])]))
+            return commitAll([
+              ...added.map((i) => (b) => b.delete(doc(db, 'instances', i.id))),
+              ...stale.removable.map((i) => (b) => b.set(doc(db, 'instances', i.id), withoutId(i))),
+              ...patched.map(([i, patch]) => (b) => b.update(doc(db, 'instances', i.id), restoreOf(i, Object.keys(patch)))),
+              (b) => b.update(doc(db, 'templates', t.id), restoreOf(t, Object.keys(changed))),
+            ])
+          },
+        })
+      }
+      return
     }
     if (ops.length) await commitAll(ops)
-  }, [instances, effectiveAmount, clearUndo])
+  }, [stored, effectiveAmount, clearUndo])
 
   const addTemplate = useCallback(async (fields) => {
     clearUndo()
@@ -495,10 +659,11 @@ export function DataProvider({ children }) {
     return setDoc(doc(db, 'settings', 'prefs'), fields, { merge: true })
   }, [clearUndo])
   const deleteInstance = useCallback(async (inst) => {
+    const doc0 = byId.get(inst.id) || inst // the stored document, so Undo puts back exactly that
     await deleteDoc(doc(db, 'instances', inst.id))
     setUndoAction({ label: `Deleted: ${inst.name}`, at: Date.now(),
-      undo: () => setDoc(doc(db, 'instances', inst.id), withoutId(inst)) })
-  }, [])
+      undo: () => setDoc(doc(db, 'instances', inst.id), withoutId(doc0)) })
+  }, [byId])
   const signOut = () => fbSignOut(auth)
 
   const value = useMemo(() => ({
@@ -507,9 +672,9 @@ export function DataProvider({ children }) {
     missions: missions || [], plan, prefs, templateFor, needsReview, categorySignature,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     setDormant, saveProperty, savePlan, savePrefs, deleteInstance, signOut,
-    addMission, saveMission, deleteMission,
+    addMission, saveMission, deleteMission, effectiveAmount,
     undoAction, clearUndo,
-  }), [user, ready, error, templates, instances, properties, missions, plan, prefs, categorySignature,
+  }), [effectiveAmount, user, ready, error, templates, instances, properties, missions, plan, prefs, categorySignature,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     setDormant, templateFor, needsReview, addMission, saveMission, deleteMission,
     undoAction, clearUndo])

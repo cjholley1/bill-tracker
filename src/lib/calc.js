@@ -1,6 +1,7 @@
 import { PROPERTY_CATEGORIES } from './status'
 import { sumCents } from './money'
-import { trailingMonths, monthKey, cmpMonth } from './dates'
+import { trailingMonths, monthKey, cmpMonth, addMonths } from './dates'
+import { occurrencesIn, instanceId, isAdhoc } from './frequency'
 
 export const forMonth = (instances, y, m) =>
   instances.filter((i) => i.year === y && i.month === m)
@@ -104,4 +105,48 @@ export function needsAmountList(templates, { effectiveAmount, lastYm, nowYm }) {
     const last = lastYm(t.key)
     return !(last != null && nowYm - last > REVIEW_STALE_MONTHS)
   })
+}
+
+/**
+ * Whole months, before this one, that have no rows at all and sit after the
+ * latest earlier month that does: the months the app was never opened in. At
+ * most `max`, the ones nearest today, oldest first. A month holding any row,
+ * and anything before the first record, is never listed.
+ */
+export function gapMonths(instances, today, max = 12) {
+  const now = today.y * 12 + today.m
+  let latest = -Infinity
+  for (const i of instances) {
+    const k = i.year * 12 + i.month
+    if (k < now && k > latest) latest = k
+  }
+  if (latest === -Infinity) return [] // nothing recorded yet: nothing to fill between
+  const out = []
+  for (let k = now - 1; k > latest; k--) out.unshift(addMonths(today.y, today.m, k - now))
+  return out.slice(-max)
+}
+
+/**
+ * The next month's rows for the alerts on the current month. A bill due on the
+ * 1st-3rd has to count on the 29th-31st, but next month's rows only exist once
+ * that month is opened. For a bill with no row there yet, stand in the row the
+ * schedule would create (same day, `amountOf` its figure); nothing is written.
+ */
+export function nextMonthRows(instances, templates, today, amountOf) {
+  const { y, m } = addMonths(today.y, today.m, 1)
+  const have = forMonth(instances, y, m)
+  const hasRow = new Set(have.filter((i) => !isAdhoc(i.id)).map((i) => i.templateKey))
+  const stood = []
+  for (const t of templates) {
+    if (!t.active || t.type !== 'Expense' || hasRow.has(t.key)) continue
+    const amt = Math.abs(amountOf(t))
+    if (!amt) continue
+    for (const occ of occurrencesIn(t, y, m)) {
+      if (occ.day == null) continue
+      stood.push({ id: instanceId(t.key, y, m, occ.seq), templateKey: t.key, year: y, month: m,
+        name: t.name, category: t.category, type: 'Expense', dueDay: occ.day, amount: -amt,
+        autopay: !!t.autopay, paid: false, notes: '' })
+    }
+  }
+  return [...have, ...stood]
 }

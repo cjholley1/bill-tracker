@@ -3,7 +3,7 @@ import { useData } from '../lib/DataContext'
 import { useToday } from '../lib/useToday'
 import { cmpMonth, addMonths, MONTHS_FULL, MONTHS } from '../lib/dates'
 import { fmt, fmtSigned, fmtExact, isNegative, sumCents, parseAmount, amountProblem, amountText } from '../lib/money'
-import { forMonth, monthTotals, billProgress, missedBills } from '../lib/calc'
+import { forMonth, monthTotals, billProgress, missedBills, nextMonthRows } from '../lib/calc'
 import { displayStatus, CATEGORY_ORDER, CATEGORY_EMOJI, GROUP_CATEGORIES } from '../lib/status'
 import { occurrencesIn, nextDueAfter } from '../lib/frequency'
 import { BillCard, NotDueCard } from '../components/BillCard'
@@ -13,7 +13,7 @@ import { Card, Chip, MonthNav, AmountEditor } from '../components/ui'
 const VIEW_KEY = 'bt.monthView'
 
 export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
-  const { instances, templates, setPaid, updateInstance, needsReview } = useData()
+  const { instances, templates, setPaid, updateInstance, needsReview, effectiveAmount } = useData()
   const today = useToday()
   const { y, m } = ym
   const [editing, setEditing] = useState(null)
@@ -37,15 +37,26 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
     return map
   }, [monthList, y, m, today])
 
+  // On the current month the last days see the first days of the next one: its
+  // bills due within 3 days count in the due-soon chip and the bank total, whether
+  // or not that month has been opened (see nextMonthRows). Read-only.
+  const ahead = useMemo(() => {
+    if (!isCurrent) return []
+    const next = addMonths(today.y, today.m, 1)
+    return nextMonthRows(instances, templates, today, effectiveAmount)
+      .map((i) => ({ i, s: displayStatus(i, next.y, next.m, today) }))
+  }, [isCurrent, instances, templates, today, effectiveAmount])
+
   const alerts = useMemo(() => {
     const of = (s) => monthList.filter((i) => statuses.get(i.id) === s)
+    const aheadOf = (s) => ahead.filter((a) => a.s === s).map((a) => a.i)
     return {
-      overdue: of('overdue'), dueSoon: of('due-soon'),
+      overdue: of('overdue'), dueSoon: [...of('due-soon'), ...aheadOf('due-soon')],
       // only debits actually coming up; a date that already passed is not "within 3 days"
-      bankTotal: sumCents(of('autopay-soon').map((i) => Math.abs(i.amount))),
+      bankTotal: sumCents([...of('autopay-soon'), ...aheadOf('autopay-soon')].map((i) => Math.abs(i.amount))),
       confirm: of('autopay-late'),
     }
-  }, [monthList, statuses])
+  }, [monthList, statuses, ahead])
 
   // Bills the schedule says aren't due this month -- the old spreadsheet's
   // green $0 fill-forward cells, kept visible so nothing feels lost.

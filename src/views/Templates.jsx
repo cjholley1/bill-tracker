@@ -4,7 +4,7 @@ import { ordinalDay, MONTHS, MONTHS_FULL } from '../lib/dates'
 import { useToday } from '../lib/useToday'
 import { fmt, parseAmount, amountProblem, amountText } from '../lib/money'
 import { CATEGORY_ORDER, CATEGORY_EMOJI } from '../lib/status'
-import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO } from '../lib/frequency'
+import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO, twiceMonthlyProblem } from '../lib/frequency'
 import { accountKindOf, currentValueUse, overrideMonthly } from '../lib/projections'
 import { signedAsTyped } from '../lib/writeGuards'
 import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from '../components/ui'
@@ -171,11 +171,15 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
   const needsNextDue = isIntervalFreq(freq) || freq === 'manual'
   const needsTwoDays = freq === 'semimonthly'
   const hidesDueDay = freq === 'oneoff'
+  // A twice-a-month bill needs two different days; saving it any other way used
+  // to put two rows on one date.
+  const twoDayProblem = needsTwoDays ? twiceMonthlyProblem(parseInt(form.dueDay, 10), parseInt(form.dueDay2, 10)) : null
 
   // The form shows a size; only a transfer or a balance can go either way.
   const allowNegative = signedAsTyped(form.type)
 
   const save = async () => {
+    if (twoDayProblem) return
     // Text an amount field could not read is never saved as 0 or as a shorter
     // number. The field says what is wrong; the sheet stays open.
     if (amountProblem(form.amount, { allowNegative }) || amountProblem(form.currentOverride, { allowNegative: true })) return
@@ -312,7 +316,8 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
       </div>
       {needsTwoDays && (
         <Field label="Second day (1-31)">
-          <TextInput inputMode="numeric" value={form.dueDay2} onChange={(e) => set('dueDay2', e.target.value)} placeholder="15" />
+          <TextInput inputMode="numeric" value={form.dueDay2} onChange={(e) => set('dueDay2', e.target.value)} placeholder="e.g. 15" />
+          {twoDayProblem && <p role="alert" className="mt-1 text-xs font-bold text-amber-300">{twoDayProblem}</p>}
         </Field>
       )}
 
@@ -384,7 +389,7 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
 
       <div className="flex gap-3">
         <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
-        <Btn className="flex-1" onClick={save}>{isNew ? 'Create' : 'Save'}</Btn>
+        <Btn className="flex-1" disabled={!!twoDayProblem} onClick={save}>{isNew ? 'Create' : 'Save'}</Btn>
       </div>
     </Sheet>
   )

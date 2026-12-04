@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { monthTotals, billProgress, needsAmountList, propertyStats } from './calc.js'
+import { monthTotals, billProgress, needsAmountList, propertyStats, gapMonths, nextMonthRows } from './calc.js'
+import { displayStatus } from './status.js'
 
 const bill = (name, amount, extra = {}) => ({ name, type: 'Expense', amount, paid: false, ...extra })
 
@@ -99,5 +100,77 @@ describe('property cash flow counts only rent ticked received', () => {
   it('a placeholder $0 row is not an unreceived rent', () => {
     const s = propertyStats([{ type: 'Income', category: 'UNIT-D', amount: 0, paid: false, year: 2026, month: 5 }], 'UNIT-D', today)
     expect(s.unreceivedMonths).toBe(0)
+  })
+})
+
+describe('S17: the last days of a month see the first days of the next', () => {
+  const today = { y: 2026, m: 12, day: 30 }
+  const tpl = (key, o = {}) => ({ key, name: key, active: true, type: 'Expense', frequency: 'monthly', ...o })
+  const amountOf = (t) => t.amount || 0
+  // what the current month's chips count: statuses of the next month's rows
+  const soon = (rows) => rows.map((i) => [i.templateKey, displayStatus(i, 2027, 1, today)])
+    .filter(([, s]) => s === 'due-soon' || s === 'autopay-soon')
+
+  it('bills due within 3 days count even though January has no rows yet (Dec 30: the 1st and 2nd)', () => {
+    const templates = [
+      tpl('mortgage', { dueDay: 1, autopay: true, amount: 1200 }),
+      tpl('water', { dueDay: 2, amount: 60 }),
+      tpl('phone', { dueDay: 3, autopay: true, amount: 80 }), // four days out: not yet
+      tpl('cable', { dueDay: 4, amount: 90 }),
+      tpl('gym', { dueDay: null, amount: 30 }),     // no day: never
+      tpl('empty', { dueDay: 1, amount: 0 }),       // no figure: nothing to count
+      tpl('old', { dueDay: 1, amount: 50, active: false }),
+    ]
+    expect(soon(nextMonthRows([], templates, today, amountOf)).sort())
+      .toEqual([['mortgage', 'autopay-soon'], ['water', 'due-soon']].sort())
+  })
+  it('rows that already exist are used as stored, and a bill with a row is not counted twice', () => {
+    const templates = [tpl('mortgage', { dueDay: 1, autopay: true, amount: 1200 })]
+    const stored = [{ id: 'mortgage_2027-01', templateKey: 'mortgage', year: 2027, month: 1, type: 'Expense',
+      dueDay: 2, amount: -1250, autopay: true, paid: false }]
+    const rows = nextMonthRows(stored, templates, today, amountOf)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].amount).toBe(-1250)
+    expect(soon(rows)).toEqual([['mortgage', 'autopay-soon']])
+  })
+  it('a paid row is not an alert, and a day-30 bill is not near on the 1st of the month before', () => {
+    const paid = [{ id: 'a_2027-01', templateKey: 'a', year: 2027, month: 1, type: 'Expense', dueDay: 1, amount: -5, paid: true }]
+    expect(soon(nextMonthRows(paid, [], today, amountOf))).toEqual([])
+    expect(soon(nextMonthRows([], [tpl('late', { dueDay: 30, amount: 9 })], { y: 2026, m: 12, day: 1 }, amountOf))).toEqual([])
+  })
+  it('crosses the year end and handles a short month', () => {
+    const feb = { y: 2027, m: 1, day: 31 }
+    const rows = nextMonthRows([], [tpl('rent', { dueDay: 1, amount: 900 }), tpl('late', { dueDay: 31, amount: 9 })], feb, amountOf)
+    expect(rows.map((r) => [r.templateKey, r.month, r.dueDay])).toEqual([['rent', 2, 1], ['late', 2, 28]])
+    expect(rows.map((r) => displayStatus(r, 2027, 2, feb))).toEqual(['due-soon', 'upcoming'])
+  })
+})
+
+describe('C1: months the app was never opened in', () => {
+  const today = { y: 2027, m: 2, day: 2 }
+  const rowsIn = (...ym) => ym.map(([y, m], k) => ({ id: `r${k}`, year: y, month: m }))
+  it('a skipped month between the latest earlier month with rows and now is listed', () => {
+    expect(gapMonths(rowsIn([2026, 11], [2026, 12]), today)).toEqual([{ y: 2027, m: 1 }])
+  })
+  it('no gap, no list: the last month has rows, or the current month already does', () => {
+    expect(gapMonths(rowsIn([2026, 12], [2027, 1]), today)).toEqual([])
+    expect(gapMonths(rowsIn([2026, 12], [2027, 1], [2027, 2]), today)).toEqual([])
+    expect(gapMonths([], today)).toEqual([])
+  })
+  it('a month with any row, even a single one-off, is not listed; months before the first record are not either', () => {
+    expect(gapMonths(rowsIn([2026, 9], [2026, 12]), { y: 2027, m: 3, day: 1 })).toEqual([{ y: 2027, m: 1 }, { y: 2027, m: 2 }])
+    expect(gapMonths(rowsIn([2026, 12]), { y: 2027, m: 1, day: 5 })).toEqual([])
+  })
+  it('rows already stored beyond today do not hide the gap before it', () => {
+    expect(gapMonths(rowsIn([2026, 12], [2027, 4]), today)).toEqual([{ y: 2027, m: 1 }])
+  })
+  it('at most twelve, the ones nearest today, oldest first', () => {
+    const g = gapMonths(rowsIn([2024, 1]), { y: 2027, m: 2, day: 2 })
+    expect(g).toHaveLength(12)
+    expect(g[0]).toEqual({ y: 2026, m: 2 })
+    expect(g[11]).toEqual({ y: 2027, m: 1 })
+  })
+  it('crosses the year end', () => {
+    expect(gapMonths(rowsIn([2026, 10]), { y: 2027, m: 1, day: 9 })).toEqual([{ y: 2026, m: 11 }, { y: 2026, m: 12 }])
   })
 })
