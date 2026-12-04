@@ -1,7 +1,7 @@
 // Writes the household's own category groups into the PRIVATE database, at
 // settings/categories. DRY RUN unless you pass --apply.
 //
-//   IMPORT_EMAIL=you@example.com IMPORT_PASSWORD=yourpassword node tools/set_categories.mjs
+//   IMPORT_EMAIL=you@example.com node tools/set_categories.mjs      (asks for the password at a hidden prompt)
 //   ... same, plus --apply                                   <- the only thing that writes
 //
 // The groups are read from private/categories.json (gitignored), shaped like:
@@ -18,6 +18,7 @@ import { getAuth, signInWithEmailAndPassword } from 'firebase/auth'
 import { getFirestore, doc, getDoc, setDoc } from 'firebase/firestore'
 import { firebaseConfig, isConfigured } from '../src/firebaseConfig.js'
 import { resolveGroups } from '../src/lib/status.js'
+import { getLogin } from './prompt.mjs'
 
 const KNOWN = ['--apply', '--help', '-h']
 const argv = process.argv.slice(2)
@@ -44,9 +45,7 @@ if (!Array.isArray(wanted.groups) || groups.length !== wanted.groups.length) {
   process.exit(1)
 }
 
-const email = process.env.IMPORT_EMAIL
-const password = process.env.IMPORT_PASSWORD
-if (!email || !password) { console.error('Set IMPORT_EMAIL and IMPORT_PASSWORD (your app login).'); process.exit(1) }
+const { email, password } = await getLogin()
 
 const app = initializeApp(firebaseConfig)
 const db = getFirestore(app)

@@ -36,8 +36,12 @@ times over.
 From the repo folder, with the seed files present in `seed/`:
 
 ```bash
-IMPORT_EMAIL=you@example.com IMPORT_PASSWORD=yourpassword npm run import
+IMPORT_EMAIL=you@example.com npm run import
 ```
+
+It asks for your password at a hidden prompt. It is for a brand-new, empty
+project only: if the project already holds data it stops and writes nothing, and
+`npm run import -- --force` overrides that only at a terminal after you type a confirmation phrase, overwriting live rows with the spreadsheet's version (a copy is saved to `live/backups/` first, to put things back by hand; there is no restore tool).
 
 ## 6. Deploy
 Commit and push. GitHub Actions builds and publishes the app to GitHub Pages

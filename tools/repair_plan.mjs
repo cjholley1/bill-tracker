@@ -1,6 +1,6 @@
 // Repair planner for the LIVE data. DRY RUN unless you pass --apply.
 //
-//   IMPORT_EMAIL=you@example.com IMPORT_PASSWORD=yourpassword node tools/repair_plan.mjs
+//   IMPORT_EMAIL=you@example.com node tools/repair_plan.mjs      (asks for the password at a hidden prompt)
 //   ... same, plus --apply                                   <- the only thing that writes
 //
 // This runs against real money, so the default is always "look, don't touch":
@@ -24,6 +24,7 @@ import { getFirestore, collection, getDocs, doc, writeBatch } from 'firebase/fir
 import { firebaseConfig, isConfigured } from '../src/firebaseConfig.js'
 import { fmtCents } from '../src/lib/money.js'
 import { MONTHS, cmpMonth } from '../src/lib/dates.js'
+import { getLogin } from './prompt.mjs'
 
 // ---------------------------------------------------------------- arguments
 const KNOWN = ['--apply', '--fix-signs', '--help', '-h']
@@ -44,7 +45,7 @@ if (argv.includes('--help') || argv.includes('-h')) {
                                                are otherwise protected (paid /
                                                past month). Opt-in on purpose.
 
-  Env: IMPORT_EMAIL, IMPORT_PASSWORD (your app login).
+  Env: IMPORT_EMAIL (your app login email). The password is asked for at a hidden prompt.
 `)
   process.exit(0)
 }
@@ -55,12 +56,7 @@ if (!isConfigured) {
   console.error('src/firebaseConfig.js is not configured.')
   process.exit(1)
 }
-const email = process.env.IMPORT_EMAIL
-const password = process.env.IMPORT_PASSWORD
-if (!email || !password) {
-  console.error('Set IMPORT_EMAIL and IMPORT_PASSWORD (your app login).')
-  process.exit(1)
-}
+const { email, password } = await getLogin()
 
 // ------------------------------------------------------------------ helpers
 // Duplicated rather than imported: src/lib/frequency.js and DataContext.jsx use

@@ -1,64 +1,92 @@
-// One-time seed importer: uploads seed/*.json into Firestore.
+// First-time setup importer: uploads seed/*.json into an EMPTY Firestore project.
 // Run AFTER pasting your config into src/firebaseConfig.js and creating your
 // login user in the Firebase console:
 //
-//   IMPORT_EMAIL=you@example.com IMPORT_PASSWORD=yourpassword npm run import
+//   IMPORT_EMAIL=you@example.com npm run import
 //
-// Idempotent: doc IDs are deterministic, re-running overwrites the same docs.
+// It asks for your password at a hidden prompt (never on the command line).
+//
+// It REFUSES a project that already holds a document in templates, instances,
+// properties, missions or settings: the upload sets each seed document over the
+// live one with the same id, which would revert every row to the spreadsheet's
+// state (paid ticks, notes and typed amounts lost, deleted rows back). To start
+// over on purpose, run
+//
+//   npm run import -- --force
+//
+// at a terminal and type the confirmation phrase it shows (it includes the
+// number of rows that would be overwritten). A copy of every collection is saved
+// to live/backups/<date>-before-import/ first, and nothing is written if that
+// copy cannot be made (or would not be faithful). The copy is a safety net to put
+// things back from by hand or with help; there is no restore tool. There is no way
+// to force it from a script.
+//
+// The logic is in importer/run.mjs and src/lib/importGuard.js (both tested);
+// this file only connects them to Firebase and the terminal.
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { initializeApp } from 'firebase/app'
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth'
-import { getFirestore, doc, writeBatch } from 'firebase/firestore'
+import {
+  getFirestore, doc, writeBatch, collection, getCountFromServer, getDocs,
+} from 'firebase/firestore'
 import { firebaseConfig, isConfigured } from '../src/firebaseConfig.js'
+import { getLogin, hasTerminal, askLine, Cancelled } from '../tools/prompt.mjs'
+import { runImport } from './run.mjs'
+
+const args = process.argv.slice(2)
+if (args.includes('--help') || args.includes('-h')) {
+  console.log('Usage: IMPORT_EMAIL=you@example.com npm run import [-- --force]\n' +
+    'Imports seed/*.json into an empty project. Refuses a project that already holds data;\n' +
+    '--force (at a terminal, with a typed confirmation) overrides that, after saving a copy\n' +
+    'to live/backups/.\n\n' +
+    'The password is typed at a hidden prompt. If your terminal is left not showing what you\n' +
+    'type (for example after the process was killed), type "stty sane" and press Enter.')
+  process.exit(0)
+}
+const unknown = args.filter((a) => a !== '--force')
+if (unknown.length) {
+  console.error(`Unknown option: ${unknown.join(' ')}. Only --force is accepted.`)
+  process.exit(1)
+}
+const force = args.includes('--force')
 
 if (!isConfigured) {
   console.error('src/firebaseConfig.js still has placeholder values. Paste your Firebase config first.')
   process.exit(1)
 }
-const email = process.env.IMPORT_EMAIL
-const password = process.env.IMPORT_PASSWORD
-if (!email || !password) {
-  console.error('Set IMPORT_EMAIL and IMPORT_PASSWORD env vars (your app login).')
-  process.exit(1)
-}
 
 const read = (f) => JSON.parse(readFileSync(new URL(`../seed/${f}`, import.meta.url)))
-const templates = read('templates.json')
-const instances = read('instances.json')
-const properties = read('properties.json')
+const seed = { templates: read('templates.json'), instances: read('instances.json'), properties: read('properties.json') }
 
-const app = initializeApp(firebaseConfig)
-const db = getFirestore(app)
-await signInWithEmailAndPassword(getAuth(app), email, password)
-console.log(`Signed in as ${email}`)
+try {
+  const { email, password } = await getLogin()
+  const app = initializeApp(firebaseConfig)
+  const db = getFirestore(app)
+  await signInWithEmailAndPassword(getAuth(app), email, password)
+  console.log(`Signed in as ${email}`)
 
-const pad2 = (n) => String(n).padStart(2, '0')
-const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
-
-async function batchWrite(items, build) {
-  let batch = writeBatch(db), n = 0, total = 0
-  for (const item of items) {
-    const [ref, data] = build(item)
-    batch.set(ref, data)
-    if (++n === 450) { await batch.commit(); total += n; process.stdout.write(`  ${total}\r`); batch = writeBatch(db); n = 0 }
+  const backend = {
+    countCollection: async (name) => (await getCountFromServer(collection(db, name))).data().count,
+    readCollection: async (name) => (await getDocs(collection(db, name))).docs.map((d) => ({ id: d.id, data: d.data() })),
+    commit: async (name, entries) => {
+      const batch = writeBatch(db)
+      for (const { id, data } of entries) batch.set(doc(db, name, id), data)
+      await batch.commit()
+    },
   }
-  if (n) { await batch.commit(); total += n }
-  return total
+
+  const code = await runImport({
+    backend, seed, force,
+    interactive: hasTerminal(),
+    askPhrase: askLine,
+    backupRoot: fileURLToPath(new URL('../live/backups/', import.meta.url)),
+    io: { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) },
+    showProgress: Boolean(process.stdout.isTTY),
+  })
+  process.exit(code)
+} catch (err) {
+  if (err instanceof Cancelled) { console.error('Cancelled. Nothing was written.'); process.exit(130) }
+  console.error(`Import failed: ${err.code || err.message}`)
+  process.exit(1)
 }
-
-console.log('Uploading templates…')
-let count = await batchWrite(templates, (t) => [doc(db, 'templates', t.key), t])
-console.log(`  ${count} templates`)
-
-console.log('Uploading instances (this takes a minute)…')
-count = await batchWrite(instances, (i) => [
-  doc(db, 'instances', `${i.templateKey}_${i.year}-${pad2(i.month)}`), i,
-])
-console.log(`  ${count} instances`)
-
-console.log('Uploading properties…')
-count = await batchWrite(properties, (p) => [doc(db, 'properties', slug(p.name)), p])
-console.log(`  ${count} properties`)
-
-console.log('✅ Import complete.')
-process.exit(0)
