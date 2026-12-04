@@ -1,7 +1,7 @@
 import { isAdhoc, planMonth } from './frequency'
 import { cmpMonth, addMonths } from './dates'
-import { accountKindOf } from './projections'
-import { plainNumber, parseAmount } from './money'
+import { accountKindOf, midx } from './projections'
+import { plainNumber, parseAmount, amountProblem } from './money'
 
 // Expenses are stored negative, income/balances positive. Enforced at every
 // write so a single bad row can never flip a month's net again.
@@ -255,4 +255,92 @@ export function propertyChanges(p, form) {
   for (const k of PROPERTY_TEXT) if ((form[k] || '') !== (p[k] || '')) patch[k] = form[k] || ''
   if (!!form.isRental !== !!p.isRental) patch.isRental = !!form.isRental
   return { patch, unreadable }
+}
+
+// ------------------------------------------------------------------ missions
+
+// What the mission sheet may save, and why not when it may not. `form` is the
+// sheet's own state (description, targetAmount text, year, month); `g` is the
+// stored mission when editing, null for a new one.
+//   * A new mission needs a name, a target above zero, and a month that has not
+//     passed (it would be settled the moment it was saved).
+//   * An existing mission is held to the same name and target, but a month
+//     already in the past is fine: it is that mission's own date, and an
+//     achieved or lapsed record must stay editable. A mission whose stored name
+//     is already blank is not blocked from other edits.
+// Returns { problems, fields }: problems is { description, amount, month } with
+// a code for each thing that is wrong; fields is what to write, only when
+// nothing is wrong. Re-dating a resolved mission into the present or future puts
+// it back in play (status active, ticked, no resolved time).
+export function planMissionSave(form, today, g = null) {
+  const problems = {}
+  const name = String(form.description ?? '').trim()
+  if (!name && (!g || String(g.description ?? '').trim())) problems.description = 'blank'
+
+  const raw = String(form.targetAmount ?? '')
+  const bad = amountProblem(raw)
+  const target = parseAmount(raw)
+  if (bad) problems.amount = bad
+  else if (target == null) problems.amount = 'blank'
+  else if (!(target > 0)) problems.amount = 'zero'
+
+  const year = Number(form.year), month = Number(form.month)
+  const past = cmpMonth(year, month, today.y, today.m) < 0
+  if (!g && past) problems.month = 'past'
+
+  if (Object.keys(problems).length) return { problems, fields: null }
+
+  const fields = { description: name, targetAmount: target, targetDate: { year, month } }
+  if (g) {
+    const moved = g.targetDate?.year !== year || g.targetDate?.month !== month
+    if (moved && (g.status || 'active') !== 'active' && !past) {
+      Object.assign(fields, { status: 'active', checked: true, resolvedAt: null })
+    }
+  }
+  return { problems, fields }
+}
+
+// Leaving the list of missions that count: an active or a lapsed one can be
+// dropped. It is unticked and stamped with when it was dropped.
+export const missionDropFields = (now) => ({ status: 'abandoned', checked: false, resolvedAt: now })
+export const canDropMission = (g) => ['active', 'lapsed'].includes(g.status || 'active')
+
+// Putting a dropped mission back in play. It counts again (ticked) only if its
+// month has not passed; a past-dated one comes back unticked, where the row
+// asks for a new date, rather than being settled by the app the moment it is
+// back.
+export const canRestoreMission = (g) => g.status === 'abandoned'
+export function missionRestoreFields(g, today) {
+  const past = !!g.targetDate && cmpMonth(g.targetDate.year, g.targetDate.month, today.y, today.m) < 0
+  return { status: 'active', checked: !past, resolvedAt: null }
+}
+
+// What the app does by itself to a mission whose month has passed: a ticked,
+// active one is settled to achieved or lapsed by comparing the savings balance
+// recorded at its month with its target, and unticked. With no balance on record
+// there is nothing to judge it on and it is left alone. `savingsAt(y, m)` gives
+// that balance or null. Returns what to write, or null when nothing happens.
+// The effect in DataContext writes exactly this; the Undo below is planned from
+// it, so the two cannot drift apart.
+export function missionSettlement(g, today, savingsAt, now) {
+  if (!(g.checked && g.status === 'active' && g.targetDate)) return null
+  if (midx(g.targetDate.year, g.targetDate.month) >= midx(today.y, today.m)) return null
+  const bal = savingsAt(g.targetDate.year, g.targetDate.month)
+  if (bal == null) return null
+  return { checked: false, status: bal >= g.targetAmount ? 'achieved' : 'lapsed', resolvedAt: now }
+}
+
+// Undo for a mission edit. `g` is the mission as stored, `fields` what the tap
+// writes. If the app will settle the mission as a result of that write (the
+// ticked, active, past-dated case above), Undo must put back what the app
+// writes too, or the mission stays settled. So: `keys` are the edited fields plus
+// checked, status and resolvedAt in that case, and Undo restores each exactly as
+// stored. `offer` is false only for a plain tick or untick that nothing settles:
+// the tap itself reverses it.
+export function missionEditUndo(g, fields, today, savingsAt) {
+  const keys = Object.keys(fields)
+  const settles = missionSettlement({ ...g, ...fields }, today, savingsAt, 0)
+  if (settles) for (const k of Object.keys(settles)) if (!keys.includes(k)) keys.push(k)
+  const plainTick = keys.length === 1 && keys[0] === 'checked'
+  return { offer: !plainTick, keys }
 }

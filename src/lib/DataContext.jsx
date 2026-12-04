@@ -7,7 +7,7 @@ import { occurrencesIn, planMonth, keptIds, withReadDays, advanceNextDue, instan
 import { accountKindOf, isContribution, midx } from './projections'
 import { configureCategories } from './status'
 import { needsAmountList, gapMonths } from './calc'
-import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId } from './writeGuards'
+import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -375,19 +375,10 @@ export function DataProvider({ children }) {
   useEffect(() => {
     if (!ready) return
     const t = todayParts()
-    const now = midx(t.y, t.m)
-    const due = missions.filter((g) =>
-      g.checked && g.status === 'active' && g.targetDate && midx(g.targetDate.year, g.targetDate.month) < now)
-    if (!due.length) return
     const ops = []
-    for (const g of due) {
-      const bal = savingsAt(g.targetDate.year, g.targetDate.month)
-      if (bal == null) continue
-      ops.push((b) => b.update(doc(db, 'missions', g.id), {
-        checked: false,
-        status: bal >= g.targetAmount ? 'achieved' : 'lapsed',
-        resolvedAt: Date.now(),
-      }))
+    for (const g of missions) {
+      const settle = missionSettlement(g, t, savingsAt, Date.now())
+      if (settle) ops.push((b) => b.update(doc(db, 'missions', g.id), settle))
     }
     if (ops.length) commitAll(ops).catch((e) => console.error('mission resolve failed', e))
   }, [ready, missions, savingsAt])
@@ -618,30 +609,46 @@ export function DataProvider({ children }) {
   const setDormant = useCallback((t, dormant) => saveTemplate(t, { active: !dormant }), [saveTemplate])
 
   // --------------------------------------------------------------- missions
-  const addMission = useCallback(async (fields) => {
+  // The three mission writes below hand the write to the database and return
+  // its promise without waiting for the server: the sheet closes on that, so a
+  // slow or offline phone does not leave it open. The Undo toast is offered at
+  // once; Firestore applies an undo after the write it undoes.
+  const addMission = useCallback((fields) => {
     const id = `m${Date.now()}${Math.floor(Math.random() * 1e4)}`
-    await setDoc(doc(db, 'missions', id), {
+    const write = setDoc(doc(db, 'missions', id), {
       description: '', targetAmount: 0, targetDate: null, checked: true,
       status: 'active', createdAt: Date.now(), resolvedAt: null, ...fields,
     })
     setUndoAction({ label: `Added: ${fields.description || 'mission'}`, at: Date.now(),
       undo: () => deleteDoc(doc(db, 'missions', id)) })
-    return id
+    return write.then(() => id)
   }, [])
 
-  const saveMission = useCallback(async (g, fields) => {
-    const before = Object.fromEntries(Object.keys(fields).map((k) => [k, g[k] ?? null]))
-    await updateDoc(doc(db, 'missions', g.id), fields)
-    setUndoAction({ label: `Edited ${g.description}`, at: Date.now(),
-      undo: () => updateDoc(doc(db, 'missions', g.id), before) })
-  }, [])
+  const saveMission = useCallback((g, fields) => {
+    // Putting back what was there: a field the mission never had is removed
+    // again, not stored as null. When the edit leaves a ticked mission dated in
+    // the past, the effect above settles it a moment later; the Undo covers what
+    // it writes too (checked, status, resolvedAt), and a tick that will be
+    // settled at once offers Undo because there is no tick box left to tap.
+    const { offer, keys } = missionEditUndo(g, fields, todayParts(), savingsAt)
+    const before = restoreOf(g, keys)
+    const write = updateDoc(doc(db, 'missions', g.id), fields)
+    if (offer) {
+      setUndoAction({ label: `Edited ${g.description}`, at: Date.now(),
+        undo: () => updateDoc(doc(db, 'missions', g.id), before) })
+    } else {
+      clearUndo() // a tick undoes itself; a bar left up would belong to something else
+    }
+    return write
+  }, [clearUndo, savingsAt])
 
   // Delete is for mistakes. An achieved mission archives instead -- the record
   // of what actually got done is the payoff for the whole screen.
-  const deleteMission = useCallback(async (g) => {
-    await deleteDoc(doc(db, 'missions', g.id))
+  const deleteMission = useCallback((g) => {
+    const write = deleteDoc(doc(db, 'missions', g.id))
     setUndoAction({ label: `Deleted ${g.description}`, at: Date.now(),
       undo: () => setDoc(doc(db, 'missions', g.id), withoutId(g)) })
+    return write
   }, [])
 
   // These writes have no undo of their own. They retire any toast still up so

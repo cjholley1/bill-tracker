@@ -11,6 +11,7 @@ import {
   ITEM_NOUN, BASES, HORIZONS, MIN_MONTHS, BASIS_KEY, buildHistory, applyMissions, dotLabels, monthsUntil, midx,
 } from '../lib/projections'
 import { Card, Sheet, Field, TextInput, Btn, AmountEditor, Chip } from '../components/ui'
+import { planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields } from '../lib/writeGuards'
 
 const K = { basis: BASIS_KEY, horizon: 'bt.projHorizon', mode: 'bt.projMode' }
 const N = ITEM_NOUN
@@ -940,11 +941,15 @@ export function MissionSheet({ g, open, onClose, today }) {
   const [form, setForm] = useState(null)
   const [lastKey, setLastKey] = useState(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [tried, setTried] = useState(false)   // Save was pressed once: say what is missing
+  const handedOver = useRef(false)            // a write has gone to the database from this sheet
 
   const key = isNew ? 'new' : g?.id
   if (isOpen && key !== lastKey) {
     setLastKey(key)
     setConfirmDelete(false)
+    setTried(false)
+    handedOver.current = false
     setForm(isNew
       ? { description: '', targetAmount: '', year: today.y + 1, month: today.m }
       : { description: g.description || '', targetAmount: g.targetAmount ? Math.abs(g.targetAmount) : '',
@@ -959,25 +964,23 @@ export function MissionSheet({ g, open, onClose, today }) {
   const years = []
   for (let k = Math.min(form.year, today.y); k <= Math.max(form.year, today.y + 12); k++) years.push(k)
   const inPast = midx(Number(form.year), Number(form.month)) < midx(today.y, today.m)
+  const { problems, fields: toSave } = planMissionSave(form, today, g)
 
-  const save = async () => {
-    if (amountProblem(form.targetAmount)) return // the field says what is wrong; never saved as 0
-    // A mission with no target is not a mission: blank or zero is refused.
-    const target = Math.abs(parseAmount(String(form.targetAmount)) ?? 0)
-    if (!target) { set('noTarget', true); return }
-    const fields = {
-      description: form.description.trim() || 'Untitled',
-      targetAmount: target,
-      targetDate: { year: Number(form.year), month: Number(form.month) },
-    }
-    if (isNew) await addMission(fields)
-    else {
-      // Re-dating a resolved mission puts it back in play, as the spec asks.
-      const moved = g.targetDate?.year !== fields.targetDate.year || g.targetDate?.month !== fields.targetDate.month
-      const revive = moved && g.status !== 'active' && midx(fields.targetDate.year, fields.targetDate.month) >= midx(today.y, today.m)
-      await saveMission(g, revive ? { ...fields, status: 'active', checked: true, resolvedAt: null } : fields)
-    }
+  // Hand one write to the database and close. The sheet does not wait for the
+  // server: offline, that answer comes whenever the phone is back. A second
+  // tap on anything in this sheet is ignored once one write has gone, so
+  // nothing is written twice.
+  const hand = (write) => {
+    if (handedOver.current) return
+    handedOver.current = true
+    const failed = (e) => console.error('mission write failed', e)
+    try { Promise.resolve(write()).catch(failed) } catch (e) { failed(e) }
     onClose()
+  }
+
+  const save = () => {
+    if (!toSave) { setTried(true); return } // the sheet says what is wrong and stays open
+    hand(() => (isNew ? addMission(toSave) : saveMission(g, toSave)))
   }
 
   return (
@@ -985,12 +988,18 @@ export function MissionSheet({ g, open, onClose, today }) {
       <Field label="What is it">
         <TextInput value={form.description} onChange={(e) => set('description', e.target.value)}
           placeholder="e.g. Family trip abroad" />
+        {tried && problems.description && (
+          <p role="alert" className="mt-1 text-xs font-bold text-red-400">Give this {N.singular} a name.</p>
+        )}
       </Field>
 
       <Field label="Target amount">
-        <AmountEditor value={form.targetAmount} onCommit={(v) => setForm((f) => ({ ...f, targetAmount: v, noTarget: false }))} />
-        {form.noTarget && (
-          <p role="alert" className="mt-1 text-xs font-bold text-red-400">Enter the amount this mission needs.</p>
+        <AmountEditor value={form.targetAmount} onCommit={(v) => set('targetAmount', v)} />
+        {tried && problems.amount === 'blank' && (
+          <p role="alert" className="mt-1 text-xs font-bold text-red-400">Enter the amount this {N.singular} needs.</p>
+        )}
+        {tried && problems.amount === 'zero' && (
+          <p role="alert" className="mt-1 text-xs font-bold text-red-400">The amount has to be more than zero.</p>
         )}
       </Field>
 
@@ -1005,26 +1014,41 @@ export function MissionSheet({ g, open, onClose, today }) {
             {years.map((yy) => <option key={yy} value={yy}>{yy}</option>)}
           </select>
         </div>
-        {inPast && (
+        {problems.month === 'past' && (
+          <p role="alert" className="mt-2 text-xs font-bold text-red-400">
+            That month has already passed. Pick this month or later.
+          </p>
+        )}
+        {inPast && !isNew && (
           <p className="mt-2 text-xs font-bold text-amber-300">
-            {!isNew && g.status !== 'active'
-              ? `That month has already passed, so this ${N.singular} will stay ${g.status === 'achieved' ? 'achieved' : g.status === 'abandoned' ? 'dropped' : 'lapsed'}. Pick this month or later to put it back in play.`
+            {g.status !== 'active'
+              ? g.status === 'abandoned'
+                ? `That month has already passed. Saving the date keeps this ${N.singular} dropped. To bring it back, use the button below: it returns unticked, waiting for a new month.`
+                : `That month has already passed, so this ${N.singular} will stay ${g.status === 'achieved' ? 'achieved' : 'lapsed'}. Pick this month or later to put it back in play.`
               : `That month has already passed.`}
           </p>
         )}
       </Field>
 
-      {!isNew && g.status === 'active' && (
+      {!isNew && canDropMission(g) && (
         <Btn tone="dark" className="mb-3 w-full"
-          onClick={async () => { await saveMission(g, { status: 'abandoned', checked: false, resolvedAt: Date.now() }); onClose() }}>
+          onClick={() => hand(() => saveMission(g, missionDropFields(Date.now())))}>
           Drop this {N.singular}
+        </Btn>
+      )}
+      {!isNew && canRestoreMission(g) && (
+        <Btn tone="dark" className="mb-3 w-full"
+          onClick={() => hand(() => saveMission(g, missionRestoreFields(g, today)))}>
+          Put this {N.singular} back in play
         </Btn>
       )}
       {!isNew && g.status !== 'active' && (
         <p className="mb-3 rounded-xl bg-slate-800/60 px-4 py-3 text-xs text-slate-400">
           {g.status === 'achieved'
             ? 'Achieved — kept as a record of what actually got done. Move the date forward to run it again.'
-            : `Move the target date into the future to put this ${N.singular} back in play.`}
+            : g.status === 'abandoned'
+              ? `Dropped. Put it back in play above, or move the target date into the future.`
+              : `Move the target date into the future to put this ${N.singular} back in play, or drop it.`}
         </p>
       )}
 
@@ -1035,10 +1059,9 @@ export function MissionSheet({ g, open, onClose, today }) {
 
       {!isNew && (
         <button
-          onClick={async () => {
+          onClick={() => {
             if (!confirmDelete) { setConfirmDelete(true); return }
-            await deleteMission(g)
-            onClose()
+            hand(() => deleteMission(g))
           }}
           className={`mt-4 w-full py-2 text-sm font-bold ${confirmDelete ? 'rounded-xl bg-red-500/15 text-red-300' : 'text-red-400'}`}>
           {confirmDelete ? `Tap again to delete this ${N.singular}` : `Delete — for mistakes, not for finished ${N.plural}`}

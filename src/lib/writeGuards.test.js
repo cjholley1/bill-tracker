@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { parseAmount } from './money'
 import { initializeApp } from 'firebase/app'
 import { initializeFirestore, doc, writeBatch, connectFirestoreEmulator } from 'firebase/firestore'
-import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, propertyChanges } from './writeGuards'
+import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, propertyChanges,
+  planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields, missionSettlement, missionEditUndo } from './writeGuards'
 
 // Synthetic data only.
 const rent = { id: 'elm-street-rent', key: 'elm-street-rent', type: 'Expense', amount: -120, autopay: false,
@@ -419,6 +420,213 @@ describe('S9: the payload that restores a deleted document', () => {
     const ref = doc(db, 'missions', g.id)
     expect(() => writeBatch(db).set(ref, withoutId(g))).not.toThrow()
     expect(() => writeBatch(db).set(ref, { ...g, id: undefined })).toThrow(/undefined/)
+  })
+})
+
+describe('S52: what a mission sheet may save', () => {
+  const today = { y: 2026, m: 12, day: 3 }
+  const form = (o = {}) => ({ description: 'Roof fund', targetAmount: '5000', year: 2027, month: 6, ...o })
+
+  it('saves a complete new mission with trimmed name, numeric target and the date', () => {
+    const r = planMissionSave(form({ description: '  Roof fund ' }), today)
+    expect(r.problems).toEqual({})
+    expect(r.fields).toEqual({ description: 'Roof fund', targetAmount: 5000, targetDate: { year: 2027, month: 6 } })
+  })
+  it('refuses a blank or spaces-only description instead of saving "Untitled"', () => {
+    for (const d of ['', '   ']) {
+      const r = planMissionSave(form({ description: d }), today)
+      expect(r.problems.description).toBe('blank')
+      expect(r.fields).toBe(null)
+    }
+  })
+  it('refuses a blank target, a zero target, and text it cannot read', () => {
+    expect(planMissionSave(form({ targetAmount: '' }), today).problems.amount).toBe('blank')
+    expect(planMissionSave(form({ targetAmount: '   ' }), today).problems.amount).toBe('blank')
+    expect(planMissionSave(form({ targetAmount: '0' }), today).problems.amount).toBe('zero')
+    expect(planMissionSave(form({ targetAmount: '0.00' }), today).problems.amount).toBe('zero')
+    expect(planMissionSave(form({ targetAmount: '12abc' }), today).problems.amount).toBe('unreadable')
+    expect(planMissionSave(form({ targetAmount: '-5' }), today).problems.amount).toBe('negative')
+  })
+  it('refuses a new mission in a month before this one, but takes this month and later', () => {
+    expect(planMissionSave(form({ year: 2026, month: 11 }), today).problems.month).toBe('past')
+    expect(planMissionSave(form({ year: 2025, month: 12 }), today).problems.month).toBe('past')
+    expect(planMissionSave(form({ year: 2026, month: 12 }), today).problems).toEqual({})
+    expect(planMissionSave(form({ year: 2027, month: 1 }), today).problems).toEqual({})
+  })
+  it('names every problem at once', () => {
+    const r = planMissionSave({ description: '', targetAmount: '', year: 2026, month: 1 }, today)
+    expect(Object.keys(r.problems).sort()).toEqual(['amount', 'description', 'month'])
+  })
+
+  describe('editing one that already exists', () => {
+    const lapsed = { id: 'm1', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2026, month: 9 },
+      status: 'lapsed', checked: false, resolvedAt: 5 }
+    it('is not blocked from a change that leaves its past month alone', () => {
+      const r = planMissionSave(form({ description: 'Elm Street fence, new', targetAmount: '3500', year: 2026, month: 9 }), today, lapsed)
+      expect(r.problems).toEqual({})
+      expect(r.fields).toEqual({ description: 'Elm Street fence, new', targetAmount: 3500, targetDate: { year: 2026, month: 9 } })
+    })
+    it('still needs a name and a target above zero', () => {
+      const r = planMissionSave(form({ description: '', targetAmount: '0', year: 2026, month: 9 }), today, lapsed)
+      expect(r.problems).toEqual({ description: 'blank', amount: 'zero' })
+    })
+    it('a mission whose stored name is already blank can still be edited', () => {
+      const r = planMissionSave(form({ description: '', year: 2026, month: 9 }), today, { ...lapsed, description: '' })
+      expect(r.problems).toEqual({})
+      expect(r.fields.description).toBe('')
+    })
+    it('re-dating a resolved mission to this month or later puts it back in play; to a past month it does not', () => {
+      expect(planMissionSave(form({ year: 2027, month: 2 }), today, lapsed).fields)
+        .toMatchObject({ status: 'active', checked: true, resolvedAt: null })
+      expect(planMissionSave(form({ year: 2026, month: 12 }), today, lapsed).fields).toMatchObject({ status: 'active' })
+      expect('status' in planMissionSave(form({ year: 2026, month: 10 }), today, lapsed).fields).toBe(false)
+    })
+    it('leaves an active mission\'s status alone when it is moved', () => {
+      const active = { ...lapsed, status: 'active', checked: true, resolvedAt: null }
+      expect('status' in planMissionSave(form({ year: 2027, month: 2 }), today, active).fields).toBe(false)
+    })
+  })
+})
+
+describe('S50: dropping and restoring a mission', () => {
+  const today = { y: 2026, m: 12, day: 3 }
+  const m = (status, extra = {}) => ({ id: 'm', description: 'Elm Street fence', targetAmount: 3000,
+    targetDate: { year: 2027, month: 3 }, status, checked: status === 'active', resolvedAt: null, ...extra })
+
+  it('an active or a lapsed mission can be dropped; achieved and dropped ones cannot', () => {
+    expect(canDropMission(m('active'))).toBe(true)
+    expect(canDropMission(m('lapsed'))).toBe(true)
+    expect(canDropMission({ ...m('active'), status: undefined })).toBe(true)
+    expect(canDropMission(m('achieved'))).toBe(false)
+    expect(canDropMission(m('abandoned'))).toBe(false)
+  })
+  it('dropping unticks it and stamps when', () => {
+    expect(missionDropFields(1234)).toEqual({ status: 'abandoned', checked: false, resolvedAt: 1234 })
+  })
+  it('only a dropped mission can be restored', () => {
+    expect(canRestoreMission(m('abandoned'))).toBe(true)
+    for (const s of ['active', 'lapsed', 'achieved']) expect(canRestoreMission(m(s))).toBe(false)
+  })
+  it('restoring puts a future-dated mission back ticked, and a past-dated one back unticked', () => {
+    expect(missionRestoreFields(m('abandoned'), today)).toEqual({ status: 'active', checked: true, resolvedAt: null })
+    expect(missionRestoreFields(m('abandoned', { targetDate: { year: 2026, month: 12 } }), today).checked).toBe(true)
+    expect(missionRestoreFields(m('abandoned', { targetDate: { year: 2026, month: 3 } }), today))
+      .toEqual({ status: 'active', checked: false, resolvedAt: null })
+  })
+})
+
+describe('D18: which mission edits offer Undo, and what Undo puts back', () => {
+  const today = { y: 2026, m: 12, day: 3 }
+  const NOW = 1_800_000_000_000
+  // savings recorded: 4000 in 2026-06, nothing before. Missions dated earlier than that have no balance on record.
+  const savingsAt = (y, m) => (y * 12 + m >= 2026 * 12 + 6 ? 4000 : null)
+  const mk = (o = {}) => ({ id: 'g', description: 'Roof fund', targetAmount: 3000, status: 'active', checked: true,
+    resolvedAt: null, createdAt: 1, targetDate: { year: 2027, month: 6 }, ...o })
+
+  // What the database holds after a write, and after Undo's payload (a field the
+  // document never had is removed again, as restoreOf does).
+  const apply = (doc, patch) => ({ ...doc, ...patch })
+  const settled = (doc) => { const w = missionSettlement(doc, today, savingsAt, NOW); return w ? apply(doc, w) : doc }
+  const undone = (before, after, keys) => {
+    const out = { ...after }
+    for (const k of keys) { if (before[k] === undefined) delete out[k]; else out[k] = before[k] }
+    return out
+  }
+
+  describe('missionSettlement: what the app writes by itself', () => {
+    it('settles a ticked active mission whose month has passed, by the balance then', () => {
+      expect(missionSettlement(mk({ targetDate: { year: 2026, month: 8 } }), today, savingsAt, NOW))
+        .toEqual({ checked: false, status: 'achieved', resolvedAt: NOW })
+      expect(missionSettlement(mk({ targetDate: { year: 2026, month: 8 }, targetAmount: 5000 }), today, savingsAt, NOW))
+        .toEqual({ checked: false, status: 'lapsed', resolvedAt: NOW })
+    })
+    it('does nothing when unticked, not active, this month or later, undated, or with no balance on record', () => {
+      const past = { targetDate: { year: 2026, month: 8 } }
+      expect(missionSettlement(mk({ ...past, checked: false }), today, savingsAt, NOW)).toBeNull()
+      for (const status of ['achieved', 'lapsed', 'abandoned', undefined]) {
+        expect(missionSettlement(mk({ ...past, status }), today, savingsAt, NOW)).toBeNull()
+      }
+      expect(missionSettlement(mk({ targetDate: { year: 2026, month: 12 } }), today, savingsAt, NOW)).toBeNull()
+      expect(missionSettlement(mk({ targetDate: null }), today, savingsAt, NOW)).toBeNull()
+      expect(missionSettlement(mk({ targetDate: { year: 2026, month: 2 } }), today, savingsAt, NOW)).toBeNull()
+    })
+  })
+
+  describe('a tick or untick that a second tap can reverse offers no Undo', () => {
+    it('ticking or unticking a future-dated mission', () => {
+      expect(missionEditUndo(mk({ checked: false }), { checked: true }, today, savingsAt).offer).toBe(false)
+      expect(missionEditUndo(mk(), { checked: false }, today, savingsAt).offer).toBe(false)
+    })
+    it('ticking a past-dated mission the app has no balance to judge (it stays, tick box and all)', () => {
+      const g = mk({ checked: false, targetDate: { year: 2026, month: 2 } })
+      expect(missionEditUndo(g, { checked: true }, today, savingsAt).offer).toBe(false)
+    })
+    it('unticking a past-dated mission', () => {
+      const g = mk({ checked: true, targetDate: { year: 2026, month: 2 } })
+      expect(missionEditUndo(g, { checked: false }, today, savingsAt).offer).toBe(false)
+    })
+  })
+
+  describe('case A: ticking a past-dated, unticked, active mission that the app settles at once', () => {
+    const g = mk({ checked: false, targetDate: { year: 2026, month: 8 } })
+    it('offers Undo, and it covers what the app writes', () => {
+      const u = missionEditUndo(g, { checked: true }, today, savingsAt)
+      expect(u.offer).toBe(true)
+      expect([...u.keys].sort()).toEqual(['checked', 'resolvedAt', 'status'])
+    })
+    it('Undo leaves the document exactly as it was, and nothing settles it again', () => {
+      const u = missionEditUndo(g, { checked: true }, today, savingsAt)
+      const after = settled(apply(g, { checked: true }))
+      expect(after.status).toBe('achieved')
+      const back = undone(g, after, u.keys)
+      expect(back).toEqual(g)
+      expect(missionSettlement(back, today, savingsAt, NOW)).toBeNull()
+    })
+    it('a document that never had resolvedAt gets it removed again, not stored as null', () => {
+      const bare = mk({ checked: false, targetDate: { year: 2026, month: 8 } }); delete bare.resolvedAt
+      const u = missionEditUndo(bare, { checked: true }, today, savingsAt)
+      const back = undone(bare, settled(apply(bare, { checked: true })), u.keys)
+      expect(back).toEqual(bare)
+      expect('resolvedAt' in back).toBe(false)
+    })
+  })
+
+  describe('case B: moving a ticked, active mission to a past month that the app then settles', () => {
+    const g = mk()   // ticked, active, June 2027
+    const fields = { description: 'Roof fund', targetAmount: 3000, targetDate: { year: 2026, month: 8 } }
+    it('Undo covers checked, status and resolvedAt as well as the edited fields', () => {
+      const u = missionEditUndo(g, fields, today, savingsAt)
+      expect(u.offer).toBe(true)
+      expect([...u.keys].sort()).toEqual(['checked', 'description', 'resolvedAt', 'status', 'targetAmount', 'targetDate'])
+    })
+    it('Undo leaves the document exactly as it was, and nothing settles it again', () => {
+      const u = missionEditUndo(g, fields, today, savingsAt)
+      const after = settled(apply(g, fields))
+      expect(after).toMatchObject({ status: 'achieved', checked: false })
+      const back = undone(g, after, u.keys)
+      expect(back).toEqual(g)
+      expect(missionSettlement(back, today, savingsAt, NOW)).toBeNull()
+    })
+    it('with no balance on record nothing is settled, so Undo restores only the edited fields', () => {
+      const early = { ...fields, targetDate: { year: 2026, month: 2 } }
+      expect([...missionEditUndo(g, early, today, savingsAt).keys].sort()).toEqual(['description', 'targetAmount', 'targetDate'])
+    })
+  })
+
+  it('every other edit offers Undo for exactly the fields it writes', () => {
+    const g = mk()
+    const e = missionEditUndo(g, { description: 'x', targetAmount: 1, targetDate: { year: 2027, month: 1 } }, today, savingsAt)
+    expect(e).toEqual({ offer: true, keys: ['description', 'targetAmount', 'targetDate'] })
+    expect(missionEditUndo(g, missionDropFields(1), today, savingsAt)).toEqual({ offer: true, keys: ['status', 'checked', 'resolvedAt'] })
+    expect(missionEditUndo(mk({ status: 'abandoned', checked: false }), missionRestoreFields(mk({ status: 'abandoned' }), today), today, savingsAt).offer).toBe(true)
+  })
+
+  it('putting back a dropped past-dated mission is not settled by the app (unticked)', () => {
+    const g = mk({ status: 'abandoned', checked: false, resolvedAt: 5, targetDate: { year: 2026, month: 8 } })
+    const fields = missionRestoreFields(g, today)
+    const u = missionEditUndo(g, fields, today, savingsAt)
+    expect(u.keys).toEqual(['status', 'checked', 'resolvedAt'])
+    expect(undone(g, settled(apply(g, fields)), u.keys)).toEqual(g)
   })
 })
 

@@ -270,15 +270,52 @@ describe('Chart hooks', () => {
 })
 
 describe('mission sheet', () => {
-  const sheet = (g) => {
+  const sheet = (g, open = false) => {
     ctx.current = { ...base }
-    return renderToString(<MissionSheet g={g} today={{ y: 2027, m: 1, day: 5 }} onClose={() => {}} />)
+    return renderToString(<MissionSheet g={g} open={open} today={{ y: 2027, m: 1, day: 5 }} onClose={() => {}} />).replace(/<!-- -->/g, '')
   }
   it('offers the mission\'s own past year so a re-date is not silently lost, and says the date has passed', () => {
     const html = sheet({ id: 'm', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2026, month: 11 }, status: 'lapsed', checked: false })
     expect(html).toContain('<option value="2026"')
     expect(html).toContain('already passed')
     expect(html).toMatch(/<option value="2026" selected|selected="" value="2026"|value="2026"[^>]*selected/)
+  })
+  it('offers Drop on a lapsed mission, and no Restore', () => {
+    const html = sheet({ id: 'm', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2026, month: 11 }, status: 'lapsed', checked: false })
+    expect(html).toContain('Drop this mission')
+    expect(html).not.toContain('Put this mission back in play')
+  })
+  it('offers Restore on a dropped mission, and no Drop', () => {
+    const html = sheet({ id: 'm', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2027, month: 6 }, status: 'abandoned', checked: false })
+    expect(html).toContain('Put this mission back in play')
+    expect(html).not.toContain('Drop this mission')
+  })
+  it('offers neither on an achieved mission', () => {
+    const html = sheet({ id: 'm', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2026, month: 11 }, status: 'achieved', checked: false })
+    expect(html).not.toContain('Drop this mission')
+    expect(html).not.toContain('Put this mission back in play')
+  })
+  it('a closed new-mission sheet renders nothing, so the next test is not vacuous', () => {
+    expect(sheet(null)).toBe('')
+  })
+  it('an open new-mission sheet starts with no complaint showing (the past-month complaint is planMissionSave\'s, tested there)', () => {
+    const html = sheet(null, true)
+    expect(html).toContain('New mission')
+    expect(html).toContain('>Add<')
+    expect(html).not.toContain('role="alert"')
+    expect(html).not.toContain('already passed')
+  })
+  it('a dropped mission past its month does not say it will stay dropped above the button that puts it back', () => {
+    const html = sheet({ id: 'm', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2026, month: 11 }, status: 'abandoned', checked: false })
+    expect(html).toContain('Put this mission back in play')
+    expect(html).toContain('already passed')
+    expect(html).not.toContain('will stay dropped')
+    expect(html).toContain('returns unticked')
+  })
+  it('a lapsed or achieved mission past its month still says it will stay as it is', () => {
+    const g = { id: 'm', description: 'Elm Street fence', targetAmount: 3000, targetDate: { year: 2026, month: 11 }, checked: false }
+    expect(sheet({ ...g, status: 'lapsed' })).toContain('will stay lapsed')
+    expect(sheet({ ...g, status: 'achieved' })).toContain('will stay achieved')
   })
   it('stays quiet and starts at this year for a future date', () => {
     const html = sheet({ id: 'm', description: 'Harbor Flat deposit', targetAmount: 3000, targetDate: { year: 2027, month: 6 }, status: 'active', checked: true })
