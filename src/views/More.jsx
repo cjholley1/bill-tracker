@@ -1,6 +1,7 @@
 import { useData } from '../lib/DataContext'
 import { Card, Toggle } from '../components/ui'
 import { BUILD_ID } from '../components/buildInfo'
+import { ExportCard } from '../components/ExportCard'
 
 const ITEMS = [
   { id: 'templates', icon: '🧾', title: 'Bills & Income', sub: 'Manage the recurring list, frequency, dormant' },
@@ -40,6 +41,8 @@ export function More({ onNavigate }) {
           When on, you only ever touch the manual-pay bills. Un-marking one by hand always wins.
         </p>
       </Card>
+
+      <ExportCard />
 
       <Card className="mt-4 p-4">
         <div className="text-xs text-slate-500">Signed in as</div>

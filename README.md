@@ -32,6 +32,39 @@ offline, instant writes — no cold starts, no sheet rewrites.
 Colour language, everywhere: 🔴 overdue · 🟠 due soon · 🔵 autopay debiting ·
 🟢 paid/received · ⚪ upcoming.
 
+### Export everything (More)
+One file, `bill-tracker-export-<date>.json`, with every template, instance, property and
+mission, and the three settings documents the app uses (`plan`, `prefs`, `categories`;
+one that does not exist is left out, not invented). Each collection is a list of
+`{ id, data }` sorted by id with the keys sorted, the same shape as the importer's
+backup copy. The header says what the file is (format and version), when it was taken,
+the build, how many documents each collection holds, whether the data matched the server
+at the app's last contact with it or is only the phone's own copy (a connection that has
+dropped silently since is not noticed at once), and whether any change was still waiting
+to reach the server. Values plain JSON cannot hold are saved as something close
+and listed in the file.
+
+The export has its own listeners, which run only while More is open and are dropped when
+you leave it; nothing else in the app changes. Opening More starts them, and the first tap
+waits (up to 15 seconds) until the whole ledger has arrived rather than use part of it.
+
+It is made from what the phone already holds: it reads nothing from the server and
+writes nothing, so it works with no signal. With no signal and nothing stored on the
+phone it refuses rather than write a file of nothing.
+
+Two taps on every platform. The first (Export everything) makes the file and shows what is
+in it and any warnings; nothing has left the app. The second (Save the file) hands the
+finished file to the phone from inside the tap, which is the one thing every browser allows:
+- **Android and computers:** a download link; the file goes to Downloads. (Chrome's share
+  sheet refuses .json files, so there is no share path here.)
+- **iPhone, installed app:** the share sheet. A download link is unreliable in an installed
+  iPhone app, and the share sheet opens only for a fresh tap, which is why the file is
+  built before the second tap.
+
+The screen says what the phone reported and never that a file is saved unless the phone
+took it: a download is "asked to download" (the phone does not say when it finishes),
+a completed share is "reported as shared", a cancelled or refused one says nothing was saved.
+
 ## Setup
 See [FIREBASE_SETUP.md](./FIREBASE_SETUP.md). Seed data (personal, gitignored)
 goes in `seed/` and is uploaded once, into an empty project, with
