@@ -8,12 +8,19 @@ import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO, twiceMonth
 import { accountKindOf, currentValueUse, overrideMonthly } from '../lib/projections'
 import { signedAsTyped } from '../lib/writeGuards'
 import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from '../components/ui'
+import { directionOf, storedTransfer, isMarkedContribution } from '../lib/savings'
+import { SavingsDirection } from '../components/SavingsDirection'
 
 // What the sheet says under the current value when the forecast does not use it.
 const VALUE_UNUSED = {
   oneoff: 'Not used while One-off is on: a one-off is kept out of the forecast.',
-  amount: 'Not used: a transfer with a usual amount is counted from that amount.',
+  amount: 'Not used: your savings contribution is counted from its usual amount.',
+  unmarked: 'Not used: only the transfer marked as your savings contribution counts toward Committed.',
 }
+// A marked contribution with no usual amount takes this figure as the contribution
+// itself (projections' committedFrom), as a size: it always counts as going in.
+const VALUE_AS_CONTRIBUTION = 'With no usual amount, this is used as your savings contribution. It always counts as money going to savings.'
+const VALUE_OVERRIDES = 'Overrides what Projections infers from history. Use it when you already know the figure — a unit just re-let, a raise that history hasn\'t caught up with.'
 
 // Manage the recurring bills themselves. Edits propagate to unpaid current and
 // future months only; history is never rewritten.
@@ -94,6 +101,7 @@ function Row({ t, onOpen }) {
             {freq !== 'monthly' && <span className="font-bold text-sky-500">{freqLabel(freq).toUpperCase()}</span>}
             {t.autopay && <span className="font-bold text-sky-500">AUTO</span>}
             {t.episodic && <span className="font-bold text-amber-500">ONE-OFF</span>}
+            {isMarkedContribution(t) && <span className="font-bold text-emerald-500">SAVINGS</span>}
             {t.currentOverride != null && !VALUE_UNUSED[currentValueUse(t)] && <span className="font-bold text-emerald-500">SET</span>}
           </div>
         </div>
@@ -114,7 +122,7 @@ function Row({ t, onOpen }) {
   )
 }
 
-function TemplateSheet({ t, isNew = false, open, onClose }) {
+export function TemplateSheet({ t, isNew = false, open, onClose }) {
   const { saveTemplate, addTemplate, templates } = useData()
   const today = useToday()
   const isOpen = isNew ? open : !!t
@@ -155,12 +163,15 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
     setForm(isNew
       ? { name: '', category: 'Bill', type: 'Expense', dueDay: '', dueDay2: '', amount: '',
           autopay: false, active: true, frequency: 'monthly', anchorDate: '', nextDue: null,
-          episodic: false, currentOverride: '', accountKind: 'checking' }
+          episodic: false, currentOverride: '', accountKind: 'checking', direction: 'to', savingsContribution: false }
       : { name: t.name, category: t.category, type: t.type, dueDay: t.dueDay ?? '', dueDay2: t.dueDay2 ?? '',
-          amount: t.amount ? amountText(t.amount, { signed: signedAsTyped(t.type) }) : '', autopay: !!t.autopay, active: !!t.active,
+          // A transfer shows its size and its direction in words (see lib/savings).
+          amount: !t.amount ? '' : t.type === 'Transfer' ? amountText(Math.abs(t.amount))
+            : amountText(t.amount, { signed: signedAsTyped(t.type) }),
+          direction: directionOf(t.amount) || 'to', autopay: !!t.autopay, active: !!t.active,
           frequency: t.frequency || 'monthly', anchorDate: t.anchorDate || '', nextDue: t.nextDue || null,
           episodic: !!t.episodic, currentOverride: t.currentOverride ?? '',
-          accountKind: accountKindOf(t) })
+          accountKind: accountKindOf(t), savingsContribution: t.savingsContribution === true })
   }
   if (!isOpen && lastKey) setLastKey(null)
   if (!isOpen || !form) return null
@@ -175,8 +186,10 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
   // to put two rows on one date.
   const twoDayProblem = needsTwoDays ? twiceMonthlyProblem(parseInt(form.dueDay, 10), parseInt(form.dueDay2, 10)) : null
 
-  // The form shows a size; only a transfer or a balance can go either way.
-  const allowNegative = signedAsTyped(form.type)
+  // The form shows a size. A balance can go either way and takes a minus; a
+  // transfer's way is chosen in words instead.
+  const isTransfer = form.type === 'Transfer'
+  const allowNegative = signedAsTyped(form.type) && !isTransfer
 
   const save = async () => {
     if (twoDayProblem) return
@@ -188,7 +201,7 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
     // slip than a decision, and it would reach every month that follows the
     // bill. It is not saved as 0; a real 0 is typed.
     if (typedAmt == null && !isNew && t.amount) { set('blankAmount', true); return }
-    const amt = typedAmt ?? 0
+    const amt = isTransfer ? storedTransfer(form.direction, typedAmt ?? 0) : typedAmt ?? 0
     const d = parseInt(form.dueDay, 10)
     const d2 = parseInt(form.dueDay2, 10)
     const valid = (x) => !Number.isNaN(x) && x >= 1 && x <= 31
@@ -212,6 +225,10 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
       currentOverride: parseAmount(String(form.currentOverride)) ?? null,
     }
     if (isBalance) fields.accountKind = form.accountKind
+    // The mark is written only when it changes, so a save that leaves it alone
+    // writes nothing new; a bill that stops being a transfer loses it.
+    const mark = isTransfer && !!form.savingsContribution
+    if (mark !== (t?.savingsContribution === true)) fields.savingsContribution = mark
     if (isNew) await addTemplate(fields)
     else await saveTemplate(t, fields)
     onClose()
@@ -298,6 +315,7 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
         </Field>
       )}
 
+      {isTransfer && <SavingsDirection value={form.direction} onChange={(v) => set('direction', v)} />}
       <div className="grid grid-cols-2 gap-3">
         <Field label={form.type === 'Income' ? 'Usual amount' : 'Usual amount'}>
           <AmountEditor value={form.amount} allowNegative={allowNegative}
@@ -325,6 +343,19 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
         <Toggle checked={form.autopay} onChange={(v) => set('autopay', v)} label="Autopay" />
       </div>
 
+      {isTransfer && (
+        <>
+          <div className="mb-4 rounded-xl bg-slate-800/60 px-4 py-2">
+            <Toggle checked={!!form.savingsContribution} onChange={(v) => set('savingsContribution', v)}
+              label="My savings contribution" />
+          </div>
+          <p className="-mt-2 mb-4 text-pretty text-xs text-slate-500">
+            Turn this on for the transfer that is your regular saving. It is then due and ticked off
+            like a bill, and its usual amount is what Projections counts as committed.
+          </p>
+        </>
+      )}
+
       {isBalance && (
         <Field label="Account kind" as="div">
           <div className="flex gap-1 rounded-xl bg-slate-800 p-1">
@@ -347,9 +378,8 @@ function TemplateSheet({ t, isNew = false, open, onClose }) {
           <Field label={valueUse === 'payment' ? 'Current amount per payment (optional)' : 'Current monthly value (optional)'}>
             {/* Read as a size (projections takes Math.abs), so a stored minus is let be. */}
             <AmountEditor value={form.currentOverride} onCommit={(v) => set('currentOverride', v)} allowNegative />
-            <p className="mt-1 text-xs text-slate-500">
-              {VALUE_UNUSED[valueUse]
-                || 'Overrides what Projections infers from history. Use it when you already know the figure — a unit just re-let, a raise that history hasn\'t caught up with.'}
+            <p className="mt-1 text-pretty text-xs text-slate-500">
+              {VALUE_UNUSED[valueUse] || (isTransfer && form.savingsContribution ? VALUE_AS_CONTRIBUTION : VALUE_OVERRIDES)}
             </p>
             {valueUse === 'payment' && (
               <p className="mt-1 text-xs text-slate-500">

@@ -92,7 +92,7 @@ export function Projections({ onNavigate }) {
         </>
       ) : (
         <>
-          <Setup p={p} addTemplate={addTemplate} onNavigate={onNavigate} />
+          <Setup p={p} addTemplate={addTemplate} onNavigate={onNavigate} templates={templates} />
 
           <Headline p={p} mode={mode} setMode={setMode} />
           <Metrics p={p} />
@@ -137,7 +137,7 @@ function NotEnough({ p }) {
 }
 
 // Things that have to exist before the numbers mean anything.
-function Setup({ p, addTemplate, onNavigate }) {
+function Setup({ p, addTemplate, onNavigate, templates }) {
   const [busy, setBusy] = useState(false)
   const missing = []
 
@@ -161,15 +161,22 @@ function Setup({ p, addTemplate, onNavigate }) {
   }
 
   if (p.committedDetail.value == null) {
+    // Committed counts only the transfer you mark, so the transfers you already
+    // have are named: one of them may be it.
+    const transfers = templates.filter((t) => t.active && t.type === 'Transfer')
     missing.push({
       id: 'contribution',
-      title: 'No savings contribution biller',
-      body: 'A transfer into savings behaves like a bill — due day, autopay, tick it off — but it must be typed Transfer, never Expense, or it inflates every spending figure in the app.',
-      action: 'Create contribution biller',
+      title: 'No savings contribution marked',
+      body: 'Committed counts only the transfer you mark as your savings contribution. Once marked, it is due and ticked off like a bill.',
+      note: transfers.length
+        ? `Your transfers: ${transfers.slice(0, 3).map((t) => t.name).join(' · ')}${transfers.length > 3 ? ` +${transfers.length - 3} more` : ''}. If one of them is it, open it in Bills & Income and turn on "My savings contribution".`
+        : null,
+      action: 'Create contribution bill',
       run: () => addTemplate({
         name: 'SAVINGS CONTRIBUTION', category: 'Transfer', type: 'Transfer',
-        frequency: 'monthly', dueDay: 1, amount: 0,
+        frequency: 'monthly', dueDay: 1, amount: 0, savingsContribution: true,
       }),
+      ...(transfers.length ? { action2: 'Open Bills & Income', run2: () => onNavigate?.('templates') } : {}),
     })
   }
 
@@ -192,14 +199,21 @@ function Setup({ p, addTemplate, onNavigate }) {
       {missing.map((x) => (
         <div key={x.id} className="p-4">
           <div className="text-sm font-black text-amber-300">⚠️ {x.title}</div>
-          <p className="mt-1 text-xs text-slate-400">{x.body}</p>
-          {x.note && <p className="mt-1 text-xs text-slate-600">{x.note}</p>}
+          <p className="mt-1 text-pretty text-xs text-slate-400">{x.body}</p>
+          {x.note && <p className="mt-1 text-pretty text-xs text-slate-600">{x.note}</p>}
           {x.action && (
-            <Btn tone="dark" className="mt-3 !py-2 text-sm"
-              disabled={busy}
-              onClick={async () => { setBusy(true); try { await x.run() } finally { setBusy(false) } }}>
-              {x.action}
-            </Btn>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Btn tone="dark" className="!py-2 text-sm"
+                disabled={busy}
+                onClick={async () => { setBusy(true); try { await x.run() } finally { setBusy(false) } }}>
+                {x.action}
+              </Btn>
+              {x.action2 && (
+                <Btn tone="dark" className="!py-2 text-sm" onClick={() => x.run2()}>
+                  {x.action2}
+                </Btn>
+              )}
+            </div>
           )}
         </div>
       ))}
@@ -312,7 +326,8 @@ function Metrics({ p }) {
   return (
     <>
       <Card className="mt-3 grid grid-cols-3 divide-x divide-slate-800 text-center">
-        <Metric label="Committed" value={r.committed} tone="text-sky-300" />
+        {/* A marked contribution set to take money back out commits a minus, and shows it. */}
+        <Metric label="Committed" value={r.committed} tone={r.committed < 0 ? 'text-amber-300' : 'text-sky-300'} signed={r.committed < 0} />
         <Metric label="Capacity" value={r.capacity} tone={r.capacity >= 0 ? 'text-emerald-400' : 'text-red-400'} signed />
         <Metric label="Saved" value={p.saved} tone={savedTone} signed
           sub={p.saved == null ? 'balance not recorded' : landedIn} />
@@ -368,24 +383,24 @@ function Metrics({ p }) {
         </Explain>
         <Explain title="Where Committed and Saved come from">
           <Formula>
-            committed = the savings contributions you have set up, added together
+            committed = the transfer you marked as your savings contribution, its usual amount
             <br />saved = what landed in savings in a month = the balance at the start of the next month − the balance at its start
             <br />(both balances recorded, never estimated)
           </Formula>
           <dl className="mt-2 space-y-1">
             {p.committedDetail.rows.map((r) => (
-              <Row key={r.name} k={r.name} v={r.value == null ? '—' : fmt(r.value)} note={r.how} />
+              <Row key={r.name} k={r.name} v={r.value == null ? '—' : fmtSigned(r.value)} note={r.how} />
             ))}
             {!p.committedDetail.rows.length && (
               <p className="text-slate-500">{p.committedDetail.reason}</p>
             )}
-            <Row k="= Committed" v={r.committed == null ? '—' : fmt(r.committed)} strong />
+            <Row k="= Committed" v={r.committed == null ? '—' : fmtSigned(r.committed)} strong />
             <Row k={`Saved in ${landedIn}`} v={p.saved == null ? '—' : fmtSigned(p.saved)}
               note={p.saved == null ? 'needs a recorded savings balance at both ends'
                 : `${monthLabel(addMonths(p.savedMonth.y, p.savedMonth.m, 1))} balance − ${monthLabel(p.savedMonth)} balance`}
               strong />
             {blocked?.guess != null && (
-              <Row k={`${monthLabel(blocked.landed)} on estimated balances`} v={`~${fmtSigned(blocked.guess)}`}
+              <Row k={`${monthLabel(blocked.landed)} on estimated balances`} v={`about ${fmtSigned(blocked.guess)}`} below
                 note="a guess: the app fills a missing balance in from the month before, so it is not used" />
             )}
           </dl>
@@ -1205,7 +1220,7 @@ function Assumptions({ p, prefs, savePrefs }) {
             <H>Committed</H>
             <dl className="space-y-1">
               {p.committedDetail.rows.map((r) => (
-                <Row key={r.name} k={r.name} v={r.value == null ? '—' : fmt(r.value)} note={r.how} />
+                <Row key={r.name} k={r.name} v={r.value == null ? '—' : fmtSigned(r.value)} note={r.how} />
               ))}
               {!p.committedDetail.rows.length && <p className="text-slate-500">{p.committedDetail.reason}</p>}
             </dl>
@@ -1293,7 +1308,21 @@ function Formula({ children }) {
   )
 }
 
-function Row({ k, v, note, strong }) {
+export function Row({ k, v, note, strong, below }) {
+  // `below` puts the note on its own line under the label, for a row whose figure
+  // is too wide to share the line with both (a 360-wide phone broke the label
+  // into single letters).
+  if (below) {
+    return (
+      <div>
+        <div className="flex items-baseline gap-2">
+          <dt className={`min-w-0 flex-1 ${strong ? 'font-bold text-slate-200' : 'text-slate-400'}`}>{k}</dt>
+          <dd className={`shrink-0 whitespace-nowrap font-mono ${strong ? 'font-bold text-slate-100' : 'text-slate-300'}`}>{v}</dd>
+        </div>
+        {note && <dd className="text-[10px] text-slate-600">{note}</dd>}
+      </div>
+    )
+  }
   return (
     // The label and the note may both wrap; only the figure is fixed. A long note
     // (a list of skipped accounts) used to squeeze the label to nothing and push

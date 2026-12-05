@@ -2,6 +2,7 @@ import { isAdhoc, planMonth } from './frequency'
 import { cmpMonth, addMonths } from './dates'
 import { accountKindOf, midx } from './projections'
 import { plainNumber, parseAmount, amountProblem } from './money'
+import { asBill } from './savings'
 
 // Expenses are stored negative, income/balances positive. Enforced at every
 // write so a single bad row can never flip a month's net again.
@@ -154,6 +155,27 @@ export function earlierFigures(i, pastRows) {
 // a row carrying a note -- a note may be the reason it will not go through
 // ("card expired"), and a wrong "paid" hides a missed payment, while an
 // unmarked one only asks to be confirmed.
+// The rows the autopay sweep ticks today. A payment into savings on the marked
+// contribution is read as the bill it is (asBill), so it is ticked after its day
+// like any autopay bill; other transfers never are.
+export function autopayDue(instances, templates, contributionKeys, today) {
+  const dormant = new Set(templates.filter((x) => !x.active).map((x) => x.key))
+  return instances.filter((i) => autoMarkable(asBill(i, contributionKeys), today, dormant))
+}
+
+// The stored row for an extra entry against bill `t` in month y/m. `paid` is
+// how the form left it: a one-off transfer is recorded as already done unless
+// the owner says it is still to do; any other extra entry starts unpaid.
+export function oneOffRow(t, y, m, { amount, dueDay, notes, isCredit, paid = false }) {
+  return {
+    templateKey: t.key, year: y, month: m, seq: 99,
+    name: t.name, category: t.category, type: t.type,
+    dueDay: dueDay ?? null, dueLabel: '', amount: isCredit ? Math.abs(amount) : storedAmount(t.type, amount),
+    autopay: false, paid: !!paid, userOverride: true, adhoc: true,
+    isCredit: !!isCredit, notes: notes || '',
+  }
+}
+
 export function autoMarkable(i, today, dormantKeys) {
   if (i.type !== 'Expense' || !i.autopay || i.paid || i.userOverride || i.notes ||
       dormantKeys.has(i.templateKey) || i.dueDay == null || !i.amount) return false

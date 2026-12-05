@@ -1,10 +1,21 @@
 import { displayStatus, STATUS_STYLE, CATEGORY_EMOJI } from '../lib/status'
 import { fmtExact } from '../lib/money'
 import { MONTHS } from '../lib/dates'
+import { useData } from '../lib/DataContext'
+import { asBill, directionOf } from '../lib/savings'
 
-// One bill/income row: colored status bar, tap-circle to mark paid, tap body to edit
+const NONE = new Set()
+
+// One bill/income row: colored status bar, tap-circle to mark paid, tap body to edit.
+// The card is also drawn where no ledger is loaded (it has no marked bills then).
 export function BillCard({ inst, y, m, today, onTogglePaid, onOpen, compact = false }) {
-  const status = displayStatus(inst, y, m, today)
+  const contributionKeys = useData()?.contributionKeys ?? NONE
+  const status = displayStatus(asBill(inst, contributionKeys), y, m, today)
+  // A row of your savings contribution, and any one-off transfer, says which
+  // way it moves the money, in place of its category: an extra entry is typed
+  // as "To savings" or "Back from savings", and both would otherwise read alike.
+  const way = (contributionKeys.has(inst.templateKey) || (inst.adhoc && inst.type === 'Transfer')) && !inst.isCredit
+    ? directionOf(inst.amount) : null
   const st = STATUS_STYLE[status]
   const isDone = status === 'paid' || status === 'received'
   const isCredit = status === 'credit'
@@ -35,7 +46,11 @@ export function BillCard({ inst, y, m, today, onTogglePaid, onOpen, compact = fa
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
             {inst.dueDay != null && <span className="font-bold">{inst.dueDay}</span>}
-            <span>{CATEGORY_EMOJI[inst.category] || ''} {inst.category}</span>
+            {way
+              ? <span className={`whitespace-nowrap font-bold ${way === 'to' ? 'text-emerald-500' : 'text-amber-400'}`}>
+                  {way === 'to' ? '→ To savings' : '← From savings'}
+                </span>
+              : <span>{CATEGORY_EMOJI[inst.category] || ''} {inst.category}</span>}
             {inst.autopay && <span className="font-bold text-sky-500">AUTO</span>}
             {inst.adhoc && <span className="font-bold text-slate-400">ONE-OFF</span>}
             {inst.notes && <span className="truncate">📝 {inst.notes}</span>}

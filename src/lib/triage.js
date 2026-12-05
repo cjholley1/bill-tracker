@@ -1,4 +1,5 @@
 import { displayStatus } from './status'
+import { asBill } from './savings'
 import { sumCents } from './money'
 
 // The By-date list of the Month screen, in three parts: what needs the owner
@@ -17,9 +18,15 @@ export const PIN_MS = 5000
 
 const byDay = (a, b) => (a.dueDay ?? 99) - (b.dueDay ?? 99) || a.name.localeCompare(b.name)
 
-/** Which part of the list a row belongs in now: 'needs', 'open' or 'done'. */
-export function sectionOf(i, y, m, today) {
-  const st = displayStatus(i, y, m, today)
+const NONE = new Set()
+
+/**
+ * Which part of the list a row belongs in now: 'needs', 'open' or 'done'.
+ * `keys` are the bills marked as the savings contribution (lib/savings): a
+ * payment into savings on one of them is placed as the bill it is.
+ */
+export function sectionOf(i, y, m, today, keys = NONE) {
+  const st = displayStatus(asBill(i, keys), y, m, today)
   if (DONE.has(st)) return 'done'
   if (NEEDS_YOU.has(st)) return 'needs'
   return 'open'
@@ -37,11 +44,13 @@ export function sectionOf(i, y, m, today) {
  *   undated  open rows with no day, by name
  *   done     paid, received and credit rows, by day
  *   doneAmt  what the done bills came to: paid expenses, refunds not counted
+ * `contributionKeys` (optional) are the bills marked as the savings
+ * contribution: their payments into savings are placed and counted as bills.
  */
-export function triageSections(list, { y, m, today, isCurrent, pinned = new Map() }) {
+export function triageSections(list, { y, m, today, isCurrent, pinned = new Map(), contributionKeys = NONE }) {
   const rows = list.filter((i) => i.type !== 'Balance' && i.amount !== 0)
   const parts = { needs: [], open: [], done: [] }
-  for (const i of rows) parts[pinned.get(i.id) || sectionOf(i, y, m, today)].push(i)
+  for (const i of rows) parts[pinned.get(i.id) || sectionOf(i, y, m, today, contributionKeys)].push(i)
   const dated = parts.open.filter((i) => i.dueDay != null).sort(byDay)
   const done = parts.done.sort(byDay)
   return {
@@ -50,7 +59,8 @@ export function triageSections(list, { y, m, today, isCurrent, pinned = new Map(
     after: isCurrent ? dated.filter((i) => i.dueDay >= today.day) : [],
     undated: parts.open.filter((i) => i.dueDay == null).sort((a, b) => a.name.localeCompare(b.name)),
     done,
-    doneAmt: sumCents(done.filter((i) => i.type === 'Expense' && !i.isCredit && i.paid).map((i) => Math.abs(i.amount))),
+    doneAmt: sumCents(done.map((i) => asBill(i, contributionKeys))
+      .filter((i) => i.type === 'Expense' && !i.isCredit && i.paid).map((i) => Math.abs(i.amount))),
     empty: rows.length === 0,
   }
 }

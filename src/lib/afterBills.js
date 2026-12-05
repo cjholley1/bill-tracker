@@ -2,6 +2,7 @@ import { accountKindOf } from './projections'
 import { monthTotals } from './calc'
 import { sumCents } from './money'
 import { isNoBillRefund } from './status'
+import { towardSavings } from './savings'
 
 // "After bills" on the Month summary: roughly what the accounts will hold once
 // this month's bills and income have all gone through. Display only.
@@ -11,10 +12,10 @@ import { isNoBillRefund } from './status'
 //                plus this month's net (income − bills). A transfer moves
 //                money between the owner's own accounts, so it changes nothing.
 //   'spendable'  every account except savings: money set aside is not money
-//                to spend. Transfers then count, by the way they are stored:
-//                a negative transfer is money going INTO savings, so it comes
-//                off; a positive one is money coming back OUT of savings, so
-//                it adds.
+//                to spend. Transfers then count, each in its direction as
+//                lib/savings reads it (towardSavings, the one place the
+//                stored sign is interpreted): money going INTO savings comes
+//                off; money coming back OUT of savings adds.
 export const READINGS = ['all', 'spendable']
 export const AFTER_BILLS_READING = 'spendable'
 //
@@ -69,12 +70,13 @@ export function afterBills(rows, { kindOf, rel, reading = AFTER_BILLS_READING })
   if (!counted.length) return { show: false, why: 'no-balance', net }
   const start = sumCents(counted.map(amt))   // an overdrawn account counts against it
   const transfers = spendable ? rows.filter(isTransfer) : []
-  const intoSavings = sumCents(transfers.filter((i) => amt(i) < 0).map((i) => -amt(i)))
-  const fromSavings = sumCents(transfers.filter((i) => amt(i) > 0).map(amt))
+  const toward = (i) => towardSavings(amt(i))
+  const intoSavings = sumCents(transfers.filter((i) => toward(i) > 0).map(toward))
+  const fromSavings = sumCents(transfers.filter((i) => toward(i) < 0).map((i) => -toward(i)))
   const toCome = sumCents([
     ...rows.filter((i) => i.type === 'Income' && !i.paid).map((i) => Math.abs(amt(i))),
     ...rows.filter((i) => isNoBillRefund(i) && !i.paid).map((i) => Math.abs(amt(i))),
-    ...transfers.filter((i) => amt(i) > 0 && !i.paid).map(amt),
+    ...transfers.filter((i) => toward(i) < 0 && !i.paid).map((i) => -toward(i)),
   ])
   const carried = counted.filter((i) => i.estimated).length
   return {

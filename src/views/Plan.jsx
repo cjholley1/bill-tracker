@@ -6,11 +6,12 @@ import { BASIS_KEY, buildHistory, planFigures } from '../lib/projections'
 import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, monthTotals, byMonth } from '../lib/calc'
 import { Card, Btn, Sheet, Field, TextInput } from '../components/ui'
+import { hasContribution, toSavingsIn } from '../lib/savings'
 
 const weekly = (n) => n * 12 / 52
 
 export function Plan() {
-  const { templates, instances, plan, savePlan, prefs } = useData()
+  const { templates, instances, plan, savePlan, prefs, contributionKeys } = useData()
   const today = useToday()
   // 'typical' | 'month', remembered across tab switches like Projections does
   const [basis, setBasis] = useState(() => {
@@ -62,7 +63,17 @@ export function Plan() {
     : rawAverage
 
   const src = basis === 'typical' ? typical : thisMonth
-  const remainder = Math.max(0, src.net)
+  // Your savings contribution comes off before the envelopes share out the
+  // rest: on the typical month what you committed to, on this month its rows.
+  // With no contribution marked there is nothing to take off and none is shown.
+  const toSavings = !hasContribution(templates) ? null
+    : basis === 'typical' ? (figures?.committed ?? 0)
+      : toSavingsIn(forMonth(instances, today.y, today.m), contributionKeys)
+  const left = toSavings == null ? src.net : src.net - toSavings
+  // Four figures in the header sit a size smaller and never wrap their labels.
+  const four = toSavings == null ? '' : ' text-sm'
+  const nowrap = toSavings == null ? '' : ' whitespace-nowrap'
+  const remainder = Math.max(0, left)
   const allocated = envelopes.reduce((s, e) => s + (e.pct || 0), 0)
   const savingsPct = Math.max(0, 100 - allocated)
   const over = allocated > 100
@@ -86,23 +97,31 @@ export function Plan() {
             </button>
           ))}
         </div>
-        <div className="mt-4 grid grid-cols-3 text-center">
+        {/* With a fourth figure the columns take the width of what they hold and share
+            one bottom line, so a 360-wide phone fits "From savings" without a wrap. */}
+        <div className={toSavings == null ? 'mt-4 grid grid-cols-3 text-center' : 'mt-4 flex items-end justify-between gap-1 text-center'}>
           <div>
-            <div className="font-mono font-bold text-emerald-400">{fmt(src.income)}</div>
-            <div className="text-[10px] font-bold uppercase text-slate-500">Income</div>
+            <div className={`font-mono font-bold text-emerald-400${four}`}>{fmt(src.income)}</div>
+            <div className={`text-[10px] font-bold uppercase text-slate-500${nowrap}`}>Income</div>
           </div>
           <div>
-            <div className="font-mono font-bold text-red-400">−{fmt(src.expense)}</div>
-            <div className="text-[10px] font-bold uppercase text-slate-500">Bills</div>
+            <div className={`font-mono font-bold text-red-400${four}`}>−{fmt(src.expense)}</div>
+            <div className={`text-[10px] font-bold uppercase text-slate-500${nowrap}`}>Bills</div>
           </div>
+          {toSavings != null && (
+            <div>
+              <div className={`font-mono font-bold text-sm ${toSavings < 0 ? 'text-amber-300' : 'text-sky-300'}`}>{toSavings < 0 ? '+' : '−'}{fmt(toSavings)}</div>
+              <div className="whitespace-nowrap text-[10px] font-bold uppercase text-slate-500">{toSavings < 0 ? 'From savings' : 'To savings'}</div>
+            </div>
+          )}
           <div>
-            <div className={`font-mono font-black text-lg ${isNegative(src.net) ? 'text-red-400' : 'text-emerald-400'}`}>{fmtSigned(src.net)}</div>
-            <div className="text-[10px] font-bold uppercase text-slate-500">Remainder</div>
+            <div className={`font-mono font-black ${toSavings == null ? 'text-lg' : 'text-base'} ${isNegative(left) ? 'text-red-400' : 'text-emerald-400'}`}>{fmtSigned(left)}</div>
+            <div className={`text-[10px] font-bold uppercase text-slate-500${nowrap}`}>{toSavings == null ? 'Remainder' : 'Left after'}</div>
           </div>
         </div>
-        {src.net < 0 && (
+        {left < 0 && (
           <div className="mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs font-bold text-red-400">
-            Bills exceed income on this basis — nothing to allocate.
+            {toSavings == null ? 'Bills exceed income' : 'Bills and savings exceed income'} on this basis — nothing to allocate.
           </div>
         )}
         <p className="mt-3 text-[11px] text-slate-500">
@@ -146,7 +165,7 @@ export function Plan() {
 
         <Card className={`p-4 ${over ? 'border-red-500/50' : 'border-emerald-500/40'}`}>
           <div className="flex items-baseline justify-between">
-            <div className="font-black text-slate-100">💎 To Savings / Goals</div>
+            <div className="font-black text-slate-100">💎 {toSavings == null ? 'To Savings / Goals' : 'Extra to Savings / Goals'}</div>
             <div className="text-right">
               <span className={`font-mono text-xl font-black ${over ? 'text-red-400' : 'text-emerald-400'}`}>
                 {over ? 'OVER!' : fmt(remainder * savingsPct / 100)}

@@ -4,6 +4,8 @@ import { parseAmount, amountProblem, amountText } from '../lib/money'
 import { MONTHS_FULL, cmpMonth, todayParts } from '../lib/dates'
 import { useData } from '../lib/DataContext'
 import { signedAsTyped } from '../lib/writeGuards'
+import { directionOf, storedTransfer } from '../lib/savings'
+import { SavingsDirection } from './SavingsDirection'
 
 // Edit one month's occurrence of a bill. Amount edits here affect THIS month
 // only. A changed amount, day or paid mark is marked as a user override, so a
@@ -15,10 +17,15 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   const [notes, setNotes] = useState('')
   const [paid, setPaid] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [direction, setDirection] = useState('to')
+  // A transfer's figure is a size and a direction said in words (see lib/savings).
+  const words = !!inst && inst.type === 'Transfer' && !inst.isCredit
 
   useEffect(() => {
     if (!inst) return
-    setAmount(amountText(inst.amount ?? 0, { signed: signedAsTyped(inst.type) && !inst.isCredit }))
+    setDirection(directionOf(inst.amount) || 'to')
+    setAmount(words ? amountText(Math.abs(inst.amount ?? 0))
+      : amountText(inst.amount ?? 0, { signed: signedAsTyped(inst.type) && !inst.isCredit }))
     setDueDay(inst.dueDay ?? '')
     setNotes(inst.notes || '')
     setPaid(!!inst.paid)
@@ -32,10 +39,10 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   const now = todayParts()
   const removableLeftover = !inst.adhoc && !inst.paid && template && template.active === false &&
     cmpMonth(inst.year, inst.month, now.y, now.m) >= 0
-  // The form shows a size and the type sets the sign, except for a transfer or
-  // a balance: those can go either way, so the field shows the sign and takes
-  // a typed minus. A credit is stored positive.
-  const allowNegative = signedAsTyped(inst.type) && !inst.isCredit
+  // The form shows a size and the type sets the sign, except for a balance: it
+  // can go either way, so the field shows the sign and takes a typed minus. A
+  // transfer's way is chosen in words. A credit is stored positive.
+  const allowNegative = signedAsTyped(inst.type) && !inst.isCredit && !words
 
   const save = async () => {
     // Text the field could not read (or a minus it would drop) is never saved
@@ -43,7 +50,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
     if (amountProblem(amount, { allowNegative })) return
     const fields = { notes, paid }
     const parsed = parseAmount(amount)
-    if (parsed != null) fields.amount = parsed // DataContext applies the sign
+    if (parsed != null) fields.amount = words ? storedTransfer(direction, parsed) : parsed // DataContext applies the sign
     const d = parseInt(dueDay, 10)
     if (!Number.isNaN(d) && d >= 1 && d <= 31) fields.dueDay = d
     else if (dueDay === '') fields.dueDay = null
@@ -59,6 +66,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
         {inst.isCredit && <span className="ml-2 text-emerald-400">· credit</span>}
       </div>
 
+      {words && <SavingsDirection value={direction} onChange={setDirection} />}
       <div className="grid grid-cols-2 gap-3">
         <Field label={inst.isCredit ? 'Credit amount' : inst.type === 'Income' ? 'Amount received' : 'Amount'}>
           <AmountEditor value={amount} onCommit={setAmount} allowNegative={allowNegative} />
@@ -81,7 +89,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
 
       {template && !adding && (
         <button onClick={() => setAdding(true)} className="mt-2 min-h-11 w-full text-center text-sm font-bold text-sky-400">
-          + Add an extra charge or credit for this bill →
+          {template.type === 'Transfer' ? '+ Add a one-off transfer this month →' : '+ Add an extra charge or credit for this bill →'}
         </button>
       )}
       {adding && template && (
@@ -119,12 +127,19 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
 }
 
 // An extra charge or a credit against a bill in one month -- e.g. a seasonal
-// insurance adjustment, or a refund.
-function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
+// insurance adjustment, or a refund. On a transfer, an extra move of money to or
+// back from savings: added after the money has moved, so it is recorded as done
+// ("Already paid", on to start with, as on the Month + sheet) unless the owner
+// says it is still to do.
+export function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
   const [amount, setAmount] = useState('')
   const [day, setDay] = useState('')
   const [notes, setNotes] = useState('')
   const [isCredit, setIsCredit] = useState(false)
+  const [direction, setDirection] = useState('to')
+  const [paid, setPaid] = useState(true)
+  // An extra transfer is money to or back from savings, never a charge or a credit.
+  const words = template.type === 'Transfer'
 
   const submit = async () => {
     if (amountProblem(amount)) return // the field says what is wrong
@@ -132,9 +147,9 @@ function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
     if (amt == null || !amt) return
     const d = parseInt(day, 10)
     await addAdhoc(template, y, m, {
-      amount: Math.abs(amt),
+      amount: words ? storedTransfer(direction, amt) : Math.abs(amt),
       dueDay: !Number.isNaN(d) && d >= 1 && d <= 31 ? d : null,
-      notes, isCredit,
+      notes, isCredit: words ? false : isCredit, paid: words && paid,
     })
     onDone()
   }
@@ -144,15 +159,17 @@ function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
       <div className="mb-3 text-xs font-black uppercase tracking-widest text-slate-400">
         Extra entry · {MONTHS_FULL[m - 1]} {y}
       </div>
-      <div className="mb-3 flex gap-1 rounded-xl bg-slate-800 p-1">
-        {[[false, 'Extra charge'], [true, 'Credit / refund']].map(([v, label]) => (
-          <button key={String(v)} onClick={() => setIsCredit(v)}
-            className={`flex-1 rounded-lg py-2 text-xs font-bold ${
-              isCredit === v ? (v ? 'bg-emerald-500 text-slate-950' : 'bg-slate-600 text-slate-100') : 'text-slate-400'}`}>
-            {label}
-          </button>
-        ))}
-      </div>
+      {words ? <SavingsDirection value={direction} onChange={setDirection} /> : (
+        <div className="mb-3 flex gap-1 rounded-xl bg-slate-800 p-1">
+          {[[false, 'Extra charge'], [true, 'Credit / refund']].map(([v, label]) => (
+            <button key={String(v)} onClick={() => setIsCredit(v)}
+              className={`flex-1 rounded-lg py-2 text-xs font-bold ${
+                isCredit === v ? (v ? 'bg-emerald-500 text-slate-950' : 'bg-slate-600 text-slate-100') : 'text-slate-400'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3">
         <Field label="Amount">
           <AmountEditor value={amount} onCommit={setAmount} />
@@ -164,6 +181,11 @@ function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
       <Field label="Note (what was it?)">
         <TextInput value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. bikes back to full coverage" />
       </Field>
+      {words && (
+        <div className="mb-5 rounded-xl bg-slate-800/60 px-4 py-2">
+          <Toggle checked={paid} onChange={setPaid} label="Already paid" />
+        </div>
+      )}
       <div className="flex gap-3">
         <Btn tone="dark" className="flex-1" onClick={onCancel}>Cancel</Btn>
         <Btn className="flex-1" onClick={submit}>Add</Btn>

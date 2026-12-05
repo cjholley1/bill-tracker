@@ -97,6 +97,71 @@ describe('Spending Plan', () => {
   })
 })
 
+// ------------------------------------------- the savings contribution comes off first
+
+describe('Spending Plan with a savings contribution', () => {
+  const save = { key: 'save', name: 'SAVE', type: 'Transfer', category: 'Transfer', active: true, frequency: 'monthly', amount: -500 }
+  const withSave = (marked) => {
+    const t = [...templates, { ...save, savingsContribution: marked }]
+    const rows = [...ledger(11), { id: 'dec-save', templateKey: 'save', year: 2026, month: 12, type: 'Transfer', category: 'Transfer', amount: -500, paid: false }]
+    return { t, rows, keys: new Set(marked ? ['save'] : []) }
+  }
+
+  it('takes the marked contribution off before the envelopes share out the rest', () => {
+    const { t, rows, keys } = withSave(true)
+    for (const basis of ['typical', 'month']) {
+      localStorage.setItem('bt.planBasis', basis)
+      const html = render(rows, { templates: t, contributionKeys: keys }).replace(/<!-- -->/g, '')
+      expect(html, basis).toContain('To savings')
+      expect(html, basis).toContain('−$500')
+      expect(html, basis).toContain('Left after')
+      expect(html, basis).toContain('Extra to Savings / Goals')
+    }
+  })
+
+  it('a contribution coming back out reads From savings, and no header label can wrap', () => {
+    const { t, rows, keys } = withSave(true)
+    const out = t.map((x) => (x.key === 'save' ? { ...x, amount: 500 } : x))
+    const back = rows.map((r) => (r.id === 'dec-save' ? { ...r, amount: 500 } : r))
+    for (const basis of ['typical', 'month']) {
+      localStorage.setItem('bt.planBasis', basis)
+      for (const [tt, rr, label, figure] of [[t, rows, 'To savings', '−$500'], [out, back, 'From savings', '+$500']]) {
+        const html = render(rr, { templates: tt, contributionKeys: keys }).replace(/<!-- -->/g, '')
+        expect(html, basis + label).toContain(figure)
+        expect(html, basis + label).not.toContain('grid-cols-4')
+        for (const l of [label, 'Income', 'Bills', 'Left after']) {
+          expect(html, basis + l).toMatch(new RegExp('whitespace-nowrap[^"]*">' + l + '<'))
+        }
+      }
+    }
+  })
+
+  it('Left after is what is left once the contribution has gone, or plus what came back', () => {
+    // Typical month: 5,000 in, 2,500 of bills. 500 to savings leaves 2,000; 500 back leaves 3,000.
+    const { t, rows, keys } = withSave(true)
+    const out = t.map((x) => (x.key === 'save' ? { ...x, amount: 500 } : x))
+    const leftAfter = (tt) => {
+      localStorage.setItem('bt.planBasis', 'typical')
+      const html = render(rows, { templates: tt, contributionKeys: keys }).replace(/<!-- -->/g, '')
+      return html.match(/>([^<]*)<\/div><div[^>]*>Left after</)?.[1]
+    }
+    expect(leftAfter(t)).toBe(fmtSigned(2000))
+    expect(leftAfter(out)).toBe(fmtSigned(3000))
+  })
+
+  it('with the transfer not marked, the plan is exactly as it was', () => {
+    const { t, rows, keys } = withSave(false)
+    for (const basis of ['typical', 'month']) {
+      localStorage.setItem('bt.planBasis', basis)
+      expect(render(rows, { templates: t, contributionKeys: keys }), basis)
+        .toBe(render(ledger(11).concat(rows.slice(-1)), { templates: templates.concat({ ...save }), contributionKeys: new Set() }))
+      const html = render(rows, { templates: t, contributionKeys: keys })
+      expect(html).not.toContain('To savings')
+      expect(html).toContain('Remainder')
+    }
+  })
+})
+
 // ---------------------------------------------------------- on a real ledger
 
 describe.skipIf(!hasLive)('Spending Plan on the live ledger', () => {

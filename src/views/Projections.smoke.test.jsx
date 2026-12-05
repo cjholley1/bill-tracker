@@ -403,7 +403,7 @@ describe('Saved tile in a mission month (S54)', () => {
     tpl('pay', 'PAY', 'Income'), tpl('bill', 'BILL', 'Expense'),
     tpl('chk', 'MAIN CHECKING BALANCE', 'Balance'),
     tpl('sv', 'RAINY DAY SAVINGS', 'Balance', { accountKind: 'savings' }),
-    tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500 }),
+    tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500, savingsContribution: true }),
   ]
   // Today is Aug 2026. July's saving is Aug minus Jul, both recorded.
   const ledger = (augBalance) => {
@@ -524,5 +524,66 @@ describe('ticking a mission does not re-scan the ledger (S61)', () => {
     expect(buildHistory).toHaveBeenCalledTimes(2)
     set({ instances: ctx.current.instances, prefs: { ...prefs, minBurnOverride: 900 } }); renderAgain()
     expect(buildHistory).toHaveBeenCalledTimes(3)
+  })
+})
+
+// ------------------------------------------------- the savings contribution you mark
+
+describe('Projections and the savings contribution', () => {
+  const tpl = (key, name, type, extra = {}) => ({ key, name, type, category: type, active: true, frequency: 'monthly', amount: 0, ...extra })
+  const household = (contribution) => [
+    tpl('pay', 'PAY', 'Income'), tpl('bill', 'BILL', 'Expense'),
+    tpl('chk', 'MAIN CHECKING BALANCE', 'Balance'),
+    tpl('sv', 'RAINY DAY SAVINGS', 'Balance', { accountKind: 'savings' }),
+    tpl('mv', 'OLD LINE', 'Transfer'),
+    ...(contribution ? [contribution] : []),
+  ]
+  const ledger = () => {
+    const rows = []
+    let id = 0
+    const add = (key, m, type, amount, extra = {}) => rows.push({ id: `c${id++}`, templateKey: key, year: 2026, month: m, type, amount, paid: true, ...extra })
+    for (let m = 1; m <= 8; m++) {
+      add('pay', m, 'Income', 4000); add('bill', m, 'Expense', -1500); add('chk', m, 'Balance', 3000)
+      add('sv', m, 'Balance', 20000)
+      add('mv', m, 'Transfer', -400)
+    }
+    return rows
+  }
+  const html = (templates, instances = ledger()) => render({ templates, instances }).replace(/<!-- -->/g, '')
+
+  it('with nothing marked shows a dash and asks for the contribution, naming the transfers there are', () => {
+    const h = html(household())
+    expect(h).toContain('No savings contribution marked')
+    expect(h).toContain('Your transfers: OLD LINE')
+    // both lines of the prompt balance their wraps, so a phone never leaves one word alone
+    expect(h).toMatch(/text-pretty[^"]*">Committed counts only the transfer you mark/)
+    expect(h).toMatch(/text-pretty[^"]*">Your transfers: OLD LINE/)
+    expect(h).toContain('Create contribution bill')
+    expect(h).toContain('Open Bills &amp; Income')
+    expect(h).toMatch(/>—<\/div><div[^>]*>Committed</)
+    expect(h).not.toContain('No savings contribution biller')
+  })
+
+  it('a marked contribution is committed at its usual amount, and the prompt goes', () => {
+    const h = html(household(tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500, savingsContribution: true })))
+    expect(h).not.toContain('No savings contribution marked')
+    expect(h).toMatch(/>\$500<\/div><div[^>]*>Committed</)
+  })
+
+  it('a marked contribution set to take money back out shows its minus', () => {
+    const h = html(household(tpl('go', 'TO SAVINGS', 'Transfer', { amount: 200, savingsContribution: true })))
+    expect(h).toMatch(/>-\$200<\/div><div[^>]*>Committed</)
+  })
+})
+
+describe('an explanation row with a wide figure', () => {
+  it('puts its note on a line of its own, so the label keeps its width', async () => {
+    const { Row } = await import('./Projections.jsx')
+    const html = renderToString(<dl><Row k="NOV 26 on estimated balances" v="about -$1,000" note="a guess" below /></dl>)
+      .replace(/<!-- -->/g, '')
+    // label and figure share one line; the note comes after that line closes
+    expect(html).toMatch(/<div class="flex[^"]*"><dt[^>]*>NOV 26 on estimated balances<\/dt><dd[^>]*whitespace-nowrap[^>]*>about -\$1,000<\/dd><\/div><dd[^>]*>a guess<\/dd>/)
+    const inline = renderToString(<dl><Row k="Saved" v="$0" note="a note" /></dl>)
+    expect(inline).toMatch(/<dt[^>]*>Saved<\/dt><dd[^>]*>a note<\/dd><dd[^>]*>\$0<\/dd>/)
   })
 })

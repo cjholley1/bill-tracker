@@ -11,7 +11,7 @@ const writeFold = (open) => { try { localStorage.setItem(FOLD_KEY, open ? '1' : 
 
 // The By-date list: what needs the owner first, then the rest of the month in date
 // order with the TODAY line, then every done row folded into one line.
-export function MonthTriage({ list, y, m, today, isCurrent, rel, setPaid, onOpen }) {
+export function MonthTriage({ list, y, m, today, isCurrent, rel, setPaid, onOpen, contributionKeys }) {
   const [foldOpen, setFoldOpen] = useState(readFold)
   // Rows just tapped, held in the part of the list they were in (see PIN_MS).
   const [pinned, setPinned] = useState(() => new Map())
@@ -24,11 +24,11 @@ export function MonthTriage({ list, y, m, today, isCurrent, rel, setPaid, onOpen
     setPinned(new Map())
   }, [y, m])
 
-  const s = useMemo(() => triageSections(list, { y, m, today, isCurrent, pinned }),
-    [list, y, m, today, isCurrent, pinned])
+  const s = useMemo(() => triageSections(list, { y, m, today, isCurrent, pinned, contributionKeys }),
+    [list, y, m, today, isCurrent, pinned, contributionKeys])
 
   const toggle = (inst, paid) => {
-    const where = pinned.get(inst.id) || sectionOf(inst, y, m, today)
+    const where = pinned.get(inst.id) || sectionOf(inst, y, m, today, contributionKeys)
     setPinned((p) => new Map(p).set(inst.id, where))
     clearTimeout(timers.current.get(inst.id))
     timers.current.set(inst.id, setTimeout(() => {
@@ -53,7 +53,7 @@ export function MonthTriage({ list, y, m, today, isCurrent, rel, setPaid, onOpen
   )
   const open = s.before.length + s.after.length + s.undated.length
   // A row ticked a moment ago is still shown in Needs you, but no longer counted.
-  const needCount = s.needs.filter((i) => sectionOf(i, y, m, today) === 'needs').length
+  const needCount = s.needs.filter((i) => sectionOf(i, y, m, today, contributionKeys) === 'needs').length
 
   return (
     <div className="mt-4 space-y-2">

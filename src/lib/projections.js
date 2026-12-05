@@ -13,6 +13,7 @@
 import { addMonths, monthKey, trailingMonths } from './dates'
 import { PROPERTY_CATEGORIES } from './status'
 import { dollars } from './money'
+import { isMarkedContribution, towardSavings } from './savings'
 
 export const ITEM_NOUN = {
   singular: 'mission', plural: 'missions', Singular: 'Mission', Plural: 'Missions',
@@ -75,9 +76,14 @@ export const paysMonthly = (t) => (RATE_PER_MONTH[freqOf(t)] ?? 1) === 1
 //   'payment'  one payment, turned into a monthly figure by its schedule (billerBaseline)
 //   'month'    the monthly figure (billerBaseline; rentalBaseline, whatever the schedule)
 //   'oneoff'   not used: One-off keeps the bill out of the forecast (billerBaseline)
-//   'amount'   not used: a transfer with a usual amount commits that amount (committedFrom)
+//   'amount'   not used: the marked contribution with a usual amount commits that amount (committedFrom)
+//   'unmarked' not used: a transfer not marked as your savings contribution is not committed (committedFrom)
 export function currentValueUse(t) {
-  if (isContribution(t) && t.amount) return 'amount'
+  if (isContribution(t)) {
+    if (!isMarkedContribution(t)) return 'unmarked'
+    if (t.amount) return 'amount'
+    return paysMonthly(t) ? 'month' : 'payment'
+  }
   if (isRental(t)) return 'month'
   if (t.episodic === true) return 'oneoff'
   return paysMonthly(t) ? 'month' : 'payment'
@@ -101,8 +107,9 @@ export const isEpisodic = (t) =>
 export const isRental = (t) =>
   t.type === 'Income' && PROPERTY_CATEGORIES.includes(t.category)
 
-// Savings-contribution billers. Typed Transfer, never Expense -- counting a
+// Transfers between your own accounts. Typed Transfer, never Expense -- counting a
 // transfer to your own account as spending inflates every "out" figure in the app.
+// Which one is the savings contribution is your mark (isMarkedContribution).
 export const isContribution = (t) => t.type === 'Transfer'
 
 // Balance billers carry an explicit accountKind. Where it is missing the name
@@ -461,28 +468,36 @@ export function baselines(templates, instances, months, allMonths) {
   return { income: round2(income), bills: round2(bills), rows, unresolved }
 }
 
-/** The committed monthly savings contribution: the Transfer billers, summed. */
-export function committedFrom(templates, instances, months) {
-  const rows = templates.filter((t) => t.active && isContribution(t))
+/**
+ * The committed monthly savings contribution: the live transfer bills you marked
+ * as your savings contribution, summed. Only what you say counts: a bill's usual
+ * amount, in its direction (a planned withdrawal commits a minus), or with none
+ * the current value you typed, or else $0. Never worked out from history, so the
+ * basis cannot move it. value null means nothing is marked, and Projections asks
+ * you to mark or create one.
+ */
+export function committedFrom(templates) {
+  const rows = templates.filter((t) => t.active && isMarkedContribution(t))
   if (!rows.length) {
-    return { value: null, reason: 'No savings-contribution biller yet', rows: [] }
+    return { value: null, reason: 'No transfer marked as your savings contribution', rows: [] }
   }
   let sum = 0
   const detail = []
   for (const t of rows) {
-    // A stated amount on the biller is the commitment. Fall back to what has
-    // actually been transferred only when nothing is stated.
-    // A biweekly $250 contribution is 26/12 of $250 a month, the same rate the
-    // history fallback below applies.
+    // A biweekly $250 contribution is 26/12 of $250 a month.
     const rate = RATE_PER_MONTH[freqOf(t)] ?? 1
-    let v = t.amount ? Math.abs(t.amount) * rate : null
-    let how = rate === 1 ? 'stated on the biller' : `stated on the biller, × ${round2(rate)}/mo`
-    if (v == null) {
-      const b = billerBaseline(t, instances, months)
-      v = b.value
-      how = b.detail || 'from history'
+    let v, how
+    if (t.amount) {
+      v = round2(towardSavings(t.amount) * rate)
+      how = rate === 1 ? 'stated on the biller' : `stated on the biller, × ${round2(rate)}/mo`
+    } else if (t.currentOverride != null && t.currentOverride !== '') {
+      v = overrideMonthly(t)
+      how = 'current value you entered'
+    } else {
+      v = 0
+      how = 'no usual amount: type one to commit to it'
     }
-    if (v != null) sum += v
+    sum += v
     detail.push({ name: t.name, value: v, how })
   }
   // Zero here is a real answer -- "you have committed nothing" -- not missing data.
@@ -597,10 +612,12 @@ export function burnRate(instances, templates, window) {
     for (const i of instances) {
       if (i.type !== 'Transfer' || !inFlows(i)) continue
       const k = midx(i.year, i.month)
-      if (openMonths.has(k)) sentOpening += Math.abs(i.amount || 0)
-      else if (k >= since) sentSince += Math.abs(i.amount || 0)
+      // Each transfer in its direction: money taken back out of savings is not
+      // money moved in. A stretch that took out more than it put in moved nothing.
+      if (openMonths.has(k)) sentOpening += towardSavings(i.amount)
+      else if (k >= since) sentSince += towardSavings(i.amount)
     }
-    movedIn = Math.min(sentOpening, opening) + Math.min(sentSince, grew)
+    movedIn = Math.min(Math.max(0, sentOpening), opening) + Math.min(Math.max(0, sentSince), grew)
   }
 
   let income = 0, bills = 0, episodicIncome = 0, episodicBills = 0, estimated = 0
@@ -977,7 +994,7 @@ export function buildHistory({ templates, instances, today, basis = '12m', ancho
   const kinds = accountKinds(templates)
   const base = baselines(templates, instances, window.months, complete)
   const burn = burnRate(instances, templates, window)
-  const committed = committedFrom(templates, instances, window.months)
+  const committed = committedFrom(templates)
   const observed = minObservedBurn(instances, templates, today)
   const minBurn = minBurnOverride != null && minBurnOverride !== ''
     ? Math.abs(Number(minBurnOverride))

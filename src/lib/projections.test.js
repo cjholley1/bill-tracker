@@ -222,9 +222,10 @@ describe('what the bill sheet says about the current value is what the maths doe
   for (const [type, category] of [['Expense', 'Bill'], ['Income', 'Income'], ['Income', 'Elm Street'], ['Transfer', 'Transfer'],
     ['Expense', 'Elm Street'], ['Transfer', 'Elm Street']])
     for (const frequency of [undefined, 'monthly', 'biweekly', 'semimonthly', 'quarterly', 'semiannual', 'annual', 'manual', 'oneoff', 'weekly'])
+    for (const savingsContribution of type === 'Transfer' ? [true, false] : [undefined])
       for (const episodic of [false, true, undefined])
         for (const amount of [0, -200, 200, null, undefined])
-          cases.push({ key: 'k', name: 'K', active: true, type, category, frequency, episodic, amount })
+          cases.push({ key: 'k', name: 'K', active: true, type, category, frequency, episodic, amount, savingsContribution })
   // Two ledgers: nothing recorded yet, and six months of this bill paid at 100. A rule that only
   // shows once a bill has history (or only without it) has to hold on both.
   const history = (t) => months.map(({ y, m }) => ({ id: `k_${y}-${m}`, templateKey: 'k', name: 'K', year: y, month: m,
@@ -242,7 +243,7 @@ describe('what the bill sheet says about the current value is what the maths doe
       const use = currentValueUse(t)
       const without = counted(t, rows), withValue = counted({ ...t, currentOverride: typed }, rows)
       const tag = JSON.stringify({ ...t, typed, history: rows.length })
-      if (use === 'oneoff' || use === 'amount') expect(withValue, tag).toBe(without)               // "not used" is true
+      if (use === 'oneoff' || use === 'amount' || use === 'unmarked') expect(withValue, tag).toBe(without) // "not used" is true
       else if (use === 'month') expect(withValue, tag).toBe(typed)                                  // counted as typed, a typed 0 included
       else expect(withValue, tag).toBeCloseTo(typed * RATE[t.frequency], 2)                         // turned monthly by the schedule
       if (use === 'payment') expect(RATE[t.frequency] ?? 1, tag).not.toBe(1)
@@ -254,10 +255,13 @@ describe('what the bill sheet says about the current value is what the maths doe
       const tag = JSON.stringify({ ...t, history: rows.length })
       // Which branch the forecast takes for this bill, without asking currentValueUse.
       let branch
-      const stated = t.type === 'Transfer' && /^stated on the biller/.test(committedFrom([v], rows, months).rows[0].how)
-      if (stated) {
-        branch = 'amount'
-        expect(committedFrom([v], rows, months).value, tag).toBeCloseTo(Math.abs(t.amount) * (RATE[t.frequency] ?? 1), 2)
+      if (t.type === 'Transfer') {
+        const c = committedFrom([v], rows, months)
+        if (!c.rows.length) branch = 'unmarked'
+        else if (/^stated on the biller/.test(c.rows[0].how)) {
+          branch = 'amount'
+          expect(c.value, tag).toBeCloseTo(-t.amount * (RATE[t.frequency] ?? 1), 2)   // a minus stored is money into savings
+        } else branch = c.value === 900 ? 'month' : 'payment'
       } else {
         const b = baselines([v], rows, months, months).rows[0]
         branch = b.method === 'episodic' ? 'oneoff' : b.method === 'override' ? (b.value === 900 ? 'month' : 'payment') : b.method
@@ -265,15 +269,19 @@ describe('what the bill sheet says about the current value is what the maths doe
       expect(currentValueUse(t), tag).toBe(branch)
     }
   })
-  it('rent is always the monthly rent, a one-off is left out, and a transfer with a usual amount commits that amount', () => {
+  it('rent is always the monthly rent, a one-off is left out, and only the marked transfer commits', () => {
     const rent = { type: 'Income', category: 'Elm Street', frequency: 'quarterly' }
     expect(currentValueUse(rent)).toBe('month')
     expect(currentValueUse({ ...rent, episodic: true })).toBe('month')           // One-off does not reach rent
     expect(currentValueUse({ type: 'Expense', category: 'Bill', frequency: 'annual' })).toBe('payment')
     expect(currentValueUse({ type: 'Expense', category: 'Bill', frequency: 'annual', episodic: true })).toBe('oneoff')
-    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: -200 })).toBe('amount')
-    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: -200, episodic: true })).toBe('amount')
-    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: 0, frequency: 'biweekly' })).toBe('payment')
+    const marked = { type: 'Transfer', category: 'Transfer', savingsContribution: true }
+    expect(currentValueUse({ ...marked, amount: -200 })).toBe('amount')
+    expect(currentValueUse({ ...marked, amount: -200, episodic: true })).toBe('amount')
+    expect(currentValueUse({ ...marked, amount: 0, frequency: 'biweekly' })).toBe('payment')
+    expect(currentValueUse({ ...marked, amount: 0 })).toBe('month')
+    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: -200 })).toBe('unmarked')
+    expect(currentValueUse({ type: 'Transfer', category: 'Transfer', amount: 0 })).toBe('unmarked')
   })
   it('a one-off stays out of the forecast even with a current value typed on it', () => {
     const r = billerBaseline({ key: 'refund', name: 'Refund', type: 'Income', category: 'Income', active: true, episodic: true, currentOverride: 900 }, [], months)
@@ -595,6 +603,49 @@ describe('burn rate: contributions into a savings account that is left out', () 
       expect(r.value).toBe(1500)
     })
 
+    // Transfers read in their direction (a negative stored figure is money INTO
+    // savings), and a stretch that took out more than it put in moved nothing in.
+    // `moves[k]` are the stored transfer rows of month k; `bal[k - OPEN]` the
+    // savings balance as month k begins. Nothing else changes between the cases.
+    const build3 = (moves, bal) => {
+      const months = REF_MONTHS.slice(0, 12)
+      const rows = []
+      let checking = 40000
+      months.forEach((m, k) => {
+        rows.push(inst('pay', m.y, m.m, 'Income', 4000), inst('rentx', m.y, m.m, 'Expense', -2000),
+          inst('bal', m.y, m.m, 'Balance', checking))
+        if (k >= OPEN) rows.push(inst('sav', m.y, m.m, 'Balance', bal[k - OPEN]))
+        ;(moves[k] || []).forEach((a, j) => rows.push(inst('save', m.y, m.m, 'Transfer', a, { id: `save-${k}-${j}` })))
+        checking += 4000 - 2000 - 1500 + (moves[k] || []).reduce((s, a) => s + a, 0)
+      })
+      return burnRate(rows, tpls, win(months))
+    }
+    const flat = (v) => Array(5).fill(v)
+
+    it('the opening month counts what went in less what came back out', () => {
+      // 5000 in and 2000 back out the month before the account appears: 3000 moved
+      // in, under its 8000 opening balance. Read by size it would be 7000.
+      const r = build3({ [OPEN - 1]: [-5000, 2000] }, flat(8000))
+      expect(r.movedToNewAccounts).toBe(3000)
+    })
+
+    it('an opening month that only took money out moved nothing in', () => {
+      // Read without the floor this would be -2000, and by size +2000; either
+      // would move everyday spending by money that never went into savings.
+      const r = build3({ [OPEN - 1]: [2000] }, flat(8000))
+      expect(r.movedToNewAccounts).toBe(0)
+      // so everyday spending is read from the balances alone, as with no transfer at all
+      const none = build3({}, flat(8000))
+      near(r.untracked, none.untracked - 2000)        // the 2000 came back into checking
+    })
+
+    it('months after it appears that took out more than they put in moved nothing in', () => {
+      // 1000 in, then 3000 out; the account still ends 3000 up (from elsewhere).
+      // In direction: -2000, floored to 0. Unfloored: -2000. By size: 4000, capped at 3000.
+      const r = build3({ [OPEN]: [-1000], [OPEN + 1]: [3000] }, [8000, 9000, 6000, 11000, 11000])
+      expect(r.movedToNewAccounts).toBe(0)
+    })
+
     it('nor when the first row is $0, so the account first shows a month later', () => {
       // An account opened empty: Aug holds a $0 row (not a recorded balance), Aug's
       // 500 lands on 1 Sep, so Sep's 500 is the first balance and holds it.
@@ -727,10 +778,12 @@ describe('baselines: a monthly bill is counted by how often it appears', () => {
     expect(r.share).toBe(1)
   })
 
-  it('a savings contribution keeps its usual amount: it is a plan, not a bill', () => {
-    const t = tpl('save', 'Transfer', { key: 'x' })
+  it('a marked contribution with no usual amount commits $0, whatever went through: history never sets it', () => {
+    const t = tpl('save', 'Transfer', { key: 'x', savingsContribution: true })
     const rows = [...steady, ...sparse([9, 10, 11], -500, 'Transfer')]
-    expect(committedFrom([t], rows, months).value).toBe(500)
+    const c = committedFrom([t], rows, months)
+    expect(c.value).toBe(0)
+    expect(c.rows[0].how).toMatch(/no usual amount/)
   })
 
   it('flows into capacity: a lone refund no longer swamps the forecast', () => {
@@ -744,15 +797,15 @@ describe('baselines: a monthly bill is counted by how often it appears', () => {
 
 describe('committed: a stated amount follows the biller frequency', () => {
   it('a biweekly $250 contribution is 26/12 × $250 a month', () => {
-    const t = tpl('save', 'Transfer', { amount: -250, frequency: 'biweekly' })
+    const t = tpl('save', 'Transfer', { amount: -250, frequency: 'biweekly', savingsContribution: true })
     near(committedFrom([t], [], []).value, 250 * 26 / 12, 0.0001)
   })
 
   it('a twice-a-month and a quarterly contribution too, and monthly is untouched', () => {
     const rows = [
-      tpl('a', 'Transfer', { amount: -100, frequency: 'semimonthly' }),
-      tpl('b', 'Transfer', { amount: -300, frequency: 'quarterly' }),
-      tpl('c', 'Transfer', { amount: -50 }),
+      tpl('a', 'Transfer', { amount: -100, frequency: 'semimonthly', savingsContribution: true }),
+      tpl('b', 'Transfer', { amount: -300, frequency: 'quarterly', savingsContribution: true }),
+      tpl('c', 'Transfer', { amount: -50, savingsContribution: true }),
     ]
     expect(committedFrom(rows, [], []).value).toBe(200 + 100 + 50)
   })
@@ -1297,7 +1350,7 @@ describe('Saved: what landed in savings, from recorded balances (S24)', () => {
     tpl('pay', 'Income'), tpl('bill', 'Expense'),
     tpl('chk', 'Balance', { name: 'MAIN CHECKING BALANCE' }),
     tpl('sav', 'Balance', { name: 'RAINY DAY SAVINGS', accountKind: 'savings' }),
-    tpl('contrib', 'Transfer', { amount: -500 }),
+    tpl('contrib', 'Transfer', { amount: -500, savingsContribution: true }),
   ]
   const flows = span(2026, 1, 11).flatMap(({ y, m }) => [
     inst('pay', y, m, 'Income', 4000), inst('bill', y, m, 'Expense', -1500),
@@ -1358,7 +1411,7 @@ describe('Saved: mission money leaving in the month is not a shortfall (S54)', (
     tpl('pay', 'Income'), tpl('bill', 'Expense'),
     tpl('chk', 'Balance', { name: 'MAIN CHECKING BALANCE' }),
     tpl('sav', 'Balance', { name: 'RAINY DAY SAVINGS', accountKind: 'savings' }),
-    tpl('contrib', 'Transfer', { amount: -500 }),
+    tpl('contrib', 'Transfer', { amount: -500, savingsContribution: true }),
   ]
   const flows = span(2026, 1, 11).flatMap(({ y, m }) => [
     inst('pay', y, m, 'Income', 4000), inst('bill', y, m, 'Expense', -1500), inst('chk', y, m, 'Balance', 3000),

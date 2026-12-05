@@ -5,7 +5,8 @@ import { MonthTriage } from './MonthTriage'
 import { useToday } from '../lib/useToday'
 import { cmpMonth, addMonths } from '../lib/dates'
 import { fmt, fmtSigned, isNegative, sumCents, parseAmount, amountProblem, amountText } from '../lib/money'
-import { forMonth, monthTotals, billProgress, missedBills, nextMonthRows } from '../lib/calc'
+import { forMonth, monthTotals, billProgress, missedBills } from '../lib/calc'
+import { asBill, asBills, nextMonthBills } from '../lib/savings'
 import { displayStatus, CATEGORY_ORDER, CATEGORY_EMOJI, GROUP_CATEGORIES } from '../lib/status'
 import { afterBills, rowKind } from '../lib/afterBills'
 import { AfterBillsNote, afterBillsFigure } from '../components/AfterBills'
@@ -21,7 +22,7 @@ import { MonthBar, AlertPills, SummaryCard } from '../components/MonthTop'
 const VIEW_KEY = 'bt.monthView'
 
 export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
-  const { instances, templates, setPaid, updateInstance, needsReview, effectiveAmount } = useData()
+  const { instances, templates, setPaid, updateInstance, needsReview, effectiveAmount, contributionKeys } = useData()
   const today = useToday()
   const { y, m } = ym
   const [editing, setEditing] = useState(null)
@@ -34,29 +35,33 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
 
   const monthList = useMemo(() => forMonth(instances, y, m), [instances, y, m])
   const totals = monthTotals(monthList.filter((i) => i.category !== 'Transfer'))
-  const prog = billProgress(monthList)
+  // A payment into savings on the bill you marked as your contribution counts
+  // like a bill here (see lib/savings); every other transfer is left out.
+  const prog = billProgress(asBills(monthList, contributionKeys))
   const accounts = useMemo(() => accountsOf(monthList), [monthList])
   const rel = cmpMonth(y, m, today.y, today.m)
   const isCurrent = rel === 0
 
-  const missed = useMemo(() => missedBills(instances, today), [instances, today])
+  const missed = useMemo(
+    () => missedBills(asBills(instances, contributionKeys), today), [instances, today, contributionKeys])
   const missedTotal = sumCents(missed.map((i) => Math.abs(i.amount)))
 
   const statuses = useMemo(() => {
     const map = new Map()
-    for (const i of monthList) map.set(i.id, displayStatus(i, y, m, today))
+    for (const i of monthList) map.set(i.id, displayStatus(asBill(i, contributionKeys), y, m, today))
     return map
-  }, [monthList, y, m, today])
+  }, [monthList, y, m, today, contributionKeys])
 
   // On the current month the last days see the first days of the next one: its
   // bills due within 3 days count in the due-soon chip and the bank total, whether
-  // or not that month has been opened (see nextMonthRows). Read-only.
+  // or not that month has been opened (see nextMonthRows), the contribution
+  // included. Read-only.
   const ahead = useMemo(() => {
     if (!isCurrent) return []
     const next = addMonths(today.y, today.m, 1)
-    return nextMonthRows(instances, templates, today, effectiveAmount)
+    return nextMonthBills(instances, templates, today, effectiveAmount, contributionKeys)
       .map((i) => ({ i, s: displayStatus(i, next.y, next.m, today) }))
-  }, [isCurrent, instances, templates, today, effectiveAmount])
+  }, [isCurrent, instances, templates, today, effectiveAmount, contributionKeys])
 
   const alerts = useMemo(() => {
     const of = (s) => monthList.filter((i) => statuses.get(i.id) === s)
@@ -107,7 +112,7 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
         note={<EstimateNote y={y} m={m} fix="Check each against the bank, then Save." />} />
 
       {view === 'sequential'
-        ? <MonthTriage list={monthList} y={y} m={m} today={today} isCurrent={isCurrent} rel={rel}
+        ? <MonthTriage list={monthList} y={y} m={m} today={today} isCurrent={isCurrent} rel={rel} contributionKeys={contributionKeys}
             setPaid={setPaid} onOpen={setEditing} />
         : <Grouped list={monthList} y={y} m={m} today={today}
             setPaid={setPaid} onOpen={setEditing} updateInstance={updateInstance} />}

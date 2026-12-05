@@ -4,13 +4,14 @@ import { collection, doc, onSnapshot, setDoc, updateDoc, writeBatch, deleteDoc, 
 import { auth, db } from '../firebase'
 import { monthKey, todayParts, cmpMonth, addMonths } from './dates'
 import { occurrencesIn, planMonth, keptIds, withReadDays, advanceNextDue, instanceId, adhocInstanceId, isAdhoc, isIntervalFreq } from './frequency'
-import { accountKindOf, isContribution, midx } from './projections'
+import { accountKindOf, midx } from './projections'
 import { addOneOffWith } from './oneOff'
+import { contributionKeys as contributionKeysOf, savingsCarry } from './savings'
 import { configureCategories } from './status'
 import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
 import { writeSlots } from './offerWrite'
 import { saveBalancesWith } from './balances'
-import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
+import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autopayDue, oneOffRow, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -186,21 +187,14 @@ export function DataProvider({ children }) {
     })
   }, [templates, effectiveAmount, history])
 
-  // What actually landed in savings in a given month: the contribution rows the
-  // user ticked off. Unticked ones are not assumed to have gone through.
-  const contributionKeys = useMemo(
-    () => new Set((templates || []).filter(isContribution).map((t) => t.key)), [templates])
+  // What actually moved into savings in a given month: the transfer rows the
+  // user ticked off, each in its direction (see lib/savings). Unticked ones are
+  // not assumed to have gone through.
+  const paidContribution = useMemo(() => savingsCarry(instances, templates), [instances, templates])
 
-  const paidContribution = useCallback((y, m) => {
-    if (!instances) return 0
-    let sum = 0
-    for (const i of instances) {
-      if (i.year !== y || i.month !== m || !i.paid) continue
-      if (!contributionKeys.has(i.templateKey)) continue
-      sum += Math.abs(i.amount || 0)
-    }
-    return sum
-  }, [instances, contributionKeys])
+  // The bills you marked as your savings contribution: their payments into
+  // savings are due, ticked and counted like bills.
+  const contributionKeys = useMemo(() => contributionKeysOf(templates || []), [templates])
 
   // ---- materialize a month from active templates (idempotent, self-healing) ----
   const materializeMonth = useCallback(async (y, m) => {
@@ -355,12 +349,11 @@ export function DataProvider({ children }) {
   useEffect(() => {
     if (!ready || !prefs.autoMarkAutopay) return
     const t = todayParts()
-    const dormant = new Set(templates.filter((x) => !x.active).map((x) => x.key))
-    const due = instances.filter((i) => autoMarkable(i, t, dormant))
+    const due = autopayDue(instances, templates, contributionKeys, t)
     if (!due.length) return
     commitAll(due.map((i) => (b) => b.update(doc(db, 'instances', i.id), { paid: true })))
       .catch((e) => console.error('auto-mark failed', e))
-  }, [ready, instances, prefs, templates])
+  }, [ready, instances, prefs, templates, contributionKeys])
 
   // ---- resolve missions whose target month has gone by --------------------
   // A mission un-checks itself once its date passes, and settles to achieved or
@@ -488,17 +481,10 @@ export function DataProvider({ children }) {
 
   // A one-off entry against a bill in a specific month: an extra charge, or a
   // credit (negative expense) like an insurance refund.
-  const addAdhoc = useCallback(async (t, y, m, { amount, dueDay, notes, isCredit }) => {
+  const addAdhoc = useCallback(async (t, y, m, entry) => {
     const stamp = `${y}${m}${Math.floor(Math.random() * 1e6)}`
     const id = adhocInstanceId(t.key, y, m, stamp)
-    const amt = isCredit ? Math.abs(amount) : storedAmount(t.type, amount)
-    await setDoc(doc(db, 'instances', id), {
-      templateKey: t.key, year: y, month: m, seq: 99,
-      name: t.name, category: t.category, type: t.type,
-      dueDay: dueDay ?? null, dueLabel: '', amount: amt,
-      autopay: false, paid: false, userOverride: true, adhoc: true,
-      isCredit: !!isCredit, notes: notes || '',
-    })
+    await setDoc(doc(db, 'instances', id), oneOffRow(t, y, m, entry))
     setUndoAction({ label: `Added one-off: ${t.name}`, at: Date.now(), undo: () => deleteDoc(doc(db, 'instances', id)) })
     return id
   }, [])
@@ -720,10 +706,10 @@ export function DataProvider({ children }) {
     notice, dismissNotice, retireUndo,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     setDormant, saveProperty, savePlan, savePrefs, deleteInstance, signOut,
-    addMission, saveMission, deleteMission, effectiveAmount,
+    addMission, saveMission, deleteMission, effectiveAmount, contributionKeys,
     undoAction, clearUndo,
     saveBalances,
-  }), [effectiveAmount, user, ready, error, templates, instances, properties, missions, plan, prefs, categorySignature,
+  }), [effectiveAmount, contributionKeys, user, ready, error, templates, instances, properties, missions, plan, prefs, categorySignature,
     notice, dismissNotice, retireUndo,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     addOneOff,

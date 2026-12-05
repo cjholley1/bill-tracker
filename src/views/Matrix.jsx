@@ -4,30 +4,45 @@ import { todayParts, MONTHS, cmpMonth } from '../lib/dates'
 import { fmt } from '../lib/money'
 import { isNoBillRefund } from '../lib/status'
 import { Card } from '../components/ui'
+import { asBill } from '../lib/savings'
+
+// One row per bill for the year, a cell per month. The marked savings contribution
+// has a row like any bill: a month's payment into savings is a cell, money coming
+// back out is not. Other transfers stay off. Each cell keeps the stored row (`row`,
+// what a tap writes to) beside the bill reading of it (`bill`, what it shows).
+// A one-off with no bill is a line of its own, keyed by its id. On the
+// contribution row a month's cell is its regular row: an extra one-off beside it
+// never takes the cell, what a tap ticks, or the average. (Other bills with
+// several rows in a month are shown as they always were.)
+export function matrixRows(instances, year, showIncome, contributionKeys = new Set()) {
+  const list = instances.filter((i) => i.year === year)
+    .map((row) => ({ row, bill: asBill(row, contributionKeys) }))
+    .filter(({ bill }) => (bill.type === 'Expense' || (showIncome && bill.type === 'Income')) && bill.amount !== 0)
+  const byBill = new Map()
+  for (const c of list) {
+    const i = c.bill
+    if (c.row.adhoc && contributionKeys.has(i.templateKey)) continue
+    const key = i.templateKey ?? i.id
+    if (!byBill.has(key)) byBill.set(key, { key, name: i.name, dueDay: i.dueDay ?? 99, type: i.type, cells: {} })
+    byBill.get(key).cells[i.month] = c
+  }
+  return [...byBill.values()].sort((a, b) => a.dueDay - b.dueDay || a.name.localeCompare(b.name))
+}
 
 // The beloved Excel view: bills down, months across, tap a cell to toggle paid.
 export function Matrix() {
-  const { instances, setPaid } = useData()
+  const { instances, setPaid, contributionKeys } = useData()
   const today = todayParts()
   const years = useMemo(() =>
     [...new Set(instances.map((i) => i.year))].sort((a, b) => b - a), [instances])
   const [year, setYear] = useState(today.y)
   const [showIncome, setShowIncome] = useState(false)
 
-  const rows = useMemo(() => {
-    const list = instances.filter((i) =>
-      i.year === year && (i.type === 'Expense' || (showIncome && i.type === 'Income')) && i.amount !== 0)
-    const byBill = new Map()
-    for (const i of list) {
-      const key = i.templateKey ?? i.id   // a one-off with no bill is a line of its own
-      if (!byBill.has(key)) byBill.set(key, { key, name: i.name, dueDay: i.dueDay ?? 99, type: i.type, cells: {} })
-      byBill.get(key).cells[i.month] = i
-    }
-    return [...byBill.values()].sort((a, b) => a.dueDay - b.dueDay || a.name.localeCompare(b.name))
-  }, [instances, year, showIncome])
+  const rows = useMemo(() => matrixRows(instances, year, showIncome, contributionKeys),
+    [instances, year, showIncome, contributionKeys])
 
   const yearAvg = (r) => {
-    const vals = Object.values(r.cells).map((i) => Math.abs(i.amount)).filter((v) => v > 0)
+    const vals = Object.values(r.cells).map(({ bill }) => Math.abs(bill.amount)).filter((v) => v > 0)
     return vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : 0
   }
 
@@ -68,7 +83,7 @@ export function Matrix() {
                     {r.name}
                   </td>
                   {MONTHS.map((_, idx) => {
-                    const i = r.cells[idx + 1]
+                    const i = r.cells[idx + 1]?.bill
                     if (!i) return <td key={idx} className="px-1.5 py-1.5 text-center text-slate-700">·</td>
                     const past = cmpMonth(i.year, i.month, today.y, today.m) < 0 ||
                       (cmpMonth(i.year, i.month, today.y, today.m) === 0 && (i.dueDay ?? 99) < today.day)
@@ -81,7 +96,7 @@ export function Matrix() {
                       : past ? (i.autopay ? 'text-sky-400' : 'text-red-400 font-bold') : 'text-slate-400'
                     return (
                       <td key={idx} className="px-1 py-1 text-center">
-                        <button onClick={() => setPaid(i, !i.paid)} className={`rounded-md px-1 py-0.5 font-mono ${cls} active:bg-slate-800`}>
+                        <button onClick={() => setPaid(r.cells[idx + 1].row, !i.paid)} className={`rounded-md px-1 py-0.5 font-mono ${cls} active:bg-slate-800`}>
                           {i.paid ? '✓' : '·'}{back ? '+' : ''}{Math.round(Math.abs(i.amount))}
                         </button>
                       </td>
