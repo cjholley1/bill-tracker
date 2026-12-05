@@ -4,6 +4,7 @@ import { useToday } from '../lib/useToday'
 import { MONTHS, addMonths, monthKey, cmpMonth, ordinalDay } from '../lib/dates'
 import { fmt, fmtCents } from '../lib/money'
 import { freqLabel } from '../lib/frequency'
+import { marksOf, cardIn } from '../lib/paidWith'
 import { Card, Chip, Sheet, Btn } from '../components/ui'
 
 // Anything filed under Subscription, plus the usual streaming suspects that
@@ -109,13 +110,20 @@ export function Subscriptions() {
   }, [instances])
 
   const { active, dormant } = useMemo(() => {
+    // What a subscription costs is shown whatever pays for it. One on a card this
+    // month is tagged with the card, and the burden says how much of it is paid
+    // inside card payments (lib/paidWith.js): the same test as the month's money,
+    // so a mark that starts in a later month tags nothing yet.
+    const marks = marksOf(templates, instances)
+    const cardOf = (t) => cardIn(marks, t.key, today.y, today.m)
     const subs = templates.filter(isSubscription)
-      .map((t) => buildSub(t, byTemplate.get(t.key) || [], today))
+      .map((t) => ({ ...buildSub(t, byTemplate.get(t.key) || [], today), card: cardOf(t) }))
       .sort((a, b) => b.perMonth - a.perMonth)
     return { active: subs.filter((s) => s.t.active), dormant: subs.filter((s) => !s.t.active) }
-  }, [templates, byTemplate, today])
+  }, [templates, instances, byTemplate, today])
 
   const monthly = active.reduce((s, x) => s + x.perMonth, 0)
+  const onCards = active.filter((s) => s.card).reduce((s, x) => s + x.perMonth, 0)
   const saved = dormant.filter(countsAsSaved).reduce((s, x) => s + x.perMonth, 0)
   const creeping = active.filter((s) => s.creep)
   const stalled = active.filter((s) => s.stale)
@@ -139,6 +147,11 @@ export function Subscriptions() {
             <div className="mt-1 text-xs font-bold uppercase tracking-wide text-slate-500">per year</div>
           </div>
         </div>
+        {active.some((s) => s.card) && (
+          <p className="mt-2 text-xs text-violet-300">
+            💳 {fmt(onCards)}/mo of this goes on cards, so it is paid inside those card payments.
+          </p>
+        )}
         <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-800 pt-3">
           <Chip tone="slate">📺 {active.length} active</Chip>
           <Chip tone="slate">🪦 {dormant.length} dormant</Chip>
@@ -223,6 +236,7 @@ function SubRow({ s, onOpen }) {
       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
         <span>{t.dueLabel || (t.dueDay ? ordinalDay(t.dueDay) : '—')}</span>
         {t.autopay && <span className="font-bold text-sky-500">AUTO</span>}
+        {s.card && <span className="font-bold text-violet-400">💳 {s.card.name}</span>}
         {s.perYear !== 12 && <span>· {freqLabel(t.frequency || 'monthly')}</span>}
         <span>· last {s.lastPaid ? chargeTag(s.lastPaid) : 'never'}</span>
       </div>
@@ -301,6 +315,7 @@ function SubSheet({ s, onClose, today }) {
 
       <div className="mt-3 flex flex-wrap gap-2">
         {s.t.autopay && <Chip tone="blue">🏦 Autopay</Chip>}
+        {s.card && <Chip tone="slate">💳 On {s.card.name}</Chip>}
         <Chip tone={s.lastPaid ? 'slate' : 'amber'}>
           🗓️ Last charged {s.lastPaid ? chargeTag(s.lastPaid) : 'never'}
         </Chip>

@@ -3,7 +3,7 @@ import { MissedSheet } from '../components/MissedSheet'
 import { useData } from '../lib/DataContext'
 import { MonthTriage } from './MonthTriage'
 import { useToday } from '../lib/useToday'
-import { cmpMonth, addMonths } from '../lib/dates'
+import { cmpMonth, addMonths, MONTHS } from '../lib/dates'
 import { fmt, fmtSigned, isNegative, sumCents, parseAmount, amountProblem, amountText } from '../lib/money'
 import { forMonth, monthTotals, billProgress, missedBills } from '../lib/calc'
 import { asBill, asBills, nextMonthBills } from '../lib/savings'
@@ -17,7 +17,8 @@ import { AccountsLine, BalancesSheet } from '../components/Balances'
 import { accountsOf } from '../lib/balances'
 import { EditInstanceSheet } from '../components/EditInstanceSheet'
 import { Card, AmountEditor } from '../components/ui'
-import { MonthBar, AlertPills, SummaryCard } from '../components/MonthTop'
+import { MonthBar, AlertPills, SummaryCard, CardBillsLine } from '../components/MonthTop'
+import { withCards, cardBillsOf, cardHoldsRow } from '../lib/paidWith'
 
 const VIEW_KEY = 'bt.monthView'
 
@@ -36,8 +37,16 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
   const monthList = useMemo(() => forMonth(instances, y, m), [instances, y, m])
   const totals = monthTotals(monthList.filter((i) => i.category !== 'Transfer'))
   // A payment into savings on the bill you marked as your contribution counts
-  // like a bill here (see lib/savings); every other transfer is left out.
+  // like a bill here (see lib/savings); every other transfer is left out. A bill
+  // on a card is never left to pay from the bank (lib/paidWith.js).
   const prog = billProgress(asBills(monthList, contributionKeys))
+  // Whether a bill on a card has a card payment to be counted in: one test for
+  // the Month line, After bills and the row's sheet (lib/paidWith cardHoldsRow).
+  const cardHolds = useMemo(() => {
+    const byKey = new Map(templates.map((t) => [t.key, t]))
+    return (i) => cardHoldsRow(i, instances, byKey.get(i.onCard.key))
+  }, [templates, instances])
+  const onCards = useMemo(() => cardBillsOf(monthList, cardHolds), [monthList, cardHolds])
   const accounts = useMemo(() => accountsOf(monthList), [monthList])
   const rel = cmpMonth(y, m, today.y, today.m)
   const isCurrent = rel === 0
@@ -59,7 +68,8 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
   const ahead = useMemo(() => {
     if (!isCurrent) return []
     const next = addMonths(today.y, today.m, 1)
-    return nextMonthBills(instances, templates, today, effectiveAmount, contributionKeys)
+    // Rows stood in for a month not opened yet are read through the marks too.
+    return withCards(nextMonthBills(instances, templates, today, effectiveAmount, contributionKeys), templates, instances)
       .map((i) => ({ i, s: displayStatus(i, next.y, next.m, today) }))
   }, [isCurrent, instances, templates, today, effectiveAmount, contributionKeys])
 
@@ -76,8 +86,8 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
 
   // What the spending accounts hold once the month's bills are through (see lib/afterBills).
   const after = useMemo(
-    () => afterBills(monthList, { kindOf: rowKind(new Map(templates.map((t) => [t.key, t]))), rel }),
-    [monthList, templates, rel])
+    () => afterBills(monthList, { kindOf: rowKind(new Map(templates.map((t) => [t.key, t]))), rel, cardHolds }),
+    [monthList, templates, rel, cardHolds])
 
   // Bills the schedule says aren't due this month -- the old spreadsheet's
   // green $0 fill-forward cells, kept visible so nothing feels lost.
@@ -106,6 +116,8 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
         ]}
         note={<AfterBillsNote ab={after} m={m} />}
       >
+        <CardBillsLine count={onCards.count} amount={onCards.amount} loose={onCards.loose}
+          months={`${MONTHS[m - 1]} or ${MONTHS[m % 12]}`} />
         <AccountsLine accounts={accounts} rel={rel} onOpen={() => setBalancesOpen(true)} />
       </SummaryCard>
       <BalancesSheet open={balancesOpen} onClose={() => setBalancesOpen(false)} accounts={accounts} y={y} m={m}
@@ -227,7 +239,9 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
             </Card>
           )
         }
-        const sub = monthTotals(rows)
+        // A group's own net: its bills on a card are its own cost too, and the
+        // card payment is filed under Credit Card, not here.
+        const sub = monthTotals(rows, { withCards: true })
         const isProp = GROUP_CATEGORIES.includes(cat)
         return (
           <div key={cat} className="mt-5">

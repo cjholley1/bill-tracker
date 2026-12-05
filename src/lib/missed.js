@@ -21,9 +21,9 @@ export function missedGroups(ids, rows) {
     months.get(k).rows.push(i)
   }
   return [...months.entries()].sort((a, b) => b[0] - a[0]).map(([, g]) => ({
-    ...g, due: sumCents(g.rows.filter((i) => !i.paid).map((i) => Math.abs(i.amount))),
+    ...g, due: sumCents(g.rows.filter((i) => !i.paid && !i.onCard).map((i) => Math.abs(i.amount))),
   }))
 }
 
 /** How many of the sheet's rows are still unpaid. */
-export const unpaidCount = (groups) => groups.reduce((n, g) => n + g.rows.filter((i) => !i.paid).length, 0)
+export const unpaidCount = (groups) => groups.reduce((n, g) => n + g.rows.filter((i) => !i.paid && !i.onCard).length, 0)

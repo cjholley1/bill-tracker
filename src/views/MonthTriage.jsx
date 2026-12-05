@@ -98,7 +98,11 @@ export function MonthTriage({ list, y, m, today, isCurrent, rel, setPaid, onOpen
             <span className="text-sm font-black text-emerald-400">
               ✓ Done {isCurrent ? 'this month' : `in ${MONTHS_FULL[m - 1]}`} · {s.done.length}
             </span>
-            <span className="text-xs font-bold text-slate-500">{fmt(s.doneAmt)} paid {foldOpen ? '▾' : '▸'}</span>
+            <span className="text-xs font-bold text-slate-500">
+              {fmt(s.doneAmt)} paid {foldOpen ? '▾' : '▸'}
+              {/* On a line of its own, so the fold's title keeps one line at 360 px. */}
+              {s.doneCardAmt ? <span className="block text-violet-400">💳 {fmt(s.doneCardAmt)} on cards</span> : null}
+            </span>
           </button>
           {foldOpen && s.done.map((i) => card(i, true))}
         </>

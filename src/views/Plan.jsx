@@ -23,6 +23,8 @@ export function Plan() {
 
   const envelopes = plan?.envelopes?.length ? plan.envelopes : DEFAULT_ENVELOPES
 
+  const thisMonthCards = useMemo(
+    () => forMonth(instances, today.y, today.m).some((i) => i.onCard), [instances, today])
   const thisMonth = useMemo(() => {
     const t = monthTotals(forMonth(instances, today.y, today.m).filter((i) => i.category !== 'Transfer'))
     return t
@@ -48,14 +50,15 @@ export function Plan() {
   const rawAverage = useMemo(() => {
     const months = trailingMonths(12, today)
     const map = byMonth(instances)
-    let inc = 0, exp = 0, n = 0
+    let inc = 0, exp = 0, n = 0, cards = false
     for (const { y, m } of months) {
       const list = (map.get(monthKey(y, m)) || []).filter((i) => i.category !== 'Transfer')
       if (!list.length) continue
       const t = monthTotals(list)
       inc += t.income; exp += t.expense; n++
+      cards = cards || list.some((i) => i.onCard)
     }
-    return n ? { income: inc / n, expense: exp / n, net: (inc + exp) / n, n } : { income: 0, expense: 0, net: 0, n: 0 }
+    return n ? { income: inc / n, expense: exp / n, net: (inc + exp) / n, n, cards } : { income: 0, expense: 0, net: 0, n: 0, cards }
   }, [instances, today])
 
   const typical = figures
@@ -126,15 +129,13 @@ export function Plan() {
         )}
         <p className="mt-3 text-[11px] text-slate-500">
           {basis === 'month'
-            ? `Every row set up for ${MONTHS_FULL[today.m - 1]}, paid or not, so this is what the month is scheduled to be, not what has happened so far.`
+            ? `Every row set up for ${MONTHS_FULL[today.m - 1]}, paid or not, so this is what the month is scheduled to be, not what has happened so far.${thisMonthCards ? ' Bills on cards are counted in the card payment, not on their own.' : ''}`
             : figures
               ? `The same recurring figures Projections starts from (${MONTHS[figures.from.m - 1]} ${figures.from.y} to ${MONTHS[figures.to.m - 1]} ${figures.to.y}): one-offs are left out, and rent counts by how much of the time the unit is let.`
-              : `Not enough history for Projections' figures yet, so this is a plain average of the last ${typical.n} months. It counts one-offs, and any card payments, in full.`}
+              : `Not enough history for Projections' figures yet, so this is a plain average of the last ${typical.n} months. It counts one-offs, and any card payments, in full.${typical.cards ? ' Bills you marked as paid with a card are left out for the months they were on it: the card payments hold them.' : ''}`}
         </p>
-        {basis === 'typical' && figures && figures.cardPayments > 0 && (
-          <p className="mt-1 text-[11px] text-slate-500">
-            {`Bills include ${fmt(figures.cardPayments)} a month of card payments. Whatever you put on those cards is already counted there, so an envelope for the same spending would count it twice.`}
-          </p>
+        {basis === 'typical' && figures && (figures.cardPayments > 0 || figures.onCards.count > 0 || figures.onCards.kept > 0) && (
+          <p className="mt-1 text-[11px] text-slate-500">{cardSentence(figures)}</p>
         )}
       </Card>
 
@@ -191,6 +192,32 @@ export function Plan() {
       <EnvelopeEditor open={editSheet} onClose={() => setEditSheet(false)} envelopes={envelopes} savePlan={savePlan} />
     </div>
   )
+}
+
+// What the Plan says about cards. With no bill marked as paid with a card it is
+// the sentence it has always been. With some marked, it says which are left out
+// of Bills and why (the card payments carry them, lib/paidWith.js), what stays in
+// Bills for the months before a mark began (projections.js baselines), and which
+// sit on a card with no payment in these months, so are counted nowhere here.
+export function cardSentence(f) {
+  const { count, value, kept = 0, unpaid = { count: 0, value: 0, cards: [] } } = f.onCards
+  const n = count - unpaid.count
+  const bills = (k) => (k === 1 ? 'the bill' : `the ${k} bills`)
+  const isAre = (k) => (k === 1 ? 'is' : 'are')
+  const parts = []
+  if (f.cardPayments > 0) {
+    parts.push(!n
+      ? `Bills include ${fmt(f.cardPayments)} a month of card payments. Whatever you put on those cards is already counted there, so an envelope for the same spending would count it twice.`
+      : `Bills include ${fmt(f.cardPayments)} a month of card payments. Whatever you put on those cards is counted there once: ${bills(n)} you marked as paid with a card (${fmt(value - unpaid.value)} a month) ${isAre(n)} left out of Bills for that reason, and an envelope for the same spending would count it twice.`)
+  }
+  if (kept > 0) {
+    parts.push(`${fmt(kept)} a month of bills you marked as paid with a card stays in Bills: in the months here before the mark began, their card's payments did not hold them.`)
+  }
+  if (unpaid.count) {
+    const cards = unpaid.cards.join(' and ')
+    parts.push(`${bills(unpaid.count).replace(/^t/, 'T')} you marked as paid with ${cards} (${fmt(unpaid.value)} a month) ${isAre(unpaid.count)} left out of Bills, but ${cards} ${unpaid.cards.length === 1 ? 'has' : 'have'} no payment in these months, so ${unpaid.count === 1 ? 'its' : 'their'} money is not in Bills or in any card payment here.`)
+  }
+  return parts.join(' ')
 }
 
 // Says why this tab's savings figure and Projections' Capacity are not the same

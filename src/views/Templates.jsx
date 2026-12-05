@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
-import { ordinalDay, MONTHS, MONTHS_FULL } from '../lib/dates'
+import { ordinalDay, MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
 import { useToday } from '../lib/useToday'
 import { fmt, parseAmount, amountProblem, amountText } from '../lib/money'
 import { CATEGORY_ORDER, CATEGORY_EMOJI } from '../lib/status'
 import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO, twiceMonthlyProblem } from '../lib/frequency'
 import { accountKindOf, currentValueUse, overrideMonthly } from '../lib/projections'
 import { signedAsTyped } from '../lib/writeGuards'
+import {
+  paidWithOf, paidWithValue, cardChoices, canGoOnCard, isCard, sinceChoices, lapseText, LAPSE_TAG,
+  lastCardMonths, dormantText, dormantCardText, marksOf, onCardIn, sinceReadable, cardPaidIn,
+} from '../lib/paidWith'
 import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from '../components/ui'
 import { directionOf, storedTransfer, isMarkedContribution } from '../lib/savings'
 import { SavingsDirection } from '../components/SavingsDirection'
@@ -25,13 +29,17 @@ const VALUE_OVERRIDES = 'Overrides what Projections infers from history. Use it 
 // Manage the recurring bills themselves. Edits propagate to unpaid current and
 // future months only; history is never rewritten.
 export function Templates({ editKey, onClearEditKey }) {
-  const { templates } = useData()
+  const { templates, instances } = useData()
+  const today = useToday()
   const [editing, setEditing] = useState(null)
   const [adding, setAdding] = useState(false)
   const [showDormant, setShowDormant] = useState(false)
 
   const external = useMemo(
     () => (editKey ? templates.find((t) => t.key === editKey) : null), [editKey, templates])
+  // Each mark read as the money reads it (lib/paidWith.js marksOf), so the tag
+  // says what this month counts.
+  const marks = useMemo(() => marksOf(templates, instances), [templates, instances])
   const active = templates.filter((t) => t.active)
   const dormant = templates.filter((t) => !t.active)
 
@@ -63,7 +71,7 @@ export function Templates({ editKey, onClearEditKey }) {
             {CATEGORY_EMOJI[cat] || '📁'} {cat}
           </div>
           <Card className="divide-y divide-slate-800">
-            {list.map((t) => <Row key={t.key} t={t} onOpen={setEditing} />)}
+            {list.map((t) => <Row key={t.key} t={t} pw={marks.get(t.key)} today={today} onOpen={setEditing} />)}
           </Card>
         </div>
       ))}
@@ -76,7 +84,7 @@ export function Templates({ editKey, onClearEditKey }) {
           </button>
           {showDormant && (
             <Card className="mt-2 divide-y divide-slate-800">
-              {dormant.map((t) => <Row key={t.key} t={t} onOpen={setEditing} />)}
+              {dormant.map((t) => <Row key={t.key} t={t} pw={marks.get(t.key)} today={today} onOpen={setEditing} />)}
             </Card>
           )}
         </div>
@@ -88,7 +96,22 @@ export function Templates({ editKey, onClearEditKey }) {
   )
 }
 
-function Row({ t, onOpen }) {
+// The tag a mark puts on the bills list, by what it means this month: on the
+// card now; on it from a later month; a dormant card's months are over (bank
+// now); or a mark that does not hold.
+export function markTag(pw, today) {
+  if (!pw || pw.state === 'bank') return null
+  if (pw.state === 'lapsed') return { tone: 'amber', text: LAPSE_TAG[pw.why] }
+  if (onCardIn(pw, today.y, today.m)) return { tone: 'violet', text: `💳 ${pw.card.name}` }
+  if (pw.until) return { tone: 'amber', text: LAPSE_TAG.dormant }
+  // The month is kept whole on a narrow phone; the card's name gives way (`name`, `when`).
+  const when = `from ${MONTHS[pw.since.month - 1]} ${pw.since.year}`
+  return { tone: 'slate', text: `💳 ${pw.card.name} ${when}`, name: `💳 ${pw.card.name}`, when }
+}
+const TAG_TONE = { violet: 'text-violet-400', amber: 'text-amber-400', slate: 'text-slate-400' }
+
+function Row({ t, pw, today, onOpen }) {
+  const tag = markTag(pw, today)
   const { setDormant } = useData()
   const freq = t.frequency || 'monthly'
   return (
@@ -103,6 +126,13 @@ function Row({ t, onOpen }) {
             {t.episodic && <span className="font-bold text-amber-500">ONE-OFF</span>}
             {isMarkedContribution(t) && <span className="font-bold text-emerald-500">SAVINGS</span>}
             {t.currentOverride != null && !VALUE_UNUSED[currentValueUse(t)] && <span className="font-bold text-emerald-500">SET</span>}
+            {tag && !tag.when && <span className={`min-w-0 truncate font-bold ${TAG_TONE[tag.tone]}`}>{tag.text}</span>}
+            {tag?.when && (
+              <span title={tag.text} className={`flex min-w-0 font-bold ${TAG_TONE[tag.tone]}`}>
+                <span className="min-w-0 truncate">{tag.name}</span>
+                <span className="shrink-0 whitespace-nowrap">&nbsp;{tag.when}</span>
+              </span>
+            )}
           </div>
         </div>
         <div className={`shrink-0 font-mono font-bold ${t.type === 'Income' ? 'text-emerald-400' : 'text-slate-200'}`}>
@@ -123,7 +153,7 @@ function Row({ t, onOpen }) {
 }
 
 export function TemplateSheet({ t, isNew = false, open, onClose }) {
-  const { saveTemplate, addTemplate, templates } = useData()
+  const { saveTemplate, addTemplate, templates, instances } = useData()
   const today = useToday()
   const isOpen = isNew ? open : !!t
   const [form, setForm] = useState(null)
@@ -163,7 +193,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
     setForm(isNew
       ? { name: '', category: 'Bill', type: 'Expense', dueDay: '', dueDay2: '', amount: '',
           autopay: false, active: true, frequency: 'monthly', anchorDate: '', nextDue: null,
-          episodic: false, currentOverride: '', accountKind: 'checking', direction: 'to', savingsContribution: false }
+          episodic: false, currentOverride: '', accountKind: 'checking', direction: 'to', savingsContribution: false, paidWithCard: '', paidWithSince: null }
       : { name: t.name, category: t.category, type: t.type, dueDay: t.dueDay ?? '', dueDay2: t.dueDay2 ?? '',
           // A transfer shows its size and its direction in words (see lib/savings).
           amount: !t.amount ? '' : t.type === 'Transfer' ? amountText(Math.abs(t.amount))
@@ -171,7 +201,8 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
           direction: directionOf(t.amount) || 'to', autopay: !!t.autopay, active: !!t.active,
           frequency: t.frequency || 'monthly', anchorDate: t.anchorDate || '', nextDue: t.nextDue || null,
           episodic: !!t.episodic, currentOverride: t.currentOverride ?? '',
-          accountKind: accountKindOf(t), savingsContribution: t.savingsContribution === true })
+          accountKind: accountKindOf(t), savingsContribution: t.savingsContribution === true,
+          paidWithCard: t.paidWith?.card || '', paidWithSince: t.paidWith?.since || null })
   }
   if (!isOpen && lastKey) setLastKey(null)
   if (!isOpen || !form) return null
@@ -229,6 +260,11 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
     // writes nothing new; a bill that stops being a transfer loses it.
     const mark = isTransfer && !!form.savingsContribution
     if (mark !== (t?.savingsContribution === true)) fields.savingsContribution = mark
+    // Which card it goes on (lib/paidWith.js). A new bill paid from the bank is
+    // written exactly as before, with no field; an edit always sends it, and a
+    // mark that says the same as the stored one is no change.
+    const paidWith = paidWithValue(form.paidWithCard, form.paidWithSince)
+    if (!isNew || paidWith) fields.paidWith = paidWith
     if (isNew) await addTemplate(fields)
     else await saveTemplate(t, fields)
     onClose()
@@ -402,6 +438,8 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
         </>
       )}
 
+      {!isBalance && <PaidWith t={t} form={form} set={set} templates={templates} instances={instances} today={today} />}
+
       {preview && preview.length > 0 && freq !== 'monthly' && (
         <div className="mb-4 rounded-xl bg-slate-800/40 px-4 py-3">
           <div className="text-[10px] font-black uppercase tracking-widest text-slate-500">Next occurrences</div>
@@ -422,5 +460,106 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
         <Btn className="flex-1" disabled={!!twoDayProblem} onClick={save}>{isNew ? 'Create' : 'Save'}</Btn>
       </div>
     </Sheet>
+  )
+}
+
+// What the sheet says under a live card, by the same test as the money
+// (onCardIn): a mark that has begun is out of Left to pay and Out; one that
+// starts in a later month is not yet.
+export function liveCardText(live, today) {
+  const name = live.card.name
+  const mon = (s) => `${MONTHS[s.month - 1]} ${s.year}`
+  if (!onCardIn(live, today.y, today.m)) {
+    return `It still comes due and can be ticked. From ${mon(live.since)}, its money is counted once, in ${name}'s payment, and left out of Left to pay and Out; until then it counts as paid from the bank.`
+  }
+  return `It still comes due and can be ticked. Its money is counted once, in ${name}'s payment, so it is left out of Left to pay and Out, and the forecasts count it once${live.since ? `; months before ${mon(live.since)} still count as paid from the bank.` : '.'}`
+}
+
+// A live card with no payment in the recent months the bill has been on it
+// (this month and the two before, from the mark's month if later): the bill is
+// out of Left to pay and Out, and in no card payment either, so the sheet says
+// so rather than claim the card holds it. `ok` when the card has a payment
+// there, or the mark has not begun.
+export function unpaidCardText(live, rows, today) {
+  if (live.state !== 'card' || live.until || !onCardIn(live, today.y, today.m)) return { ok: true }
+  const months = []
+  for (let k = 0; k < 3; k++) {
+    const { y, m } = addMonths(today.y, today.m, -k)
+    if (!onCardIn(live, y, m)) break
+    months.push({ y, m })
+  }
+  if (cardPaidIn(rows, live.card.key, months)) return { ok: true }
+  const from = months.at(-1)
+  return { ok: false, text: `${live.card.name} has no payment in your bills ${months.length === 1 ? 'this month' : `from ${MONTHS[from.m - 1]} ${from.y} to now`}, so this bill's money is in no card payment there and not in Left to pay or Out either. Enter the card's payment, or put the bill back on the bank.` }
+}
+
+// "Paid with": the bank, or one of the household's cards (lib/paidWith.js). A
+// bill on a card still comes due and can be ticked; its money is counted once,
+// in the card's payment. Shown for a bill that can go on a card, for a card (the
+// bills on it), and for any bill that carries a mark, so a mark that no longer
+// holds always says why.
+function PaidWith({ t, form, set, templates, instances, today }) {
+  const byKey = new Map(templates.map((x) => [x.key, x]))
+  const self = { ...(t || {}), ...form, key: t?.key, active: form.active }
+  const value = paidWithValue(form.paidWithCard, form.paidWithSince)
+  // A dormant card is read against its rows: the months it was still paid stay on it.
+  const pickedCard = byKey.get(form.paidWithCard)
+  const lastMonths = lastCardMonths(instances, [pickedCard?.active === false ? pickedCard.key : null,
+    t && isCard(self) ? t.key : null].filter(Boolean))
+  const live = paidWithOf({ ...self, paidWith: value }, byKey, lastMonths)
+  const choices = cardChoices(templates, self)
+  const stored = form.paidWithCard && !choices.some((c) => c.key === form.paidWithCard) ? form.paidWithCard : null
+  const since = sinceChoices(today)
+  const sinceKey = (v) => (v ? (sinceReadable(v) ? `${v.year}-${v.month}` : 'unreadable') : '')
+  if (form.paidWithSince && !since.some((x) => sinceKey(x) === sinceKey(form.paidWithSince))) {
+    const s = form.paidWithSince
+    since.push(sinceReadable(s) ? { ...s, label: `${MONTHS[s.month - 1]} ${s.year}` } : { raw: s, label: 'a month that could not be read' })
+  }
+  const unpaid = unpaidCardText(live, instances, today)
+  const onThisCard = t && isCard(self)
+    ? templates.filter((x) => x.key !== t.key && x.paidWith?.card === t.key && canGoOnCard(x)) : []
+
+  if (isCard(self) && !form.paidWithCard) {
+    if (!onThisCard.length) return null
+    return (
+      <p className="mb-4 rounded-xl bg-violet-400/10 px-4 py-2 text-xs text-violet-200">
+        💳 On this card: {onThisCard.map((x) => x.name).join(', ')}.{' '}
+        {form.active
+          ? 'Their money is counted once, in this card\'s payment.'
+          : t.active === false
+            ? dormantCardText(lastMonths.get(t.key))
+            : 'Once this card is dormant, they count on it through the month before its last payment in your bills, and as paid from the bank from that payment\'s month on.'}
+      </p>
+    )
+  }
+  if (!canGoOnCard(self) && !form.paidWithCard) return null
+
+  return (
+    <Field label="Paid with">
+      <select value={form.paidWithCard} onChange={(e) => set('paidWithCard', e.target.value)}
+        className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
+        <option value="">🏦 The bank (default)</option>
+        {choices.map((c) => <option key={c.key} value={c.key}>💳 {c.name}</option>)}
+        {stored && <option value={stored}>💳 {byKey.get(stored)?.name || 'A card no longer in your bills'} ({isCard(byKey.get(stored)) && byKey.get(stored).active === false ? 'dormant' : 'not usable'})</option>}
+      </select>
+      {form.paidWithCard && (
+        <select aria-label="On the card since" value={sinceKey(form.paidWithSince)}
+          onChange={(e) => { const x = since.find((c) => (c.raw ? 'unreadable' : sinceKey(c)) === e.target.value); set('paidWithSince', x ? (x.raw || x) : null) }}
+          className="mt-2 w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
+          <option value="">Since always</option>
+          {since.map((x) => { const k = x.raw ? 'unreadable' : sinceKey(x); return <option key={k} value={k}>Since {x.label}</option> })}
+        </select>
+      )}
+      {live.state === 'card' && !live.until && <p className="mt-1 text-xs text-slate-500">{liveCardText(live, today)}</p>}
+      {live.state === 'card' && !live.until && !unpaid.ok && (
+        <p role="alert" className="mt-1 text-xs font-bold text-amber-300">{unpaid.text}</p>
+      )}
+      {live.state === 'card' && live.until && (
+        <p role="alert" className="mt-1 text-xs font-bold text-amber-300">{dormantText(live)}</p>
+      )}
+      {live.state === 'lapsed' && (
+        <p role="alert" className="mt-1 text-xs font-bold text-amber-300">{lapseText(live)}</p>
+      )}
+    </Field>
   )
 }

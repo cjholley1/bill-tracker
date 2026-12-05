@@ -1,17 +1,30 @@
 import { useEffect, useState } from 'react'
 import { Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
 import { parseAmount, amountProblem, amountText } from '../lib/money'
-import { MONTHS_FULL, cmpMonth, todayParts } from '../lib/dates'
+import { MONTHS_FULL, MONTHS, cmpMonth, todayParts, addMonths } from '../lib/dates'
+import { cardHoldsRow } from '../lib/paidWith'
 import { useData } from '../lib/DataContext'
 import { signedAsTyped } from '../lib/writeGuards'
 import { directionOf, storedTransfer } from '../lib/savings'
 import { SavingsDirection } from './SavingsDirection'
 
+// What the sheet of a row on a card says: that its money is counted in the
+// card's payments, never in which month. When the card has no payment to be
+// counted in (cardHoldsRow), it says so, rather than claim the money is there.
+export function cardRowText(inst, rows, card) {
+  const name = inst.onCard.name
+  const next = addMonths(inst.year, inst.month, 1)
+  if (cardHoldsRow(inst, rows, card)) {
+    return `Its money is counted once, in ${name}'s payments, so it is not in this month's Out or Left to pay.`
+  }
+  return `It is not in this month's Out or Left to pay, because it goes on ${name}. But ${name} has no payment in your bills in ${MONTHS[inst.month - 1]} or ${MONTHS[next.m - 1]}, so neither month's figures count this money.`
+}
+
 // Edit one month's occurrence of a bill. Amount edits here affect THIS month
 // only. A changed amount, day or paid mark is marked as a user override, so a
 // later template edit can't wipe it; a note alone is not.
 export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
-  const { updateInstance, deleteInstance, addAdhoc, templateFor } = useData()
+  const { updateInstance, deleteInstance, addAdhoc, templateFor, instances } = useData()
   const [amount, setAmount] = useState('')
   const [dueDay, setDueDay] = useState('')
   const [notes, setNotes] = useState('')
@@ -64,7 +77,13 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
         {inst.category} · {MONTHS_FULL[inst.month - 1]} {inst.year} only
         {inst.adhoc && <span className="ml-2 text-slate-400">· one-off</span>}
         {inst.isCredit && <span className="ml-2 text-emerald-400">· credit</span>}
+        {inst.onCard && <span className="ml-2 text-violet-300">· 💳 on {inst.onCard.name}</span>}
       </div>
+      {inst.onCard && (
+        <p className="-mt-1 mb-3 text-xs text-slate-400">
+          {cardRowText(inst, instances, templateFor(inst.onCard.key))}
+        </p>
+      )}
 
       {words && <SavingsDirection value={direction} onChange={setDirection} />}
       <div className="grid grid-cols-2 gap-3">

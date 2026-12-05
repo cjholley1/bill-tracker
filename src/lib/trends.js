@@ -1,5 +1,6 @@
 // Display-only helpers for the Trends screen. Nothing here feeds a write path.
 import { accountKindOf } from './projections'
+import { CARD_CATEGORY } from './paidWith'
 
 // Signed spend of one Expense row: a credit (a refund, stored positive) is money
 // back, so it counts negative. Mirrors monthTotals and Subscriptions.
@@ -8,13 +9,22 @@ export const spendOf = (i) => (i.isCredit ? -Math.abs(i.amount || 0) : Math.abs(
 /**
  * Category -> total spend over a list of month lists. Refunds come off the
  * category; a category refunded more than it charged reads as 0, not negative.
+ *
+ * A bill on a card (onCard, lib/paidWith.js) is inside its card's payment, so
+ * counting it in its own category as well would count it twice. It stays in its
+ * own category (so a subscription still shows what subscriptions cost) and the
+ * same money comes off Credit Card, so the categories still add up to the spend.
+ * When the bills on cards come to more than the card payments, Credit Card reads
+ * 0 like any other category; cardShortfall says by how much.
  */
 export function categoryTotals(monthLists, isSpend) {
   const sums = new Map()
+  const add = (c, v) => sums.set(c, (sums.get(c) || 0) + v)
   for (const list of monthLists) {
     for (const i of list || []) {
       if (!isSpend(i)) continue
-      sums.set(i.category, (sums.get(i.category) || 0) + spendOf(i))
+      if (i.onCard) add(CARD_CATEGORY, -spendOf(i))
+      add(i.category, spendOf(i))
     }
   }
   for (const [c, s] of sums) if (s < 0) sums.set(c, 0)
@@ -29,6 +39,23 @@ export function axisMoney(v) {
   const k = a / 1000
   const text = (a < 10000 ? k.toFixed(2) : k.toFixed(1)).replace(/\.?0+$/, '')
   return `${sign}$${text}k`
+}
+
+/**
+ * How much more the bills on cards came to than the card payments in these month
+ * lists, or 0: the part categoryTotals cannot take off Credit Card, so it reads 0.
+ */
+export function cardShortfall(monthLists, isSpend) {
+  let card = 0
+  for (const list of monthLists) for (const i of list || []) if (isSpend(i) && i.category === CARD_CATEGORY) card += spendOf(i)
+  return Math.max(0, cardSpend(monthLists, isSpend) - card)
+}
+
+/** What the bills on cards in these month lists came to, refunds off. */
+export function cardSpend(monthLists, isSpend) {
+  let s = 0
+  for (const list of monthLists) for (const i of list || []) if (i.onCard && isSpend(i)) s += spendOf(i)
+  return s
 }
 
 /**

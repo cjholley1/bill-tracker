@@ -8,18 +8,25 @@ export const forMonth = (instances, y, m) =>
 
 // Sign is derived from `type`, never trusted from the stored value. One row
 // saved with the wrong sign used to flip a whole month's net from red to green.
-export function monthTotals(list) {
+// A bill on a card (onCard, lib/paidWith.js) is left out: its money leaves the
+// bank inside the card payment, which is counted. `withCards: true` puts it
+// back, for a figure about one group's own cost (a property's net), where the
+// card payment is not.
+export function monthTotals(list, { withCards = false } = {}) {
   let income = 0, expense = 0 // integer cents, so sums do not drift
   const cents = (n) => Math.round(Math.abs(n) * 100)
   for (const i of list) {
+    if (i.onCard && !withCards) continue
     if (i.type === 'Income') income += cents(i.amount)
     else if (i.type === 'Expense') expense += i.isCredit ? cents(i.amount) : -cents(i.amount)
   }
   return { income: income / 100, expense: expense / 100, net: (income + expense) / 100 }
 }
 
+// "Left to pay" and "N/M paid". A bill on a card (onCard, lib/paidWith.js) is
+// in neither: it is never money left to pay from the bank.
 export function billProgress(list) {
-  const bills = list.filter((i) => i.type === 'Expense' && i.amount !== 0 && !i.isCredit)
+  const bills = list.filter((i) => i.type === 'Expense' && i.amount !== 0 && !i.isCredit && !i.onCard)
   const paid = bills.filter((i) => i.paid)
   const paidAmt = sumCents(paid.map((i) => Math.abs(i.amount)))
   const totalAmt = sumCents(bills.map((i) => Math.abs(i.amount)))
@@ -40,12 +47,14 @@ export function byMonth(instances) {
 /**
  * Unpaid bills from months already gone by. Nothing used to surface these -- once
  * the calendar flipped, a missed bill simply vanished from every screen.
+ * A bill on a card is not one: nothing was owed from the bank (its card payment
+ * is, and that is a bill of its own).
  */
 export function missedBills(instances, today, limitMonths = 18) {
   const floor = today.y * 12 + today.m - limitMonths
   return instances
     .filter((i) =>
-      i.type === 'Expense' && !i.paid && i.amount !== 0 && !i.isCredit &&
+      i.type === 'Expense' && !i.paid && i.amount !== 0 && !i.isCredit && !i.onCard &&
       cmpMonth(i.year, i.month, today.y, today.m) < 0 &&
       i.year * 12 + i.month >= floor)
     .sort((a, b) => (b.year * 12 + b.month) - (a.year * 12 + a.month) || (a.dueDay ?? 99) - (b.dueDay ?? 99))

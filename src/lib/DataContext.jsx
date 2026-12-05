@@ -8,6 +8,7 @@ import { accountKindOf, midx } from './projections'
 import { addOneOffWith } from './oneOff'
 import { contributionKeys as contributionKeysOf, savingsCarry } from './savings'
 import { configureCategories } from './status'
+import { withCards } from './paidWith'
 import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
 import { writeSlots } from './offerWrite'
 import { saveBalancesWith } from './balances'
@@ -130,8 +131,10 @@ export function DataProvider({ children }) {
 
   // What the screens read. A row that only has day 1 because the engine used to
   // file day-less bills there reads as undated; the stored document is untouched.
+  // A row of a bill paid with a card carries onCard (lib/paidWith.js), which is
+  // never stored: every write starts from `stored`.
   const instances = useMemo(
-    () => (stored && templates ? withReadDays(stored, templates) : stored), [stored, templates])
+    () => (stored && templates ? withCards(withReadDays(stored, templates), templates) : stored), [stored, templates])
 
   const ready = !!(user && templates && instances && properties && missions && plan && prefs && categoriesLoaded)
 
@@ -515,7 +518,11 @@ export function DataProvider({ children }) {
     // (going dormant) or has no undo.
     clearUndo()
 
-    await updateDoc(doc(db, 'templates', t.id), changed)
+    // Back to the bank removes the mark, so the bill's document is exactly as it
+    // was before it was marked. No month row is written for a mark: rows are read
+    // through it (lib/paidWith.js), and billRowPatch passes none of it on.
+    await updateDoc(doc(db, 'templates', t.id),
+      'paidWith' in changed && !changed.paidWith ? { ...changed, paidWith: deleteField() } : changed)
 
     const ops = []
     const affected = stored.filter((i) =>

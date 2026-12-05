@@ -11,7 +11,7 @@ import { byMonth, monthTotals } from '../lib/calc'
 import { PROPERTY_CATEGORIES, CATEGORY_EMOJI } from '../lib/status'
 import { Card } from '../components/ui'
 import {
-  categoryTotals, axisMoney, checkingBalance, monthsBackToFirst, readRange, writeRange,
+  categoryTotals, cardSpend, cardShortfall, axisMoney, checkingBalance, monthsBackToFirst, readRange, writeRange,
 } from '../lib/trends'
 
 // 'All' has no fixed length: it reaches back to the first month that holds data.
@@ -75,8 +75,10 @@ export function Trends() {
     const real = list.filter((i) => i.category !== 'Transfer' && i.type !== 'Balance')
     const t = monthTotals(real)
     const chk = checkingBalance(list, templateByKey)
+    // A rental's own bill counts against it even when it goes on a card: the
+    // card payment is not filed under any rental, so nothing is counted twice.
     const rentals = list.filter((i) => PROPERTY_CATEGORIES.includes(i.category))
-    const rt = monthTotals(rentals)
+    const rt = monthTotals(rentals, { withCards: true })
     return { name: label(ym), net: Math.round(t.net), income: Math.round(t.income),
       spend: Math.round(t.expense), rentals: Math.round(rt.net),
       checking: chk ? Math.round(chk.value) : null, checkingEst: !!chk?.estimated }
@@ -91,21 +93,27 @@ export function Trends() {
       inc += t.income; exp += t.expense
     }
     const k = t12.length || 1
-    return { income: inc / k, spend: exp / k, net: (inc + exp) / k, n: t12.length }
+    const onCards = t12.some(({ y, m }) => (map.get(monthKey(y, m)) || []).some((i) => i.onCard))
+    return { income: inc / k, spend: exp / k, net: (inc + exp) / k, n: t12.length, onCards }
   }, [map, today])
 
   const catAvg = useMemo(() => {
     const t12 = trailingMonths(12, today).filter(({ y, m }) => map.has(monthKey(y, m)))
-    const sums = categoryTotals(t12.map((ym) => map.get(monthKey(ym.y, ym.m))), isSpend)
+    const lists = t12.map((ym) => map.get(monthKey(ym.y, ym.m)))
+    const sums = categoryTotals(lists, isSpend)
     const k = t12.length || 1
-    return [...sums.entries()].map(([cat, s]) => ({ name: cat, value: Math.round(s / k) }))
+    const rows = [...sums.entries()].map(([cat, s]) => ({ name: cat, value: Math.round(s / k) }))
       .sort((a, b) => b.value - a.value)
+    return { rows, onCards: cardSpend(lists, isSpend) / k, short: cardShortfall(lists, isSpend) / k,
+      anyOnCards: lists.some((l) => (l || []).some((i) => i.onCard)) }
   }, [map, today])
 
   // This month beside the same month a year ago.
   const vsLast = useMemo(() => ({
     now: monthCashFlow(map, today.y, today.m),
     then: monthCashFlow(map, today.y - 1, today.m),
+    cards: [map.get(monthKey(today.y, today.m)), map.get(monthKey(today.y - 1, today.m))]
+      .some((l) => (l || []).some((i) => i.onCard)),
   }), [map, today])
 
   // Last 12 complete months against the 12 before them, lined up Jan-vs-Jan.
@@ -178,7 +186,7 @@ export function Trends() {
           <div className="text-[10px] font-bold uppercase text-slate-500">Avg net /mo</div>
         </div>
       </Card>
-      <p className="mt-1 px-1 text-[10px] text-slate-600">Averages over last {avgs.n} complete months, transfers excluded.</p>
+      <p className="mt-1 px-1 text-[10px] text-slate-600">Averages over last {avgs.n} complete months, transfers excluded.{avgs.onCards ? ' Bills on cards count once, in the card payment.' : ''}</p>
 
       <Card className="mt-4 p-4">
         <div className="mb-1 text-sm font-black uppercase tracking-wide text-slate-300">
@@ -198,7 +206,7 @@ export function Trends() {
             </div>
             <p className="mt-2 text-[10px] text-slate-600">
               {vsLast.then
-                ? 'This month counts everything scheduled, paid or not.'
+                ? `This month counts everything scheduled, paid or not.${vsLast.cards ? ' Bills on cards count in the card payment.' : ''}`
                 : `No ${lastYear} data to compare against.`}
             </p>
           </>
@@ -306,8 +314,14 @@ export function Trends() {
         </BarChart>
       </ChartCard>
 
-      <ChartCard title="📊 Avg monthly spend by category (12mo)" height={Math.max(180, catAvg.length * 28)}>
-        <BarChart data={catAvg} layout="vertical" margin={{ left: 8, right: 36 }}>
+      <ChartCard title="📊 Avg monthly spend by category (12mo)" height={Math.max(180, catAvg.rows.length * 28)}
+        footer={catAvg.anyOnCards && (
+          <div className="text-[10px] text-slate-500">
+            {`💳 ${fmt(catAvg.onCards)}/mo of bills go on cards. They show under their own category, so Credit Card here is the card payments less that.`}
+            {catAvg.short > 0 && ` That is ${fmt(catAvg.short)}/mo more than the card payments here, so Credit Card shows $0 and that much is in no card payment.`}
+          </div>
+        )}>
+        <BarChart data={catAvg.rows} layout="vertical" margin={{ left: 8, right: 36 }}>
           <XAxis type="number" tick={tickStyle} tickFormatter={axisMoney} />
           <YAxis type="category" dataKey="name" tick={{ ...tickStyle, fontSize: 11 }} width={92} />
           <Tooltip {...barTooltipStyle} formatter={(v) => fmt(v)} />

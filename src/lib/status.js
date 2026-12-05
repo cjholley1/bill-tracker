@@ -12,12 +12,17 @@ import { cmpMonth } from './dates.js'
 //   expected      gray    -- income, not yet received
 //   credit        green   -- a refund/credit against a bill
 //   not-due       gray    -- scheduled bill that simply isn't due this month
+//   on-card       violet  -- a bill that goes on a card (lib/paidWith.js), not ticked:
+//                            nothing to pay from the bank, so never overdue, due soon
+//                            or an autopay debit. Only a row read through withCards
+//                            carries onCard; every other row reads exactly as before.
 export function instanceStatus(inst, y, m, today) {
   if (inst?.isCredit) return 'credit'
   const rel = cmpMonth(y, m, today.y, today.m)
   if (inst.type === 'Income') return inst.paid ? 'received' : 'expected'
   if (inst.type !== 'Expense') return inst.paid ? 'paid' : 'upcoming'
   if (inst.paid) return 'paid'
+  if (inst.onCard) return 'on-card'
   const due = inst.dueDay
   if (rel < 0) return inst.autopay ? 'autopay-late' : 'overdue'
   if (rel > 0) return 'upcoming'
@@ -83,6 +88,7 @@ export const STATUS_STYLE = {
   'needs-amount': { bar: 'bg-slate-700',   text: 'text-slate-400',   chip: 'bg-slate-500/15 text-slate-400',     label: 'NO AMOUNT' },
   upcoming:       { bar: 'bg-slate-600',   text: 'text-slate-400',   chip: 'bg-slate-500/15 text-slate-400',     label: 'UPCOMING' },
   expected:       { bar: 'bg-slate-600',   text: 'text-slate-400',   chip: 'bg-slate-500/15 text-slate-400',     label: 'EXPECTED' },
+  'on-card':      { bar: 'bg-violet-400',  text: 'text-violet-300',  chip: 'bg-violet-400/15 text-violet-300',   label: 'ON CARD' },
   'not-due':      { bar: 'bg-slate-800',   text: 'text-slate-600',   chip: 'bg-slate-700/40 text-slate-500',     label: 'NOT DUE' },
 }
 

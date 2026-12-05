@@ -77,6 +77,26 @@ export function AlertChips({ alerts }) {
   )
 }
 
+// Under the summary figures, only in a month with bills on cards: what they
+// came to, and where it is counted (lib/paidWith.js). `loose` is the part whose
+// card has no payment in this month or the next (cardHoldsRow); `months` names
+// those two months.
+export function CardBillsLine({ count, amount, loose = { count: 0, amount: 0 }, months = '' }) {
+  if (!count) return null
+  const head = `💳 ${fmtExact(amount)} on ${count === 1 ? 'a card' : 'cards'} (${count} ${count === 1 ? 'bill' : 'bills'}): `
+  const none = `no payment in your bills in ${months}`
+  const text = !loose.count
+    ? 'counted in the card payments'
+    : loose.count === count
+      ? `${count === 1 ? 'its card has' : 'their cards have'} ${none}, so ${count === 1 ? 'it is' : 'they are'} in no card payment`
+      : `${fmtExact(Math.round((amount - loose.amount) * 100) / 100)} counted in the card payments; ${fmtExact(loose.amount)} in none, as ${loose.count === 1 ? 'its card has' : 'their cards have'} ${none}`
+  return (
+    <p className="mt-0.5 text-[11px] leading-snug text-violet-300/90">
+      {head}{text}
+    </p>
+  )
+}
+
 // The summary card at about half its old height: the big figure with "left to
 // pay" beside it, the bar, the chips, and the figures on one line under them.
 // `figures` are [{ label, value, tone }]; `note` is a small line under them;

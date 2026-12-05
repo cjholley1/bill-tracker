@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { MONTHS_FULL } from '../lib/dates'
+import { MONTHS_FULL, MONTHS } from '../lib/dates'
 import { fmt, fmtSigned, isNegative } from '../lib/money'
 
 // The third figure on the Month summary, and the line under the figures that
@@ -58,12 +58,25 @@ export function AfterBillsNote({ ab, m }) {
         {missing ? <> · <span className="text-slate-400">{missing}</span>{' '}</> : ' · before daily spending '}
         <span className="font-bold text-sky-400">{open ? 'less ▾' : 'how ›'}</span>
       </button>
-      {open && <AfterBillsDetail ab={ab} />}
+      {open && <AfterBillsDetail ab={ab} m={m} />}
     </>
   )
 }
 
-function AfterBillsDetail({ ab }) {
+// Bills on cards are not in the figure. Where they are counted instead uses the
+// same test as the row's sheet (lib/paidWith cardHoldsRow).
+export function cardsSentence(ab, m) {
+  const n = ab.onCards, loose = ab.onCardsLoose || 0
+  const months = `${MONTHS[m - 1]} or ${MONTHS[m % 12]}`
+  const lead = n === 1 ? 'A bill on a card is' : `${n} bills on cards are`
+  if (!loose) return `${lead} not in it either: ${n === 1 ? 'it is' : 'they are'} counted in the card payments.`
+  if (loose === n) {
+    return `${lead} not in it either, and ${n === 1 ? 'its card has' : 'their cards have'} no payment in your bills in ${months}, so ${n === 1 ? 'it is' : 'they are'} in no card payment.`
+  }
+  return `${lead} not in it either: ${n - loose} ${n - loose === 1 ? 'is' : 'are'} counted in the card payments, and ${loose} ${loose === 1 ? 'is' : 'are'} in none, as ${loose === 1 ? 'its card has' : 'their cards have'} no payment in your bills in ${months}.`
+}
+
+function AfterBillsDetail({ ab, m }) {
   const spendable = ab.reading === 'spendable'
   const missing = withoutAmount(ab)
   const blanks = ab.noAmount + ab.noAmountTransfers
@@ -77,6 +90,7 @@ function AfterBillsDetail({ ab }) {
       {ab.toCome ? <> It counts on <B>{fmt(ab.toCome)}</B> expected but not ticked as in yet.</> : null}
       {spendable ? null : ' Transfers between your accounts change nothing.'}
       {' '}Groceries, fuel and other everyday spending are not in it.
+      {ab.onCards ? ` ${cardsSentence(ab, m)}` : ''}
       {missing
         ? ` ${missing} ${blanks === 1 ? 'has' : 'have'} no amount yet, so ${blanks === 1 ? 'it is' : 'they are'} not in it.`
         : ''}

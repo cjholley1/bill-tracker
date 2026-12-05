@@ -21,9 +21,11 @@ const byDay = (a, b) => (a.dueDay ?? 99) - (b.dueDay ?? 99) || a.name.localeComp
 const NONE = new Set()
 
 /**
- * Which part of the list a row belongs in now: 'needs', 'open' or 'done'.
- * `keys` are the bills marked as the savings contribution (lib/savings): a
- * payment into savings on one of them is placed as the bill it is.
+ * Which part of the list a row belongs in now: 'needs', 'open' or 'done'. A bill
+ * on a card (lib/paidWith.js) is never under Needs you: its status is 'on-card'
+ * until it is ticked, so it sits in date order with the open rows. `keys` are the
+ * bills marked as the savings contribution (lib/savings): a payment into savings
+ * on one of them is placed as the bill it is.
  */
 export function sectionOf(i, y, m, today, keys = NONE) {
   const st = displayStatus(asBill(i, keys), y, m, today)
@@ -36,14 +38,16 @@ export function sectionOf(i, y, m, today, keys = NONE) {
  * The month's rows, sectioned. Balance rows and rows with no amount are left
  * out, as the date list always has. `pinned` maps a row id to the part it was
  * in when it was tapped; such a row stays there whatever its status now.
- * Returns { needs, before, after, undated, done, doneAmt, empty }:
+ * Returns { needs, before, after, undated, done, doneAmt, doneCardAmt, empty }:
  *   needs    rows that need the owner, by day (undated last), then name
  *   before   the rest of the open rows dated before today (all dated ones when
  *            the month is not the current one), by day
  *   after    open rows dated today or later (current month only)
  *   undated  open rows with no day, by name
  *   done     paid, received and credit rows, by day
- *   doneAmt  what the done bills came to: paid expenses, refunds not counted
+ *   doneAmt  what the done bills came to: paid expenses from the bank, refunds
+ *            not counted
+ *   doneCardAmt  what the done bills on cards came to (counted in the card payments)
  * `contributionKeys` (optional) are the bills marked as the savings
  * contribution: their payments into savings are placed and counted as bills.
  */
@@ -60,7 +64,8 @@ export function triageSections(list, { y, m, today, isCurrent, pinned = new Map(
     undated: parts.open.filter((i) => i.dueDay == null).sort((a, b) => a.name.localeCompare(b.name)),
     done,
     doneAmt: sumCents(done.map((i) => asBill(i, contributionKeys))
-      .filter((i) => i.type === 'Expense' && !i.isCredit && i.paid).map((i) => Math.abs(i.amount))),
+      .filter((i) => i.type === 'Expense' && !i.isCredit && !i.onCard && i.paid).map((i) => Math.abs(i.amount))),
+    doneCardAmt: sumCents(done.filter((i) => i.type === 'Expense' && !i.isCredit && i.onCard && i.paid).map((i) => Math.abs(i.amount))),
     empty: rows.length === 0,
   }
 }

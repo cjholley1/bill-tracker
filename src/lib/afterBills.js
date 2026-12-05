@@ -59,8 +59,11 @@ const amt = (i) => Number(i.amount) || 0
  *   savings     how many savings balances were left out
  *   noAmount    bills with no figure yet (so not in it)
  *   noAmountTransfers  transfers with no figure yet ('spendable' only)
+ *   onCards     bills on a card (lib/paidWith.js): not in the figure, their card payment is
+ *   onCardsLoose  of those, the ones whose card has no payment to be counted in
+ *               (`cardHolds`, lib/paidWith cardHoldsRow): in no card payment either
  */
-export function afterBills(rows, { kindOf, rel, reading = AFTER_BILLS_READING }) {
+export function afterBills(rows, { kindOf, rel, reading = AFTER_BILLS_READING, cardHolds = () => true }) {
   if (!READINGS.includes(reading)) throw new Error(`afterBills: no reading "${reading}"`)
   const { net } = monthTotals(rows.filter((i) => !isTransfer(i)))
   if (rel > 0) return { show: false, why: 'not-begun', net }
@@ -87,7 +90,10 @@ export function afterBills(rows, { kindOf, rel, reading = AFTER_BILLS_READING })
     carried,
     estimated: carried > 0,
     savings: balances.length - counted.length,
-    noAmount: rows.filter((i) => i.type === 'Expense' && !i.isCredit && !isTransfer(i) && !amt(i)).length,
+    // A bill on a card is not in the figure with or without an amount.
+    noAmount: rows.filter((i) => i.type === 'Expense' && !i.isCredit && !i.onCard && !isTransfer(i) && !amt(i)).length,
     noAmountTransfers: transfers.filter((i) => !amt(i)).length,
+    onCards: rows.filter((i) => i.onCard && i.type === 'Expense' && !i.isCredit && amt(i)).length,
+    onCardsLoose: rows.filter((i) => i.onCard && i.type === 'Expense' && !i.isCredit && amt(i) && !cardHolds(i)).length,
   }
 }

@@ -46,13 +46,18 @@ export function BillCard({ inst, y, m, today, onTogglePaid, onOpen, compact = fa
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
             {inst.dueDay != null && <span className="font-bold">{inst.dueDay}</span>}
+            {/* On a card, the card's name takes the category's room (its emoji stays),
+                so the name still shows on a 360 px phone. */}
             {way
               ? <span className={`whitespace-nowrap font-bold ${way === 'to' ? 'text-emerald-500' : 'text-amber-400'}`}>
                   {way === 'to' ? '→ To savings' : '← From savings'}
                 </span>
+              : inst.onCard
+              ? <span className="shrink-0" title={inst.category}>{CATEGORY_EMOJI[inst.category] || ''}</span>
               : <span>{CATEGORY_EMOJI[inst.category] || ''} {inst.category}</span>}
             {inst.autopay && <span className="font-bold text-sky-500">AUTO</span>}
             {inst.adhoc && <span className="font-bold text-slate-400">ONE-OFF</span>}
+            {inst.onCard && <span className="min-w-0 truncate font-bold text-violet-400">💳 {inst.onCard.name}</span>}
             {inst.notes && <span className="truncate">📝 {inst.notes}</span>}
           </div>
         </div>

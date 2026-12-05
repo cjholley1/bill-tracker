@@ -371,7 +371,8 @@ function Metrics({ p }) {
           <Formula>capacity = recurring income − recurring bills − everyday spending</Formula>
           <dl className="mt-2 space-y-1">
             <Row k="Recurring income" v={fmt(p.baselines.income)} note="active billers, one-offs excluded" />
-            <Row k="Recurring bills" v={fmtSigned(p.baselines.bills)} />
+            <Row k="Recurring bills" v={fmtSigned(p.baselines.bills)}
+              note={cardBillsNote(p.baselines.rows)} />
             <Row k="Everyday spending" v={p.burn.ok ? `-${fmt(p.burn.value)}` : '—'}
               note={p.burn.ok ? `${p.burn.months} mo of ${monthLabel(p.burn.from)} → ${monthLabel(p.burn.flowTo)}` : p.burn.reason} />
             <Row k="= Capacity" v={r.capacity == null ? '—' : fmtSigned(r.capacity)} strong />
@@ -1125,6 +1126,10 @@ function Assumptions({ p, prefs, savePrefs }) {
               <dl className="mt-2 space-y-1">
                 <Row k="Income in window" v={fmt(b.income)} />
                 <Row k="Bills in window" v={fmtSigned(b.bills)} />
+                {b.cardBills ? (
+                  <Row k="Bills on cards, left out" v={fmtSigned(b.cardBills)}
+                    note="their card payments are in the bills above" />
+                ) : null}
                 <Row k="Balance start" v={fmtSigned(b.balanceStart)} note={monthLabel(b.from)} />
                 <Row k="Balance end" v={fmtSigned(b.balanceEnd)} note={monthLabel(b.to)} />
                 <Row k="Accounts counted" v={`${b.accounts}`}
@@ -1148,7 +1153,7 @@ function Assumptions({ p, prefs, savePrefs }) {
               Computed once across the whole window, never per month and averaged: bills are often
               paid before the cash actually leaves, so single months swing wildly and can even come
               out negative. Card spending is already in the bills as the card payment, so this is
-              debit and cash.
+              debit and cash.{b.ok && b.cardBills ? ' Bills you marked as paid with a card are left out of the bills for the same reason.' : ''}
             </p>
             <p className="mt-1 text-[11px] text-slate-600">
               Balances are read as the money stood at the start of each month, so the last month in
@@ -1179,6 +1184,13 @@ function Assumptions({ p, prefs, savePrefs }) {
               <Row k="Leanest quarter of your 6-month stretches"
                 v={p.observedMinBurn.value == null ? '—' : `${fmt(p.observedMinBurn.value)}/mo`}
                 note={p.observedMinBurn.n ? `of ${p.observedMinBurn.n} stretches` : p.observedMinBurn.reason} />
+              {p.observedMinBurn.adjusted && (
+                <p className="text-[11px] text-slate-500">
+                  A bill you marked as paid with a card began on it inside these stretches. Each
+                  stretch is taken with that bill counted as Recurring bills counts it, so the
+                  stretches compare with today's figures.
+                </p>
+              )}
               {p.observedMinBurn.absoluteMin != null && (
                 <Row k="Single leanest stretch" v={`${fmt(p.observedMinBurn.absoluteMin)}/mo`} />
               )}
@@ -1245,6 +1257,11 @@ function Assumptions({ p, prefs, savePrefs }) {
                   </span>
                   {r.type === 'Transfer' ? (
                     <span className="shrink-0 text-[11px] text-slate-600">transfer — not counted either way</span>
+                  ) : r.onCard ? (
+                    <span className="shrink-0 text-right text-[11px] text-violet-300">
+                      <span className="font-mono">{r.value == null ? 'no data' : `${fmt(r.value)}/mo`}</span> · in {r.onCard.name}
+                      {r.inBills > 0 && <span className="block text-slate-500">{fmt(r.inBills)}/mo in bills: months before {r.cardSince ? monthLabel({ y: r.cardSince.year, m: r.cardSince.month }) : 'the mark'}</span>}
+                    </span>
                   ) : (
                     <span className={`shrink-0 font-mono ${r.value == null ? 'text-slate-600' : r.type === 'Income' ? 'text-emerald-400' : 'text-slate-200'}`}>
                       {r.value == null ? (r.episodic ? 'one-off' : 'no data') : `${fmt(r.value)}/mo`}
@@ -1306,6 +1323,18 @@ function Formula({ children }) {
       {children}
     </div>
   )
+}
+
+// Under Recurring bills: the bills paid with a card. Each is left out for the
+// share of the window its card's payments held it, and counted here for the
+// months before its mark began (lib/projections.js baselines). Nothing when none
+// is marked.
+function cardBillsNote(rows) {
+  const on = rows.filter((r) => r.onCard)
+  if (!on.length) return undefined
+  const part = on.filter((r) => r.inBills > 0).length
+  if (!part) return `${on.length} on cards left out: their card payments count`
+  return `${on.length} on cards: left out for the months their card payments hold them, counted here for the months before`
 }
 
 export function Row({ k, v, note, strong, below }) {

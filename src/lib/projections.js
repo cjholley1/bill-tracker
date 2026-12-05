@@ -14,6 +14,7 @@ import { addMonths, monthKey, trailingMonths } from './dates'
 import { PROPERTY_CATEGORIES } from './status'
 import { dollars } from './money'
 import { isMarkedContribution, towardSavings } from './savings'
+import { paidWithOf, onCardIn, CARD_CATEGORY } from './paidWith'
 
 export const ITEM_NOUN = {
   singular: 'mission', plural: 'missions', Singular: 'Mission', Plural: 'Missions',
@@ -435,13 +436,40 @@ export function rentalBaseline(t, instances, months, allMonths) {
 }
 
 /**
+ * The share of `months` in which a bill paid with a card was NOT on it: the
+ * months whose card payments do not hold its money, because the mark had not
+ * begun (or the card's last month had passed). 0 for a mark that covers every
+ * month, 1 for one that covers none.
+ */
+export function bankShare(state, months) {
+  if (!months.length) return 1
+  return months.filter(({ y, m }) => !onCardIn(state, y, m)).length / months.length
+}
+
+/**
  * Every active biller's monthly baseline, with the reasoning attached.
+ *
+ * A bill paid with a card (lib/paidWith.js) keeps its row, so its cost is still
+ * shown. Its money is counted once. The card's baseline comes from the card's
+ * payments in the window, and those hold the bill only for the months the mark
+ * covered; for the other months the bill left the bank on its own, and everyday
+ * spending (burnRate) is worked out with it as a bill. So the bill is in `bills`
+ * for that share of the window (`row.inBills`) and left out for the rest, and
+ * Capacity comes out the same whatever month the mark says it began.
+ *
+ * `opts.flowMonths` are the months whose flows everyday spending is worked out
+ * from (burnRate); without them, `months`. `opts.today` decides whether a mark
+ * has begun: one that starts in a later month is not on a card yet, so the row
+ * says nothing about a card. Without `today`, a mark that holds counts as begun.
  * @returns { income, bills, rows, unresolved }
  */
-export function baselines(templates, instances, months, allMonths) {
+export function baselines(templates, instances, months, allMonths, opts = {}) {
+  const flowMonths = opts.flowMonths || months
+  const today = opts.today || null
   const rows = []
   let income = 0, bills = 0
   const unresolved = []
+  const byKey = new Map(templates.map((x) => [x.key, x]))
 
   for (const t of templates) {
     if (!t.active) continue
@@ -451,7 +479,18 @@ export function baselines(templates, instances, months, allMonths) {
       : billerBaseline(t, instances, months)
     const row = { key: t.key, name: t.name, type: t.type, category: t.category,
       episodic: isEpisodic(t), frequency: freqOf(t), valueUse: currentValueUse(t), ...r }
+    let share = 1 // of this bill's baseline that is a bill of its own
+    if (t.paidWith) {
+      const pw = paidWithOf(t, byKey)
+      if (pw.state === 'card' && (!today || onCardIn(pw, today.y, today.m))) {
+        share = bankShare(pw, flowMonths)
+        row.onCard = { key: pw.card.key, name: pw.card.name }
+        row.cardSince = pw.since
+        row.inBills = r.value == null ? null : round2(r.value * share)
+      }
+    }
     rows.push(row)
+    if (row.onCard && (r.value == null || !share)) continue
 
     if (r.value == null) {
       if (!row.episodic && !isContribution(t)) unresolved.push(row)
@@ -461,7 +500,7 @@ export function baselines(templates, instances, months, allMonths) {
     // The app's sign convention is applied here instead, so `bills` is negative
     // and capacity is a plain income + bills − burn.
     if (t.type === 'Income') income += r.value
-    else if (t.type === 'Expense') bills -= r.value
+    else if (t.type === 'Expense') bills -= row.onCard ? row.inBills : r.value
     // Transfers are neither: a savings contribution is not spending.
   }
 
@@ -620,11 +659,14 @@ export function burnRate(instances, templates, window) {
     movedIn = Math.min(Math.max(0, sentOpening), opening) + Math.min(Math.max(0, sentSince), grew)
   }
 
-  let income = 0, bills = 0, episodicIncome = 0, episodicBills = 0, estimated = 0
+  let income = 0, bills = 0, episodicIncome = 0, episodicBills = 0, estimated = 0, cardBills = 0
   for (const i of instances) {
     if (i.type === 'Balance') { if (inBalances(i) && i.estimated) estimated++; continue }
     if (!inFlows(i)) continue
     if (i.type === 'Transfer') continue        // moving your own money is not a flow
+    // A bill on a card left the accounts inside the card payment, which is a
+    // bill here already. Counting it as well read as money that never left.
+    if (i.onCard) { cardBills += i.isCredit ? Math.abs(i.amount || 0) : -Math.abs(i.amount || 0); continue }
     const ep = episodicKeys.has(i.templateKey) || (i.templateKey == null && !!i.adhoc)
     const a = i.amount || 0
     if (i.type === 'Income') {
@@ -650,7 +692,7 @@ export function burnRate(instances, templates, window) {
   const n = flowMonths.length
   return {
     ok: true, months: n, from: used[0], flowTo: flowMonths[n - 1], to: last,
-    income: round2(income), bills: round2(bills), movedToNewAccounts: round2(movedIn),
+    income: round2(income), bills: round2(bills), cardBills: round2(cardBills), movedToNewAccounts: round2(movedIn),
     balanceStart, balanceEnd, balanceDelta: round2(balanceEnd - balanceStart),
     episodicIncome: round2(episodicIncome), episodicBills: round2(episodicBills),
     excludedEpisodic: !!window.excludeEpisodic,
@@ -661,6 +703,31 @@ export function burnRate(instances, templates, window) {
       templates.find((t) => t.key === k)?.name || k),
     confidence: used.length >= 6 ? 'ok' : 'low',
   }
+}
+
+/** The months of `months` whose flows a burnRate result was worked out from. */
+export function flowMonthsOf(months, burn) {
+  if (!burn?.ok) return months
+  const a = midx(burn.from.y, burn.from.m), b = midx(burn.flowTo.y, burn.flowTo.m)
+  return months.filter(({ y, m }) => midx(y, m) >= a && midx(y, m) <= b)
+}
+
+/**
+ * For a bill paid with a card from a month inside history, each six-month
+ * stretch paid it from the bank for its own share of months, while the forecast's
+ * bills hold it for the basis window's share (baselines). Leanest = income − bills
+ * − a stretch's everyday spending is only true if the stretch's figure carries the
+ * difference, so this is what is added to it. Zero when no mark began inside the
+ * history, so it changes nothing then.
+ */
+export function cardShareAdjust(rows, templates, flowMonths) {
+  const byKey = new Map(templates.map((x) => [x.key, x]))
+  const marked = rows.filter((r) => r.onCard && r.value != null && r.type === 'Expense')
+    .map((r) => ({ value: r.value, state: paidWithOf(byKey.get(r.key), byKey) }))
+    .filter((x) => x.state.state === 'card')
+  if (!marked.length) return null
+  const base = marked.map((x) => bankShare(x.state, flowMonths))
+  return (months) => marked.reduce((s, x, i) => s + x.value * (bankShare(x.state, months) - base[i]), 0)
 }
 
 /** Linear-interpolated percentile of a sorted-able list. */
@@ -694,7 +761,7 @@ export function percentile(xs, p) {
  * Windows whose plug is zero or negative are dropped outright -- negative
  * spending is impossible.
  */
-export function minObservedBurn(instances, templates, today, floor = 1) {
+export function minObservedBurn(instances, templates, today, floor = 1, adjust = null) {
   const all = completeMonths(instances, today)
   const span = MIN_MONTHS + 1
   if (all.length < span) return { value: null, reason: 'Not enough history yet' }
@@ -703,9 +770,12 @@ export function minObservedBurn(instances, templates, today, floor = 1) {
   for (let end = span - 1; end < all.length; end++) {
     const months = all.slice(end - span + 1, end + 1)
     if (midx(months[span - 1].y, months[span - 1].m) - midx(months[0].y, months[0].m) !== span - 1) continue
-    const r = burnRate(instances, templates, { months, excludeEpisodic: false })
-    if (!r.ok || r.months < MIN_MONTHS) continue
-    windows.push({ to: r.flowTo, from: r.from, value: r.value })
+    const b = burnRate(instances, templates, { months, excludeEpisodic: false })
+    if (!b.ok || b.months < MIN_MONTHS) continue
+    const r = adjust ? { ...b, value: round2(b.value + adjust(flowMonthsOf(months, b))) } : b
+    // `spend` is the stretch's own everyday spending; `value` is what it is
+    // ranked by, which differs only by the adjustment above.
+    windows.push({ to: r.flowTo, from: r.from, value: r.value, spend: b.value })
     if (r.value < floor) continue
     if (!lowest || r.value < lowest.value) lowest = { value: r.value, from: r.from, to: r.flowTo }
   }
@@ -715,7 +785,8 @@ export function minObservedBurn(instances, templates, today, floor = 1) {
   // The window that sits closest to the quartile, for "ended <month>" labelling.
   const nearest = windows.filter((w) => w.value >= floor)
     .sort((a, b) => Math.abs(a.value - value) - Math.abs(b.value - value))[0]
-  return { value, absoluteMin: lowest?.value ?? null, n: clean.length, from: nearest?.from, to: nearest?.to, windows }
+  const adjusted = windows.some((w) => w.value !== w.spend)
+  return { value, absoluteMin: lowest?.value ?? null, n: clean.length, from: nearest?.from, to: nearest?.to, windows, adjusted }
 }
 
 // ---------------------------------------------------------------- derived rates
@@ -992,10 +1063,12 @@ export function buildHistory({ templates, instances, today, basis = '12m', ancho
   }
 
   const kinds = accountKinds(templates)
-  const base = baselines(templates, instances, window.months, complete)
   const burn = burnRate(instances, templates, window)
+  const flowMonths = flowMonthsOf(window.months, burn)
+  const base = baselines(templates, instances, window.months, complete, { today, flowMonths })
   const committed = committedFrom(templates)
-  const observed = minObservedBurn(instances, templates, today)
+  const observed = minObservedBurn(instances, templates, today, 1,
+    cardShareAdjust(base.rows, templates, flowMonths))
   const minBurn = minBurnOverride != null && minBurnOverride !== ''
     ? Math.abs(Number(minBurnOverride))
     : observed.value
@@ -1025,7 +1098,7 @@ export function buildHistory({ templates, instances, today, basis = '12m', ancho
   // a fact in the assumptions drawer; deliberately NOT drawn as a band around
   // the forecast, which would dress a spread of overlapping windows up as a
   // confidence interval it is not.
-  const clean = (observed.windows || []).map((w) => w.value).filter((v) => v > 0)
+  const clean = (observed.windows || []).map((w) => w.spend).filter((v) => v > 0)
   const burnRange = clean.length >= 2 ? { min: Math.min(...clean), max: Math.max(...clean), n: clean.length } : null
 
   // What actually landed in savings, against what was committed.
@@ -1092,8 +1165,6 @@ export function buildProjection(args) {
 
 // ---------------------------------------------------------------------- plan
 
-// The category the household files card payments under.
-const CARD_CATEGORY = 'Credit Card'
 
 /**
  * The Spending Plan's starting figures, taken from the same recurring baselines
@@ -1111,8 +1182,25 @@ export function planFigures(h) {
   const cardPayments = round2(h.baselines.rows
     .filter((r) => r.type === 'Expense' && r.category === CARD_CATEGORY && r.value != null)
     .reduce((s, r) => s + r.value, 0))
+  // Bills marked as paid with a card. `count` and `value` are the ones left out
+  // of `bills`, and by how much, because the card payments above hold them;
+  // `kept` is what stays in `bills` for the months before a mark began
+  // (baselines). `unpaid` are left out on a card with no payment in the window.
+  const marked = h.baselines.rows.filter((r) => r.onCard && r.value != null)
+  const out = marked.filter((r) => r.value - (r.inBills || 0) > 0)
+  // A card's figure that rests on no payment in the window (only the amount
+  // typed on the card) is not a payment that holds anything.
+  const paidCards = new Set(h.baselines.rows.filter((r) => r.type === 'Expense' && r.value > 0 &&
+    (r.method === 'override' || r.n > 0)).map((r) => r.key))
+  const unpaid = out.filter((r) => !paidCards.has(r.onCard.key))
+  const onCards = {
+    count: out.length, value: round2(out.reduce((s, r) => s + r.value - (r.inBills || 0), 0)),
+    kept: round2(marked.reduce((s, r) => s + (r.inBills || 0), 0)),
+    unpaid: { count: unpaid.length, value: round2(unpaid.reduce((s, r) => s + r.value - (r.inBills || 0), 0)),
+      cards: [...new Set(unpaid.map((r) => r.onCard.name))] },
+  }
   return {
-    income, bills, remainder: round2(income + bills), cardPayments,
+    income, bills, remainder: round2(income + bills), cardPayments, onCards,
     everyday: h.burn.ok ? h.burn.value : null,
     capacity: h.rates.capacity,
     committed: h.rates.committed,

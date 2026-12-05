@@ -3,6 +3,7 @@ import { cmpMonth, addMonths } from './dates'
 import { accountKindOf, midx } from './projections'
 import { plainNumber, parseAmount, amountProblem } from './money'
 import { asBill } from './savings'
+import { samePaidWith } from './paidWith'
 
 // Expenses are stored negative, income/balances positive. Enforced at every
 // write so a single bad row can never flip a month's net again.
@@ -71,6 +72,11 @@ export function templateChanges(t, fields) {
       const agrees = was != null && (typeof raw === 'number' ? Number.isFinite(raw) : Math.abs(Number(raw) - was) <= 0.0051)
       const same = v == null ? unset : agrees && cents(v) === cents(was)
       if (!same) changed[k] = v
+    } else if (k === 'paidWith') {
+      // Which card a bill goes on (lib/paidWith.js). Judged on what the mark
+      // says, so a form that re-sends it written another way, or "bank" for a
+      // bill that never had one, is not an edit. Back to the bank is null.
+      if (!samePaidWith(v, t[k])) changed[k] = v && v.card ? v : null
     } else if (k in ASSUMED && t[k] == null) {
       // Judged against what the app would assume AFTER this save: a rename can
       // change the assumed account kind, and the kind the form showed must hold.
@@ -251,9 +257,11 @@ export function planInstanceEdit(inst, fields) {
 }
 
 // The payload that puts a deleted document back: exactly its stored fields, no
-// id (the id is the path, and Firestore rejects an undefined field).
+// id (the id is the path, and Firestore rejects an undefined field). A row as
+// the screens read it may carry onCard (lib/paidWith.js), which is never stored,
+// so it is dropped too: a row written back from a read copy stays as stored.
 export function withoutId(d) {
-  const { id, ...rest } = d
+  const { id, onCard, ...rest } = d
   return rest
 }
 
