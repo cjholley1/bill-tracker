@@ -23,7 +23,7 @@ import { withCards, cardBillsOf, cardHoldsRow } from '../lib/paidWith'
 const VIEW_KEY = 'bt.monthView'
 
 export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
-  const { instances, templates, setPaid, updateInstance, needsReview, effectiveAmount, contributionKeys } = useData()
+  const { instances, templates, setPaid, updateInstance, needsReview, effectiveAmount, contributionKeys, planned } = useData()
   const today = useToday()
   const { y, m } = ym
   const [editing, setEditing] = useState(null)
@@ -50,6 +50,9 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
   const accounts = useMemo(() => accountsOf(monthList), [monthList])
   const rel = cmpMonth(y, m, today.y, today.m)
   const isCurrent = rel === 0
+  // Rows the server has not confirmed yet (a month opened with no signal, or
+  // before the first answer) carry planned figures; the totals do too.
+  const unchecked = useMemo(() => monthList.some((i) => planned?.has(i.id)), [monthList, planned])
 
   const missed = useMemo(
     () => missedBills(asBills(instances, contributionKeys), today), [instances, today, contributionKeys])
@@ -108,7 +111,7 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
         onMissed={() => setMissedIds(missed.map((i) => i.id))}
         review={isCurrent ? needsReview : []} onReview={() => onNeedsReview?.()} />
 
-      <SummaryCard prog={prog} rel={rel} alerts={alerts}
+      <SummaryCard prog={prog} rel={rel} alerts={alerts} unchecked={unchecked}
         figures={[
           { label: 'In', value: fmt(totals.income), tone: 'text-emerald-400' },
           { label: 'Out', value: fmt(totals.expense), tone: 'text-red-400' },
@@ -205,7 +208,7 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
                 {rows.map((i) => (
                   <div key={i.id} className="flex items-center justify-between gap-3">
                     <div className="min-w-0 flex-1 truncate text-sm text-slate-300">
-                      {i.name.replace(/ (CHECKING |SAVINGS )?BALANCE/i, '')}
+                      {(i.name || '').replace(/ (CHECKING |SAVINGS )?BALANCE/i, '')}
                       {/* A carried-forward figure is a presumption. It must never
                           look the same as one you actually recorded. */}
                       {i.estimated && <span className="ml-1 font-bold text-amber-400" title="Estimated — carried forward, not recorded">*</span>}

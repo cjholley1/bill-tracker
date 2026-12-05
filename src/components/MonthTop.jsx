@@ -100,8 +100,9 @@ export function CardBillsLine({ count, amount, loose = { count: 0, amount: 0 }, 
 // The summary card at about half its old height: the big figure with "left to
 // pay" beside it, the bar, the chips, and the figures on one line under them.
 // `figures` are [{ label, value, tone }]; `note` is a small line under them;
-// anything else goes in as children at the bottom of the card.
-export function SummaryCard({ prog, rel, alerts, figures, note, children }) {
+// anything else goes in as children at the bottom of the card. `unchecked`:
+// the month's figures are planned on this phone, not yet checked with the server.
+export function SummaryCard({ prog, rel, alerts, figures, note, unchecked, children }) {
   const pct = prog.totalAmt ? Math.round((prog.paidAmt / prog.totalAmt) * 100) : 0
   return (
     <Card className="mt-2 px-4 py-3">
@@ -116,6 +117,11 @@ export function SummaryCard({ prog, rel, alerts, figures, note, children }) {
           {prog.paidCount}/{prog.count} <span className="text-xs font-normal text-slate-500">paid</span>
         </div>
       </div>
+      {unchecked && (
+        <div role="note" className="mt-0.5 text-[11px] text-slate-500">
+          Planned figures, not checked with the server yet
+        </div>
+      )}
       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
         <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
       </div>

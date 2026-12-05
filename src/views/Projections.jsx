@@ -138,7 +138,10 @@ function NotEnough({ p }) {
 
 // Things that have to exist before the numbers mean anything.
 function Setup({ p, addTemplate, onNavigate, templates }) {
-  const [busy, setBusy] = useState(false)
+  // A bill is created once per tap of its button: the button goes once it has
+  // been used, and a second quick tap is ignored (nothing waits for the server).
+  const created = useRef(new Set())
+  const [, setCreatedCount] = useState(0)
   const missing = []
 
   if (!p.hasSavingsAccount) {
@@ -204,8 +207,12 @@ function Setup({ p, addTemplate, onNavigate, templates }) {
           {x.action && (
             <div className="mt-3 flex flex-wrap gap-2">
               <Btn tone="dark" className="!py-2 text-sm"
-                disabled={busy}
-                onClick={async () => { setBusy(true); try { await x.run() } finally { setBusy(false) } }}>
+                disabled={created.current.has(x.id)}
+                onClick={() => {
+                  if (created.current.has(x.id)) return
+                  if (x.id !== 'unresolved') { created.current.add(x.id); setCreatedCount((n) => n + 1) }
+                  x.run()
+                }}>
                 {x.action}
               </Btn>
               {x.action2 && (
@@ -983,14 +990,13 @@ export function MissionSheet({ g, open, onClose, today }) {
   const { problems, fields: toSave } = planMissionSave(form, today, g)
 
   // Hand one write to the database and close. The sheet does not wait for the
-  // server: offline, that answer comes whenever the phone is back. A second
-  // tap on anything in this sheet is ignored once one write has gone, so
-  // nothing is written twice.
+  // server: offline, that answer comes whenever the phone is back, and a
+  // refusal is said on screen by the data layer. A second tap on anything in
+  // this sheet is ignored once one write has gone, so nothing is written twice.
   const hand = (write) => {
     if (handedOver.current) return
     handedOver.current = true
-    const failed = (e) => console.error('mission write failed', e)
-    try { Promise.resolve(write()).catch(failed) } catch (e) { failed(e) }
+    write()
     onClose()
   }
 

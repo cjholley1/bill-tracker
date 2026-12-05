@@ -222,7 +222,8 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
   const isTransfer = form.type === 'Transfer'
   const allowNegative = signedAsTyped(form.type) && !isTransfer
 
-  const save = async () => {
+  // Hands the change over and closes; the server's answer is not waited for.
+  const save = () => {
     if (twoDayProblem) return
     // Text an amount field could not read is never saved as 0 or as a shorter
     // number. The field says what is wrong; the sheet stays open.
@@ -265,8 +266,8 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
     // mark that says the same as the stored one is no change.
     const paidWith = paidWithValue(form.paidWithCard, form.paidWithSince)
     if (!isNew || paidWith) fields.paidWith = paidWith
-    if (isNew) await addTemplate(fields)
-    else await saveTemplate(t, fields)
+    if (isNew) addTemplate(fields)
+    else saveTemplate(t, fields)
     onClose()
   }
 

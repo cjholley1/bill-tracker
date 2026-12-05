@@ -72,8 +72,11 @@ export const firestore = {
     return { field, value }
   },
   query: (ref, ...where) => ({ ...ref, where: [...(ref.where || []), ...where] }),
-  onSnapshot(ref, onNext) {
-    const l = () => onNext(snapOf(ref))
+  // (ref, onNext) or (ref, options, onNext), as the SDK takes them. Every answer
+  // is the server's, with nothing of this device's left to send.
+  onSnapshot(ref, a, b) {
+    const onNext = typeof a === 'function' ? a : b
+    const l = () => onNext({ ...snapOf(ref), metadata: { fromCache: false, hasPendingWrites: false } })
     listeners.add(l)
     queueMicrotask(l)
     return () => listeners.delete(l)

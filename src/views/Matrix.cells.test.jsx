@@ -11,7 +11,7 @@ vi.mock('../lib/dates', async (orig) => ({ ...(await orig()), todayParts: () => 
 
 const { mount, textOf } = await import('../testing/mountForm.js')
 const { Matrix, matrixRows } = await import('./Matrix.jsx')
-const { MatrixPanel, PanelBody, aheadMonths, cardLines, skipLine } = await import('./MatrixPanel.jsx')
+const { MatrixPanel, PanelBody, aheadMonths, cardLines, skipLine, HELD_LINE } = await import('./MatrixPanel.jsx')
 const { SheetUndo } = await import('../components/MissedSheet')
 const { SheetFooter } = await import('../components/ui')
 const { skippedDue } = await import('../lib/payAhead.js')
@@ -530,6 +530,40 @@ describe('a bill due every few months: paying a later month only', () => {
     ctx.current = { undoAction: null, retireUndo: vi.fn(), instances: [row27('quart_2027-01', 1, true)] }
     const sheet = mount(MatrixPanel, { open: true, row: rowOf(QUART, 2027, ctx.current.instances), m: 4, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn(), onClose: vi.fn() })
     expect(sheet.find((e) => e.type === PanelBody).props.stored).toBe(ctx.current.instances)
+  })
+})
+
+// Without the server's copy of the bills (no signal, or changes not yet sent),
+// a payment whose ticks move the next due date is held (DataContext payAhead).
+describe("paying ahead without the server's copy", () => {
+  const QUART = tpl('quart', 'QUART', 'Expense', { amount: -300, dueDay: 10, frequency: 'quarterly', nextDue: { year: 2027, month: 1 } })
+  const rowOf = (bill, year) => matrixRows([], year, false, new Set(), NOCARD, { templates: [bill], today: TODAY, amountOf }).find((x) => x.key === bill.key)
+  it('a bill due every few months: the button is held and the sheet says why', async () => {
+    const onPayAhead = vi.fn()
+    const p = mount(PanelBody, { row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead, confirmed: false })
+    const pay = p.button('Pay 1 month ahead · $300')
+    expect(pay.props.disabled).toBe(true)
+    expect(textOf(p.tree)).toContain(HELD_LINE)
+    await pay.props.onClick()
+    expect(onPayAhead).not.toHaveBeenCalled()
+  })
+  it('a monthly bill moves no date: it is paid ahead as with signal', async () => {
+    const onPayAhead = vi.fn(async () => 1)
+    const p = mount(PanelBody, { row: rowOf(SONGS, 2027), m: 2, year: 2027, onTick: vi.fn(), onPayAhead, confirmed: false })
+    const pay = p.button('Pay 1 month ahead · $10.99')
+    expect(pay.props.disabled).toBe(false)
+    expect(textOf(p.tree)).not.toContain(HELD_LINE)
+    await pay.props.onClick()
+    expect(onPayAhead).toHaveBeenCalledWith(expect.objectContaining({ key: 'songs' }), [{ y: 2027, m: 2 }])
+  })
+  it("with the server's copy, the quarterly bill goes; the open sheet takes the view from the app", () => {
+    const p = mount(PanelBody, { row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn() })
+    expect(p.button('Pay 1 month ahead · $300').props.disabled).toBe(false)
+    for (const [viewConfirmed, confirmed] of [[false, false], [true, true], [undefined, true]]) {
+      ctx.current = { undoAction: null, retireUndo: vi.fn(), instances: [], viewConfirmed }
+      const sheet = mount(MatrixPanel, { open: true, row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn(), onClose: vi.fn() })
+      expect(sheet.find((e) => e.type === PanelBody).props.confirmed).toBe(confirmed)
+    }
   })
 })
 

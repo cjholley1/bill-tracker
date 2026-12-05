@@ -25,7 +25,7 @@ const Subscriptions = lazy(() => import('./views/Subscriptions').then((m) => ({ 
 const TAB_LABEL = { month: 'Month', plan: 'Plan', projections: 'Projections', trends: 'Trends', more: 'More' }
 
 export default function App() {
-  const { user, ready, error, materializeMonth, templates, categorySignature } = useData()
+  const { user, ready, error, materializeMonth, categorySignature } = useData()
   const today = useToday()
   const [tab, setTab] = useState('month')
   const [subPage, setSubPage] = useState(null)
@@ -67,11 +67,12 @@ export default function App() {
     if (!pinned) setYm({ y: today.y, m: today.m })
   }, [today.y, today.m, pinned])
 
-  // Keep the viewed month materialized. Depends on `templates` too, so a newly
-  // added or reactivated bill appears immediately instead of after a restart.
+  // Tell the data layer which month is on screen. It keeps that month's rows
+  // made (a newly added or reactivated bill's at once), and writes them only
+  // once its view is confirmed by the server; see materializeMonth.
   useEffect(() => {
-    if (ready) materializeMonth(ym.y, ym.m).catch((e) => console.error('materialize failed', e))
-  }, [ready, ym.y, ym.m, templates, materializeMonth])
+    if (ready) materializeMonth(ym.y, ym.m)
+  }, [ready, ym.y, ym.m, materializeMonth])
 
   if (!isConfigured) return <SetupNotice />
   if (user === undefined) return <Splash label="Waking up…" />

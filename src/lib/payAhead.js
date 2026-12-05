@@ -1,38 +1,20 @@
 // Paying a bill ahead, for a month nobody has opened yet.
 //
-// Opening a month (DataContext materializeMonth) writes one row per occurrence
+// Opening a month (lib/materialize planMonthWrites) writes one row per occurrence
 // of each active bill that has no row yet. Paying ahead writes exactly that row,
 // ticked, and nothing else: same id, same fields, then paid and userOverride as
 // a tick sets them. Opening the month later finds the row there and leaves it.
-import { cmpMonth } from './dates'
-import { planMonth, advanceNextDue, isDueIn, isAdhoc } from './frequency'
-import { storedAmount } from './writeGuards'
-
-// How far ahead a month may be opened (materializeMonth stops at the same place).
-export const AHEAD_MONTHS = 18
-
-// A new row, exactly as materializeMonth and the back-fill both write it.
-export const newRow = (t, y, m, occ, seq, amount, estimated) => ({
-  templateKey: t.key, year: y, month: m, seq,
-  name: t.name, category: t.category, type: t.type,
-  dueDay: occ.day ?? null, dueLabel: t.dueLabel || '',
-  amount: storedAmount(t.type, amount), autopay: !!t.autopay,
-  paid: false, userOverride: false, notes: '', estimated,
-})
-
-// May month y/m be opened today: this month or later, and not past the limit.
-export const canOpen = (y, m, today) =>
-  cmpMonth(y, m, today.y, today.m) >= 0 && y * 12 + m <= today.y * 12 + today.m + AHEAD_MONTHS
+import { advanceNextDue, isDueIn, isAdhoc } from './frequency'
+import { newRow, newSlots } from './materialize'
 
 // The occurrences of bill t in month y/m that opening the month would add a row
-// for: no stored row is that occurrence, and no stored document has its id.
-// `monthRows` are the stored rows of that month; `hasId` asks the whole store.
-// Balances are never paid, so they have none.
+// for (lib/materialize newSlots: the bill is active, the month may be opened, no
+// stored row is that occurrence and no document has its id), each { occ, id,
+// idSeq }. `monthRows` are the stored rows of that month; `hasId` asks the whole
+// store. Balances are never paid, so they have none.
 export function unopenedSlots(t, y, m, monthRows, hasId, today) {
-  if (!t?.active || t.type === 'Balance' || !canOpen(y, m, today)) return []
-  return planMonth(t, y, m, monthRows).slots
-    .filter((s) => !s.row && !hasId(s.id))
-    .map(({ occ, id, idSeq }) => ({ occ, id, idSeq }))
+  if (t?.type === 'Balance') return []
+  return newSlots(t, y, m, monthRows, hasId, today).map(({ occ, id, idSeq }) => ({ occ, id, idSeq }))
 }
 
 // The writes that pay bill t ahead for the chosen months (each {y, m}), with
@@ -62,6 +44,12 @@ export function payAheadPlan(t, months, stored, amount, today) {
   }
   return { rows: made, nextDue: moved }
 }
+
+// Whether paying bill t ahead for `picks` (each {y, m}) moves its next due date:
+// a tick on a bill due every few months moves it on, as in payAheadPlan. Such a
+// payment is only made from a view the server has confirmed (DataContext
+// payAhead), so the Matrix does not offer it from any other.
+export const movesNextDue = (t, picks) => picks.some(({ y, m }) => advanceNextDue(t, y, m) != null)
 
 // The months bill t is still due in that paying `picks` ahead (each {y, m})
 // would carry its next due date past while they stay unpaid. A bill due every

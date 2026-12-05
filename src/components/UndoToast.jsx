@@ -55,8 +55,8 @@ export function UndoToast() {
     if (!item) return
     if (phase === 'busy') {
       setBar({ w: '100%', ms: 200 })
-      // Firestore keeps a write pending until the server acks it, so an undo
-      // tapped with no signal never settles. Don't let the bar camp out.
+      // An undo is handed over without waiting for the server, so this phase
+      // lasts a moment; the limit only keeps a stuck one from camping out.
       const t = setTimeout(dismiss, BUSY_MS)
       return () => clearTimeout(t)
     }

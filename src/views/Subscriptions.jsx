@@ -279,7 +279,6 @@ function Spark({ series, baseline }) {
 
 function SubSheet({ s, onClose, today }) {
   const { setDormant } = useData()
-  const [busy, setBusy] = useState(false)
   if (!s) return null
 
   const rows = [...s.series].reverse().map((r, idx, all) => {
@@ -288,14 +287,9 @@ function SubSheet({ s, onClose, today }) {
     return { ...r, delta: Math.abs(delta) >= CREEP_MIN ? delta : 0 }
   })
 
-  const toggle = async () => {
-    setBusy(true)
-    try {
-      await setDormant(s.t, s.t.active)
-      onClose()
-    } finally {
-      setBusy(false)
-    }
+  const toggle = () => {
+    setDormant(s.t, s.t.active)
+    onClose()
   }
 
   return (
@@ -355,12 +349,12 @@ function SubSheet({ s, onClose, today }) {
       <div className="mt-3 flex gap-3">
         <Btn tone="dark" className="flex-1" onClick={onClose}>Close</Btn>
         {s.t.active ? (
-          <Btn tone="danger" className="flex-1" disabled={busy} onClick={toggle}>
-            {busy ? 'Working…' : '🪦 Make dormant'}
+          <Btn tone="danger" className="flex-1" onClick={toggle}>
+            🪦 Make dormant
           </Btn>
         ) : (
-          <Btn className="flex-1" disabled={busy} onClick={toggle}>
-            {busy ? 'Working…' : '↩️ Bring it back'}
+          <Btn className="flex-1" onClick={toggle}>
+            ↩️ Bring it back
           </Btn>
         )}
       </div>

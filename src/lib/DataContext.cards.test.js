@@ -60,10 +60,14 @@ const F = vi.hoisted(() => {
     query: (ref, ...wheres) => ({ col: ref.col, wheres }),
     where: (field, _op, value) => ({ field, value }),
     deleteField: () => DEL,
-    onSnapshot(ref, cb) {
+    // Every answer is the server's, with nothing unsent: the provider also listens
+    // for that (with an options argument) before it plans writes from a view.
+    onSnapshot(ref, a, b) {
+      const cb = typeof a === 'function' ? a : b
+      const metadata = { fromCache: false, hasPendingWrites: false }
       const fire = () => {
-        if (ref.id) { const d = col(ref.col).get(ref.id); cb({ exists: () => !!d, data: () => d }) }
-        else cb({ docs: [...col(ref.col)].map(([id, d]) => ({ id, data: () => ({ ...d }) })) })
+        if (ref.id) { const d = col(ref.col).get(ref.id); cb({ exists: () => !!d, data: () => d, metadata }) }
+        else cb({ docs: [...col(ref.col)].map(([id, d]) => ({ id, data: () => ({ ...d }) })), metadata })
       }
       f.subs.push(fire); fire()
       return () => { f.subs = f.subs.filter((s) => s !== fire) }

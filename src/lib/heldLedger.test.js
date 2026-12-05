@@ -223,7 +223,8 @@ describe('nothing listens unless the export card is on screen', () => {
     const all = walk(join(src, '..')).filter((f) => /\.(jsx?|tsx?)$/.test(f) && !/\.test\./.test(f))
     const users = all.filter((f) => readFileSync(f, 'utf8').includes('watchLedger')).map((f) => f.slice(join(src, '..').length + 1)).sort()
     expect(users).toEqual(['components/ExportCard.jsx', 'lib/heldLedger.js'])
-    expect(readFileSync(join(src, 'DataContext.jsx'), 'utf8')).not.toMatch(/heldLedger|includeMetadataChanges|exportSnapshot/)
+    // DataContext has metadata listeners of its own (whether its view is the server's), but never this watcher.
+    expect(readFileSync(join(src, 'DataContext.jsx'), 'utf8')).not.toMatch(/heldLedger|watchLedger|exportSnapshot/)
     const card = readFileSync(join(src, '..', 'components', 'ExportCard.jsx'), 'utf8')
     expect(card).toMatch(/useEffect\(\(\) => \{[\s\S]*watchLedger\([\s\S]*return \(\) => \{ l\.stop\(\)/)
   })

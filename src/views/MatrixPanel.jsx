@@ -5,7 +5,7 @@ import { sumCents } from '../lib/money'
 import { Sheet, SheetFooter, Btn } from '../components/ui'
 import { SheetUndo } from '../components/MissedSheet'
 import { valueOf, cellTotal, moneyExact } from '../lib/matrixCells'
-import { skippedDue } from '../lib/payAhead'
+import { skippedDue, movesNextDue } from '../lib/payAhead'
 
 // One Matrix cell opened up: the bill's full name, the month, every row it holds
 // with its own tick, and, for a month nobody has opened yet, paying it ahead.
@@ -13,7 +13,7 @@ import { skippedDue } from '../lib/payAhead'
 // in its footer for whatever was changed since it opened. The footer stays at
 // the bottom of the sheet however far its list is scrolled; paying ahead is in it.
 export function MatrixPanel({ open, row, m, year, onTick, onPayAhead, onClose }) {
-  const { undoAction, retireUndo, instances } = useData()
+  const { undoAction, retireUndo, instances, viewConfirmed } = useData()
   const openedAt = useMemo(() => (open ? Date.now() : Infinity), [open, row?.key, m])
   const done = (
     <>
@@ -25,7 +25,8 @@ export function MatrixPanel({ open, row, m, year, onTick, onPayAhead, onClose })
     <Sheet open={open} onClose={onClose} title={row?.name}>
       {open && row?.cells[m]
         ? <PanelBody key={`${row.key}-${m}`} row={row} m={m} year={year}
-          onTick={onTick} onPayAhead={onPayAhead} footer={done} stored={instances ?? []} />
+          onTick={onTick} onPayAhead={onPayAhead} footer={done} stored={instances ?? []}
+          confirmed={viewConfirmed !== false} />
         : <SheetFooter>{done}</SheetFooter>}
     </Sheet>
   )
@@ -88,6 +89,9 @@ export function cardLines(row, picked) {
   })
 }
 
+// Why a payment that moves the next due date waits.
+export const HELD_LINE = "Paying this bill ahead moves its next due date, so it waits for signal: the date is only moved from the server's copy of your bills."
+
 // The row's kind. Money back on a bill; a credit on income (it went back out) is
 // "Credit", the Month screen's word for it.
 const kindOf = (bill) => (bill.isCredit ? (bill.type === 'Income' ? 'Credit' : 'Money back') : bill.adhoc ? 'One-off' : 'Regular')
@@ -96,8 +100,10 @@ const cardOf = (bill) => (bill.onCard ? ` · on ${bill.onCard.name}` : '')
 const dayOf = (bill) => (bill.dueDay ? `due ${bill.dueDay}` : 'no day')
 
 // `stored` is every stored row (DataContext instances): a month of another year
-// the date would move past is read from there.
-export function PanelBody({ row, m, year, onTick, onPayAhead, footer = null, stored = [], today = todayParts() }) {
+// the date would move past is read from there. `confirmed`: whether the app's view
+// is the server's (DataContext viewConfirmed). Without it a payment that moves
+// the next due date is held, and the sheet says why (DataContext payAhead).
+export function PanelBody({ row, m, year, onTick, onPayAhead, footer = null, stored = [], today = todayParts(), confirmed = true }) {
   const cell = row.cells[m]
   const offer = aheadMonths(row, m)
   const [chosen, setChosen] = useState(() => new Set(offer.includes(m) ? [m] : []))
@@ -107,9 +113,10 @@ export function PanelBody({ row, m, year, onTick, onPayAhead, footer = null, sto
   const pickedTotal = sumCents(picked.map((k) => sumCents(row.cells[k].ahead.map((e) => valueOf(e.bill)))))
   const t = cell.ahead[0]?.t ?? row.cells[offer[0]]?.ahead[0]?.t
   const onCard = offer.length > 0 && (picked.length ? picked : offer).every((k) => row.cells[k].ahead[0]?.bill.onCard)
+  const held = !confirmed && !!t && movesNextDue(t, picked.map((k) => ({ y: year, m: k })))
   const skipped = t ? skipLine(skippedDue(t, picked.map((k) => ({ y: year, m: k })), stored, today), year, offer) : null
   const pay = async () => {
-    if (state === 'busy' || !picked.length) return
+    if (state === 'busy' || !picked.length || held) return
     setState('busy')
     try {
       await onPayAhead(t, picked.map((k) => ({ y: year, m: k })))
@@ -173,8 +180,9 @@ export function PanelBody({ row, m, year, onTick, onPayAhead, footer = null, sto
           <>
             {skipped && <p className="mb-2 text-sm text-amber-300">{skipped}</p>}
             {cardLines(row, picked).map((line) => <p key={line} className="mb-2 text-sm text-violet-300">{line}</p>)}
+            {held && <p className="mb-2 text-sm text-amber-300">{HELD_LINE}</p>}
             {state === 'error' && <p className="mb-2 text-sm text-red-400">Not saved. Nothing was written; try again.</p>}
-            <Btn className="mb-2 w-full" disabled={!picked.length || state === 'busy'} onClick={pay}>
+            <Btn className="mb-2 w-full" disabled={!picked.length || state === 'busy' || held} onClick={pay}>
               {payLabel(picked.length, pickedTotal, row.type, onCard)}
             </Btn>
           </>

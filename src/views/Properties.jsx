@@ -169,10 +169,10 @@ function PropertySheet({ p, onClose }) {
       )}
     </Field>
   )
-  const save = async () => {
+  const save = () => {
     if (unreadable.length) return
     // A property with no record of its own yet is created with its name.
-    if (Object.keys(patch).length) await saveProperty(id, p.id ? patch : { name: p.name, ...patch })
+    if (Object.keys(patch).length) saveProperty(id, p.id ? patch : { name: p.name, ...patch })
     onClose()
   }
   return (

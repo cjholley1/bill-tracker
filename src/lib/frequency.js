@@ -150,6 +150,22 @@ export function keptIds(t, y, m) {
  */
 export function planMonth(t, y, m, rows) {
   const mine = rows.filter((r) => r.templateKey === t.key && r.year === y && r.month === m && !isAdhoc(r.id))
+  // A row that holds only a change made while it was shown (isPartialRow) and
+  // no day has nothing to be matched by. It is the occurrence it was shown as:
+  // the one that takes its id when the month is planned without it. One whose
+  // id no occurrence would take is left over (and filled in by its own seq). A
+  // day typed into such a row is the owner's day and is matched like any other.
+  const unplaced = (r) => isPartialRow(r) && !('dueDay' in r)
+  if ((t.frequency || 'monthly') === 'biweekly' && mine.some(unplaced)) {
+    const partial = mine.filter(unplaced)
+    const base = planMonth(t, y, m, rows.filter((r) => !partial.includes(r)))
+    const pinned = new Set()
+    for (const sl of base.slots) {
+      const p = partial.find((r) => r.id === sl.id)
+      if (p) { sl.row = p; pinned.add(p.id) }
+    }
+    return { slots: base.slots, leftover: [...base.leftover, ...partial.filter((r) => !pinned.has(r.id))] }
+  }
   const slots = occurrencesIn(t, y, m).map((occ) =>
     ({ occ, idSeq: occ.seq, id: instanceId(t.key, y, m, occ.seq), row: null }))
   const claimed = new Set()
@@ -191,6 +207,11 @@ export function planMonth(t, y, m, rows) {
 }
 const idSeqOf = (row) => { const mm = /_(\d+)$/.exec(row.id); return mm ? Number(mm[1]) : 1 }
 
+// A row that exists only because a change was made to a row that was shown but
+// not yet written: it holds its id fields and the changed fields, nothing else.
+// Every row the app or the importer makes carries a name.
+export const isPartialRow = (r) => !!r && !('name' in r) && !!r.templateKey
+
 /**
  * The next month at or after (y,m) in which this template is due.
  * Powers the muted "next: Feb 2027" row -- the equivalent of the old
@@ -230,5 +251,9 @@ export const instanceId = (templateKey, y, m, seq = 1) =>
 // Suffixed so they can never collide with a scheduled occurrence.
 export const adhocInstanceId = (templateKey, y, m, stamp) =>
   `${templateKey}_${y}-${pad2(m)}_x${stamp}`
+
+// The stamp in a one-off's id. A form takes one when it opens and keeps it, so
+// however often Add is tapped the entry has one id and is one document.
+export const newAdhocStamp = (y, m) => `${y}${m}${Math.floor(Math.random() * 1e6)}`
 
 export const isAdhoc = (id) => /_x\d+$/.test(id || '')

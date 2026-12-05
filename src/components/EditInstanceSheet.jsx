@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
 import { parseAmount, amountProblem, amountText } from '../lib/money'
 import { MONTHS_FULL, MONTHS, cmpMonth, todayParts, addMonths } from '../lib/dates'
 import { cardHoldsRow } from '../lib/paidWith'
 import { useData } from '../lib/DataContext'
+import { newAdhocStamp } from '../lib/frequency'
 import { signedAsTyped } from '../lib/writeGuards'
 import { directionOf, storedTransfer } from '../lib/savings'
 import { SavingsDirection } from './SavingsDirection'
@@ -57,7 +58,9 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   // transfer's way is chosen in words. A credit is stored positive.
   const allowNegative = signedAsTyped(inst.type) && !inst.isCredit && !words
 
-  const save = async () => {
+  // The sheet closes as soon as the change is handed over; it does not wait for
+  // the server (with no signal that answer can take minutes).
+  const save = () => {
     // Text the field could not read (or a minus it would drop) is never saved
     // as some other figure. The field says what is wrong; the sheet stays open.
     if (amountProblem(amount, { allowNegative })) return
@@ -67,7 +70,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
     const d = parseInt(dueDay, 10)
     if (!Number.isNaN(d) && d >= 1 && d <= 31) fields.dueDay = d
     else if (dueDay === '') fields.dueDay = null
-    await updateInstance(inst, fields)
+    updateInstance(inst, fields)
     onClose()
   }
 
@@ -130,14 +133,14 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
           links, and it has an Undo (deleteInstance keeps the row for it). */}
       {inst.adhoc && (
         <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
-          onClick={async () => { await deleteInstance(inst); onClose() }}>
+          onClick={() => { deleteInstance(inst); onClose() }}>
           Delete this one-off entry
         </Btn>
       )}
 
       {removableLeftover && (
         <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
-          onClick={async () => { await deleteInstance(inst); onClose() }}>
+          onClick={() => { deleteInstance(inst); onClose() }}>
           This bill is dormant. Remove this month's entry
         </Btn>
       )}
@@ -159,17 +162,23 @@ export function AdhocForm({ template, y, m, onDone, onCancel, addAdhoc }) {
   const [paid, setPaid] = useState(true)
   // An extra transfer is money to or back from savings, never a charge or a credit.
   const words = template.type === 'Transfer'
+  // One form, one entry: its id is fixed when the form opens, and a tap after
+  // the first is ignored, so a quick second tap can never add a second one.
+  const [stamp] = useState(() => newAdhocStamp(y, m))
+  const added = useRef(false)
 
-  const submit = async () => {
+  const submit = () => {
+    if (added.current) return
     if (amountProblem(amount)) return // the field says what is wrong
     const amt = parseAmount(amount)
     if (amt == null || !amt) return
     const d = parseInt(day, 10)
-    await addAdhoc(template, y, m, {
+    added.current = true
+    addAdhoc(template, y, m, {
       amount: words ? storedTransfer(direction, amt) : Math.abs(amt),
       dueDay: !Number.isNaN(d) && d >= 1 && d <= 31 ? d : null,
       notes, isCredit: words ? false : isCredit, paid: words && paid,
-    })
+    }, stamp)
     onDone()
   }
 
