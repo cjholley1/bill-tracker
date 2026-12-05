@@ -2,12 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { readCollection, report } from './savings_estimates.mjs'
+import { readCollection, report, run } from './savings_estimates.mjs'
 import { estimateDrift } from '../src/lib/savingsEstimates.js'
 
-const script = fileURLToPath(new URL('./savings_estimates.mjs', import.meta.url))
 let dir
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'sav-est-')) })
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
@@ -43,15 +40,15 @@ describe('savings_estimates', () => {
     for (const secret of ['1234', '1,234', '20000', '21234', '$', 'RAINY', 'OLD LINE']) expect(text).not.toContain(secret)
   })
 
-  it('runs from the command line, and says how when the folder is missing', () => {
+  it('answers as a command does, and says how when the folder is missing', () => {
     write(templates, instances)
-    const ok = spawnSync('bun', [script, dir], { encoding: 'utf8' })
+    const ok = run([dir])
     expect(ok.status).toBe(0)
     expect(ok.stdout).toContain('savings account 1: 1 estimated balance stored')
-    const bad = spawnSync('bun', [script], { encoding: 'utf8' })
+    const bad = run([])
     expect(bad.status).toBe(2)
     expect(bad.stderr).toContain('Usage')
-    const broken = spawnSync('bun', [script, join(dir, 'nowhere')], { encoding: 'utf8' })
+    const broken = run([join(dir, 'nowhere')])
     expect(broken.status).toBe(1)
   })
 })

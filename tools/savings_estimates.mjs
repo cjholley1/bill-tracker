@@ -34,18 +34,24 @@ export function report(results) {
   return lines.join('\n')
 }
 
-if (import.meta.main) {
-  const dir = process.argv[2]
-  if (!dir || process.argv.length > 3) {
-    console.error('Usage: bun tools/savings_estimates.mjs <folder with templates.json and instances.json>')
-    process.exit(2)
+// What the command does for these arguments: an exit status and what it prints.
+// Kept apart from the process so it can be tested where bun is not installed.
+export function run(args) {
+  if (args.length !== 1 || !args[0]) {
+    return { status: 2, stdout: '', stderr: 'Usage: bun tools/savings_estimates.mjs <folder with templates.json and instances.json>' }
   }
   try {
-    const templates = readCollection(dir, 'templates')
-    const instances = readCollection(dir, 'instances')
-    console.log(report(estimateDrift(templates, instances)))
+    const templates = readCollection(args[0], 'templates')
+    const instances = readCollection(args[0], 'instances')
+    return { status: 0, stdout: report(estimateDrift(templates, instances)), stderr: '' }
   } catch (e) {
-    console.error(e.message)
-    process.exit(1)
+    return { status: 1, stdout: '', stderr: e.message }
   }
+}
+
+if (import.meta.main) {
+  const r = run(process.argv.slice(2))
+  if (r.stdout) console.log(r.stdout)
+  if (r.stderr) console.error(r.stderr)
+  process.exit(r.status)
 }
