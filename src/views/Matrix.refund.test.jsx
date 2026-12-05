@@ -1,6 +1,7 @@
 // The Yearly Matrix with a refund added from the Month + button (no bill) and a
-// credit against a bill, both unticked in a past month. Today is pinned to
-// 4 Dec 2026 so "past" never depends on when the tests run.
+// credit against a bill, both unticked in a past month: each reads as money
+// back. Today is pinned to 4 Dec 2026 so "past" never depends on when the
+// tests run.
 import { describe, it, expect, vi } from 'vitest'
 import { renderToString } from 'react-dom/server'
 
@@ -31,9 +32,10 @@ describe('a refund on the Yearly Matrix', () => {
     const [cls, text] = cell(renderToString(<Matrix />), 'Returned boots')
     expect([text, cls.includes('text-emerald-400')]).toEqual(['✓+40', true])
   })
-  it('a credit against a bill is drawn exactly as main draws it', () => {
+  it('a credit against a bill is money back too: with its sign, never a late bill', () => {
     const [cls, text] = cell(html, 'Insurance')
-    expect(text).toBe('·80')
-    expect(cls).toContain('text-red-400 font-bold')
+    expect(text).toBe('·+80')
+    expect(cls).not.toMatch(/red|font-bold/)
+    expect(cls).toContain('text-slate-500')
   })
 })

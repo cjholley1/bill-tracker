@@ -1,10 +1,11 @@
 // The missed sheet's own Undo. No DOM in this repo, so the button's handler
 // is tested through the function it runs, with DataContext's real retireUndo.
 import { describe, it, expect, vi } from 'vitest'
+import { renderToString } from 'react-dom/server'
 import { writeSlots } from '../lib/offerWrite'
 
-vi.mock('../lib/DataContext', () => ({ useData: () => ({}) }))
-const { undoThenRetire } = await import('./MissedSheet.jsx')
+vi.mock('../lib/DataContext', () => ({ useData: () => ({ instances: [], setPaid: () => {}, undoAction: null, retireUndo: () => {} }) }))
+const { undoThenRetire, MissedSheet } = await import('./MissedSheet.jsx')
 
 const screen = () => {
   const s = { undo: null }
@@ -36,5 +37,14 @@ describe('the missed sheet\'s Undo', () => {
     s.undo = mine
     await expect(undoThenRetire(mine, s.slots.retireUndo)).rejects.toThrow('offline')
     expect(s.undo).toBe(mine)
+  })
+})
+
+describe("the missed sheet's footer", () => {
+  it("reaches the sheet's bottom edge past the safe-area inset, so no row shows under Done", () => {
+    const html = renderToString(<MissedSheet ids={[]} today={{ y: 2026, m: 12, day: 4 }} onClose={() => {}} onEdit={() => {}} onOpenMonth={() => {}} />).replace(/<!-- -->/g, '')
+    // The same footer as the Matrix sheet: it sticks below the sheet's bottom padding
+    // (20px plus the inset) and pads itself by as much.
+    expect(html).toMatch(/<div style="bottom:calc\(-1 \* \(20px \+ env\(safe-area-inset-bottom\)\)\);margin-bottom:calc\(-1 \* \(20px \+ env\(safe-area-inset-bottom\)\)\);padding-bottom:calc\(20px \+ env\(safe-area-inset-bottom\)\)" class="sticky -mx-5 [^"]*"><button[^>]*>Done<\/button><\/div>/)
   })
 })

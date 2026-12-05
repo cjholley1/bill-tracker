@@ -71,6 +71,17 @@ export function Sheet({ open, onClose, title, children, dirty = false }) {
   )
 }
 
+// A footer kept at the bottom of a Sheet while its contents scroll. The sheet
+// pads its bottom by 20px and the phone's safe-area inset (pb-[calc(...)] above);
+// the footer sticks that far lower and pads itself by as much, so it reaches the
+// sheet's edge and no list row shows beneath its last button. At the end of the
+// list it sits where it would anyway, so every row can be scrolled clear of it.
+const SHEET_PAD = '(20px + env(safe-area-inset-bottom))'
+export const SHEET_FOOTER_STYLE = { bottom: `calc(-1 * ${SHEET_PAD})`, marginBottom: `calc(-1 * ${SHEET_PAD})`, paddingBottom: `calc${SHEET_PAD}` }
+export function SheetFooter({ children }) {
+  return <div style={SHEET_FOOTER_STYLE} className="sticky -mx-5 border-t border-slate-800 bg-slate-900 px-5 pt-3">{children}</div>
+}
+
 // A caption over one input. A group of buttons passes as="div": inside a
 // <label>, a tap on the caption or help text clicks the first button.
 export function Field({ label, children, as: Tag = 'label' }) {

@@ -1,6 +1,6 @@
 // The Yearly Matrix and the savings contribution: the marked transfer has a row
-// like a bill, its payments into savings are cells, money coming back out is not,
-// and any other transfer stays off the grid.
+// like a bill, every payment into savings is in its month's cell, money coming
+// back out is not, and any other transfer stays off the grid.
 import { describe, it, expect, vi } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { todayParts } from '../lib/dates'
@@ -32,10 +32,10 @@ describe('the Yearly Matrix and the savings contribution', () => {
     expect(rows.map((r) => r.name).sort()).toEqual(['MONTHLY SAVE', 'POWER'])
     const save = rows.find((r) => r.name === 'MONTHLY SAVE')
     expect(Object.keys(save.cells).map(Number)).toEqual([1, 3])   // February's withdrawal is no cell
-    expect(save.cells[1].bill).toMatchObject({ type: 'Expense', amount: -500, paid: true })
+    expect(save.cells[1].rows[0].bill).toMatchObject({ type: 'Expense', amount: -500, paid: true })
     // A tap writes to the stored row, which keeps its own type and sign.
-    expect(save.cells[3].row).toBe(instances[2])
-    expect(save.cells[3].row).toMatchObject({ type: 'Transfer', amount: -500 })
+    expect(save.cells[3].rows.map((e) => e.row)).toEqual([instances[2]])
+    expect(save.cells[3].rows[0].row).toMatchObject({ type: 'Transfer', amount: -500 })
   })
 
   it('draws one-offs with no bill on lines of their own beside the contribution, a refund as money back', () => {
@@ -52,23 +52,25 @@ describe('the Yearly Matrix and the savings contribution', () => {
     expect(html).toContain('✓500')
   })
 
-  it('keeps the regular row in the cell when an extra transfer sits beside it', () => {
+  it('an extra payment into savings joins the regular one in its cell, as on any bill', () => {
     // March: the regular 500 (unticked) and an extra 75 into savings, either order.
     const extra = row('save', 'MONTHLY SAVE', 'Transfer', 3, -75, { id: 'save_x75', adhoc: true, paid: true })
     for (const list of [[...instances, extra], [extra, ...instances]]) {
       const save = matrixRows(list, Y, false, marked).find((r) => r.name === 'MONTHLY SAVE')
-      expect(save.cells[3].row).toBe(instances[2])                // what a tap ticks
-      expect(save.cells[3].bill.amount).toBe(-500)
+      expect(save.cells[3].rows.map((e) => e.row.id).sort()).toEqual([instances[2].id, 'save_x75'].sort())
+      expect(save.cells[3].rows.map((e) => e.bill.amount).sort()).toEqual([-500, -75])
       ctx.current = { instances: list, setPaid: () => {}, contributionKeys: marked }
       const html = renderToString(<Matrix />).replace(/<!-- -->/g, '')
-      expect(html).not.toMatch(/>[✓·]75</)
-      expect(html).toMatch(/MONTHLY SAVE.*?text-slate-400">\$500</)       // the row's average: 500, not 288
+      expect(html).toMatch(/aria-label="1 of 2 paid"[^>]*><\/span>575<sup[^>]*>×2/)
     }
   })
 
-  it('an ordinary bill with two rows in a month is shown as before', () => {
-    const extra = row('power', 'POWER', 'Expense', 1, -20, { id: 'power_x20', adhoc: true })
-    expect(matrixRows([...instances, extra], Y, false, marked).find((r) => r.name === 'POWER').cells[1].row).toBe(extra)
+  it('an ordinary bill with two rows in a month keeps both in its cell', () => {
+    const extra = row('power', 'POWER', 'Expense', 1, -20, { id: 'power_x20', adhoc: true, dueDay: 9 })
+    for (const list of [[...instances, extra], [extra, ...instances]]) {
+      const cell = matrixRows(list, Y, false, marked).find((r) => r.name === 'POWER').cells[1]
+      expect(cell.rows.map((e) => e.row)).toEqual([instances[5], extra])   // by day: the 2nd, then the 9th
+    }
   })
 
   it('leaves every transfer off when none is marked, as before', () => {

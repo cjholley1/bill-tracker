@@ -53,6 +53,6 @@ describe('a card-paid bill and the savings contribution never meet', () => {
     const read = withCards([row(visa), row(tune), row(save)], templates)
     const rows = matrixRows(read, 2026, false, keys, (k) => (k === 'tune' ? 'Skyline Visa' : null))
     expect(rows.map((r) => [r.key, r.card])).toEqual([['tune', 'Skyline Visa'], ['save', null], ['visa', null]])
-    expect(rows.find((r) => r.key === 'save').cells[12].bill).toMatchObject({ type: 'Expense', amount: -200 })
+    expect(rows.find((r) => r.key === 'save').cells[12].rows[0].bill).toMatchObject({ type: 'Expense', amount: -200 })
   })
 })

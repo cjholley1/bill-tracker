@@ -189,7 +189,7 @@ describe('small ones', () => {
     const rows = ledger((t, m) => t.key === 'visa' && m > 9)
     const html = (() => { draw(Matrix, ts, rows); return renderToStaticMarkup(<Matrix />) })()
     expect(text(html)).not.toContain('💳')
-    expect(text(html)).toContain('blue autopay · violet: on a card that month · scroll')
+    expect(text(html)).toContain('blue autopay · violet: on a card that month · + money back')
     expect(draw(Matrix, marked({ card: 'visa' }))).toContain('💳 Tunewave Music')
   })
 })

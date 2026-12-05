@@ -4,7 +4,7 @@ import { MONTHS_FULL } from '../lib/dates'
 import { fmtExact } from '../lib/money'
 import { missedGroups, unpaidCount } from '../lib/missed'
 import { BillCard } from './BillCard'
-import { Sheet, Btn } from './ui'
+import { Sheet, SheetFooter, Btn } from './ui'
 
 // Every unpaid bill from earlier months, by month, each with its pay circle.
 // The sheet keeps the rows it opened with, so a ticked bill stays (ticked)
@@ -40,10 +40,10 @@ export function MissedSheet({ ids, today, onClose, onEdit, onOpenMonth }) {
           </div>
         </div>
       ))}
-      <div className="sticky bottom-0 -mx-5 -mb-5 border-t border-slate-800 bg-slate-900 px-5 pb-5 pt-3">
+      <SheetFooter>
         {undoAction && undoAction.at >= openedAt && <SheetUndo action={undoAction} retireUndo={retireUndo} />}
         <Btn tone="dark" className="w-full" onClick={onClose}>Done</Btn>
-      </div>
+      </SheetFooter>
     </Sheet>
   )
 }
@@ -57,7 +57,7 @@ export async function undoThenRetire(action, retireUndo) {
   retireUndo(action)
 }
 
-function SheetUndo({ action, retireUndo }) {
+export function SheetUndo({ action, retireUndo }) {
   const [phase, setPhase] = useState('idle')   // idle | busy | error
   useEffect(() => setPhase('idle'), [action])
   const run = async () => {

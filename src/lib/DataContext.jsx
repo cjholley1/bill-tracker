@@ -11,6 +11,7 @@ import { configureCategories } from './status'
 import { withCards } from './paidWith'
 import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
 import { writeSlots } from './offerWrite'
+import { newRow, AHEAD_MONTHS, payAheadPlan } from './payAhead'
 import { saveBalancesWith } from './balances'
 import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autopayDue, oneOffRow, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
 
@@ -56,14 +57,6 @@ const rowStore = {
 
 const sameMonth = (a, b) => !!a && !!b && a.year === b.year && a.month === b.month
 
-// A new row, exactly as materializeMonth and the back-fill both write it.
-const newRow = (t, y, m, occ, seq, amount, estimated) => ({
-  templateKey: t.key, year: y, month: m, seq,
-  name: t.name, category: t.category, type: t.type,
-  dueDay: occ.day ?? null, dueLabel: t.dueLabel || '',
-  amount: storedAmount(t.type, amount), autopay: !!t.autopay,
-  paid: false, userOverride: false, notes: '', estimated,
-})
 
 export function DataProvider({ children }) {
   const [user, setUser] = useState(undefined) // undefined = still resolving
@@ -204,7 +197,7 @@ export function DataProvider({ children }) {
     if (!ready) return
     const today = todayParts()
     if (cmpMonth(y, m, today.y, today.m) < 0) return          // never rewrite history
-    if (y * 12 + m > today.y * 12 + today.m + 18) return       // don't run away into the future
+    if (y * 12 + m > today.y * 12 + today.m + AHEAD_MONTHS) return   // don't run away into the future
     const k = monthKey(y, m)
     if (materializing.current.has(k)) return
     materializing.current.add(k)
@@ -458,6 +451,37 @@ export function DataProvider({ children }) {
     const undo = await writeWithMove(inst, { paid, userOverride: true }, rowBack, paid, move)
     setUndoAction({ label, at: Date.now(), undo })
   }, [moveNextDue, writeWithMove])
+
+  // Pays bill t ahead for months nobody has opened (each {y, m}): writes the
+  // rows opening those months would write, ticked, in one batch with the next
+  // due date the ticks move (lib/payAhead). A row already there is never
+  // written over. Undo removes the rows again and puts the date back.
+  const payAhead = useCallback(async (t, months) => {
+    const plan = payAheadPlan(t, months, stored, effectiveAmount(t), todayParts())
+    if (!plan.rows.length) return 0
+    const back = restoreOf(t, ['nextDue'])
+    const ops = plan.rows.map(({ id, data }) => (b) => b.set(doc(db, 'instances', id), data))
+    if (plan.nextDue) ops.push((b) => b.update(doc(db, 'templates', t.id), { nextDue: plan.nextDue }))
+    await commitAll(ops)
+    // As a tick does, each tick that moved the date can put it back when un-ticked.
+    let before = t.nextDue
+    for (const r of plan.rows) {
+      if (r.nextDue) tickLog.current.set(r.id, { after: r.nextDue, back: { nextDue: before ?? deleteField() } })
+      if (r.nextDue) before = r.nextDue
+    }
+    const n = plan.rows.length
+    setUndoAction({
+      label: `Paid ahead: ${t.name}${n > 1 ? ` (${n})` : ''}`,
+      at: Date.now(),
+      undo: async () => {
+        const undoOps = plan.rows.map(({ id }) => (b) => b.delete(doc(db, 'instances', id)))
+        if (plan.nextDue) undoOps.push((b) => b.update(doc(db, 'templates', t.id), back))
+        await commitAll(undoOps)
+        for (const r of plan.rows) tickLog.current.delete(r.id)
+      },
+    })
+    return n
+  }, [stored, effectiveAmount])
 
   const updateInstance = useCallback(async (inst, fields) => {
     // Only what differs is written; a save with nothing different writes nothing.
@@ -715,14 +739,14 @@ export function DataProvider({ children }) {
     setDormant, saveProperty, savePlan, savePrefs, deleteInstance, signOut,
     addMission, saveMission, deleteMission, effectiveAmount, contributionKeys,
     undoAction, clearUndo,
-    saveBalances,
+    saveBalances, payAhead,
   }), [effectiveAmount, contributionKeys, user, ready, error, templates, instances, properties, missions, plan, prefs, categorySignature,
     notice, dismissNotice, retireUndo,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     addOneOff,
     setDormant, templateFor, needsReview, addMission, saveMission, deleteMission,
     undoAction, clearUndo,
-    saveBalances])
+    saveBalances, payAhead])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
