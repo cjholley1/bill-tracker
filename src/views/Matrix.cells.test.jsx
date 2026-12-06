@@ -547,6 +547,13 @@ describe("paying ahead without the server's copy", () => {
     await pay.props.onClick()
     expect(onPayAhead).not.toHaveBeenCalled()
   })
+  it('with nothing ticked there is nothing to hold, and no line', () => {
+    const p = mount(PanelBody, { row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn(), confirmed: false })
+    expect(textOf(p.tree)).toContain(HELD_LINE)
+    p.all((e) => e.props?.role === 'checkbox')[0].props.onClick()
+    expect(textOf(p.button('Tick a month to pay ahead'))).toBe('Tick a month to pay ahead')
+    expect(textOf(p.tree)).not.toContain(HELD_LINE)
+  })
   it('a monthly bill moves no date: it is paid ahead as with signal', async () => {
     const onPayAhead = vi.fn(async () => 1)
     const p = mount(PanelBody, { row: rowOf(SONGS, 2027), m: 2, year: 2027, onTick: vi.fn(), onPayAhead, confirmed: false })

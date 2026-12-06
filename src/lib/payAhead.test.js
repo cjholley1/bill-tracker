@@ -1,7 +1,7 @@
 // Which rows paying ahead may write: only those opening the month would write,
 // for this month up to 18 months on, never a balance, never over a stored id.
 import { describe, it, expect } from 'vitest'
-import { unopenedSlots, payAheadPlan } from './payAhead'
+import { unopenedSlots, payAheadPlan, movesNextDue } from './payAhead'
 import { canOpen, newRow, AHEAD_MONTHS, planMonthWrites } from './materialize'
 import { matrixRows } from '../views/Matrix.jsx'
 
@@ -98,5 +98,19 @@ describe('what a month nobody has opened offers is what opening it writes', () =
         .filter((c) => c.data.type !== 'Balance' && c.data.amount !== 0).map((c) => [c.id, m, c.data.amount]))
       expect({ year, drawn: drawn.sort() }).toEqual({ year, drawn: opening.sort() })
     }
+  })
+})
+
+describe('whether paying ahead moves the next due date', () => {
+  const q = { ...t, key: 'cover', frequency: 'quarterly', nextDue: { year: 2027, month: 4 } }
+  it('it does when any picked month moves it, even if others do not', () => {
+    // January would move the date to April, where it already is; April moves it to July.
+    expect(movesNextDue(q, [{ y: 2027, m: 1 }])).toBe(false)
+    expect(movesNextDue(q, [{ y: 2027, m: 4 }])).toBe(true)
+    expect(movesNextDue(q, [{ y: 2027, m: 1 }, { y: 2027, m: 4 }])).toBe(true)
+  })
+  it('nothing picked, or a bill with no date to move: it does not', () => {
+    expect(movesNextDue(q, [])).toBe(false)
+    expect(movesNextDue(t, [{ y: 2027, m: 2 }, { y: 2027, m: 3 }])).toBe(false)
   })
 })

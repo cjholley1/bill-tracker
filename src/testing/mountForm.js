@@ -12,6 +12,10 @@
 // components are not run: a test reads and calls their props (value, onChange,
 // onClick), which are the form's own state and handlers. Outside mount() the
 // hooks are React's own, so renderToString in the same file still works.
+//
+// As in React, an effect's cleanup runs before the effect runs again, and
+// unmount() runs every cleanup left. rerender(props) draws again with new props
+// (or the same ones, after a context the component reads has changed).
 let current = null
 
 export function shimReact(React) {
@@ -38,7 +42,8 @@ export const textOf = (node) => (node == null || typeof node === 'boolean' ? ''
   : Array.isArray(node) ? node.map(textOf).join('')
     : typeof node === 'object' ? textOf(node.props?.children) : String(node))
 
-export function mount(Component, props) {
+export function mount(Component, initialProps) {
+  let props = initialProps
   const slots = []
   let i = 0, effects = [], busy = false, dirty = false, tree = null
   const slot = (init) => { const k = i++; if (!(k in slots)) slots[k] = init(); return slots[k] }
@@ -55,8 +60,14 @@ export function mount(Component, props) {
       return [s.v, s.set]
     },
     useEffect(fn, deps) {
-      const s = slot(() => ({}))
-      if (deps === undefined || changed(s.deps, deps)) { s.deps = deps; effects.push(fn) }
+      const s = slot(() => ({ effect: true }))
+      if (deps === undefined || changed(s.deps, deps)) {
+        s.deps = deps
+        effects.push(() => {
+          if (typeof s.cleanup === 'function') s.cleanup()
+          s.cleanup = fn()
+        })
+      }
     },
     useMemo(fn, deps) {
       const s = slot(() => ({}))
@@ -88,6 +99,10 @@ export function mount(Component, props) {
   }
   return {
     get tree() { return tree },
+    rerender(next = props) { props = next; draw() },
+    unmount() {
+      for (const s of slots) if (s?.effect && typeof s.cleanup === 'function') { const c = s.cleanup; s.cleanup = null; c() }
+    },
     all,
     find: (pred) => one(pred, 'the predicate'),
     // The innermost element with an onClick whose text is exactly `text`.

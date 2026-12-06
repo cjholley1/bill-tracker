@@ -551,15 +551,12 @@ describe('Projections and the savings contribution', () => {
   }
   const html = (templates, instances = ledger()) => render({ templates, instances }).replace(/<!-- -->/g, '')
 
-  it('with nothing marked shows a dash and asks for the contribution, naming the transfers there are', () => {
+  // The prompt opens from one line (Projections.setup.test.jsx opens it and
+  // reads the card: the transfers named, its wraps, its two buttons).
+  it('with nothing marked shows a dash and asks for the contribution, in one line', () => {
     const h = html(household())
-    expect(h).toContain('No savings contribution marked')
-    expect(h).toContain('Your transfers: OLD LINE')
-    // both lines of the prompt balance their wraps, so a phone never leaves one word alone
-    expect(h).toMatch(/text-pretty[^"]*">Committed counts only the transfer you mark/)
-    expect(h).toMatch(/text-pretty[^"]*">Your transfers: OLD LINE/)
-    expect(h).toContain('Create contribution bill')
-    expect(h).toContain('Open Bills &amp; Income')
+    expect(h).toMatch(/>⚠️ No savings contribution marked<\/span><span[^>]*>Show ▸</)
+    expect(h).not.toContain('Create contribution bill')
     expect(h).toMatch(/>—<\/div><div[^>]*>Committed</)
     expect(h).not.toContain('No savings contribution biller')
   })
@@ -568,6 +565,17 @@ describe('Projections and the savings contribution', () => {
     const h = html(household(tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500, savingsContribution: true })))
     expect(h).not.toContain('No savings contribution marked')
     expect(h).toMatch(/>\$500<\/div><div[^>]*>Committed</)
+  })
+
+  it('puts the tiles, then the chart, then Basis and Horizon, then how the figures are worked out', () => {
+    const h = html(household(tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500, savingsContribution: true })))
+    const at = (re) => { const i = h.search(re); expect(i, String(re)).toBeGreaterThan(-1); return i }
+    const tiles = at(/>Committed</), chart = at(/<svg/), basis = at(/>Basis</), how = at(/Where Capacity comes from/)
+    expect(tiles).toBeLessThan(chart)
+    expect(chart).toBeLessThan(basis)
+    expect(basis).toBeLessThan(how)
+    expect(h.match(/>Committed</g)).toHaveLength(1)
+    expect(h.match(/Where Capacity comes from/g)).toHaveLength(1)
   })
 
   it('a marked contribution set to take money back out shows its minus', () => {

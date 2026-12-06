@@ -1,0 +1,230 @@
+// What the owner picked for the Spending Plan, pressed through its own buttons:
+// Reset defaults and a delete act at once and offer Undo (inside the sheet for a
+// delete), and the figure beside a slider is tapped and typed. Writes are
+// counted on savePlan and savePlanUndoable.
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
+const ctx = { current: null }
+const DEFAULTS = [{ id: 'food', name: 'Food', pct: 40 }, { id: 'fun', name: 'Fun', pct: 20 }]
+vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current, DEFAULT_ENVELOPES: DEFAULTS }))
+vi.mock('../lib/useToday', () => ({ useToday: () => ({ y: 2026, m: 12, day: 4 }) }))
+
+const { mount, textOf } = await import('../testing/mountForm.js')
+const { Plan, EnvelopeEditor, PctTap, typedPct } = await import('./Plan.jsx')
+const { SheetUndo } = await import('../components/MissedSheet')
+
+beforeEach(() => {
+  const store = new Map()
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} }
+})
+const ENV = [{ id: 'groc', name: 'Groceries', pct: 30 }, { id: 'gas', name: 'Gasoline', pct: 10 }]
+const setup = (extra = {}) => {
+  const savePlan = vi.fn()
+  const savePlanUndoable = vi.fn()
+  ctx.current = { templates: [], instances: [], plan: { envelopes: ENV }, savePlan, savePlanUndoable, prefs: {}, contributionKeys: new Set(), ...extra }
+  return { savePlan, savePlanUndoable }
+}
+const editor = (extra = {}) => {
+  const savePlan = vi.fn()
+  const savePlanUndoable = vi.fn()
+  const p = mount(EnvelopeEditor, { open: true, onClose: () => {}, envelopes: ENV, savePlan, savePlanUndoable, ...extra })
+  const crosses = () => p.all((e) => e.type === 'button' && textOf(e) === '✕')
+  const names = () => p.all((e) => e.props && 'onBlur' in e.props)
+  return { p, savePlan, savePlanUndoable, crosses, names }
+}
+
+describe('Reset defaults and a delete act at once and offer Undo', () => {
+  it('Reset defaults is one write that offers Undo, and asks nothing first', () => {
+    const { savePlan, savePlanUndoable } = setup()
+    const p = mount(Plan)
+    p.button('Reset defaults').props.onClick()
+    expect(savePlan).not.toHaveBeenCalled()
+    expect(savePlanUndoable).toHaveBeenCalledTimes(1)
+    expect(savePlanUndoable).toHaveBeenCalledWith({ envelopes: DEFAULTS }, 'Envelopes reset to the defaults')
+    expect(p.all((e) => e.props?.open === true)).toHaveLength(0)
+  })
+  it('a cross deletes at once and offers Undo, named; Undo puts the plan back as stored', () => {
+    const { savePlan, savePlanUndoable, crosses } = editor()
+    crosses()[1].props.onClick()
+    expect(savePlan).not.toHaveBeenCalled()
+    expect(savePlanUndoable).toHaveBeenCalledWith({ envelopes: [ENV[0]] }, 'Deleted: Gasoline', undefined, expect.any(Function))
+  })
+  it('a name typed before the delete survives an Undo, and a refused delete shows the stored name again', () => {
+    const { savePlanUndoable, crosses, names } = editor()
+    names()[0].props.onChange({ target: { value: 'Food' } })
+    crosses()[1].props.onClick()
+    const renamed = { id: 'groc', name: 'Food', pct: 30 }
+    expect(savePlanUndoable).toHaveBeenCalledWith({ envelopes: [renamed] }, 'Deleted: Gasoline', { envelopes: [renamed, ENV[1]] }, expect.any(Function))
+    expect(names()[0].props.value).toBe('Food')
+    savePlanUndoable.mock.calls[0][3](new Error('no'))
+    expect(names()[0].props.value).toBe('Groceries')
+  })
+  it('the Undo shows inside the sheet, only for a change made since it opened', () => {
+    const now = Date.now()
+    const retireUndo = () => {}
+    const a = editor({ undoAction: { label: 'Deleted: Gasoline', at: now + 5, undo: () => {} }, retireUndo })
+    const shown = a.p.all((e) => e.type === SheetUndo)
+    expect(shown).toHaveLength(1)
+    expect(shown[0].props.retireUndo).toBe(retireUndo)
+    const b = editor({ undoAction: { label: 'Marked paid: Rent', at: now - 60000, undo: () => {} }, retireUndo })
+    expect(b.p.all((e) => e.type === SheetUndo)).toHaveLength(0)
+    const c = editor({ undoAction: null, retireUndo })
+    expect(c.p.all((e) => e.type === SheetUndo)).toHaveLength(0)
+  })
+  it('the sheet has no confirm row and no percent box', () => {
+    const { p, crosses } = editor()
+    crosses()[1].props.onClick()
+    expect(textOf(p.tree)).not.toContain('Delete Gasoline?')
+    expect(p.all((e) => e.props?.inputMode === 'decimal')).toHaveLength(0)
+  })
+})
+
+describe('the whole percent a person would read from what was typed', () => {
+  it.each([['27', 27], ['0', 0], ['100', 100], [' 8 ', 8], ['007', 7], ['27%', 27], ['27 %', 27],
+    ['12.5', 13], ['12.4', 12], ['2.5', 3], ['0.4', 0], ['.5', 1], ['12.', 12], ['99.5', 100], ['100.0', 100],
+    ['101', null], ['100.4', null], ['1234', null], ['', null], ['-5', null], ['-0', null], ['+5', null], ['abc', null], ['abc42', null],
+    ['42abc', null], ['12,5', null], ['1e2', null], ['1.2.3', null], ['.', null], ['%', null], ['5%%', null], [null, null]])('%j -> %j', (v, n) => {
+    expect(typedPct(v)).toBe(n)
+  })
+})
+
+describe('tap the figure and type it', () => {
+  const tap = (value = 30) => {
+    const onSave = vi.fn()
+    const p = mount(PctTap, { value, name: 'Groceries', onSave })
+    const box = () => p.find((e) => e.type === 'input')
+    return { p, onSave, box }
+  }
+  it('the figure is an outlined button that says what a tap does', () => {
+    const { p } = tap()
+    const b = p.button('30%')
+    expect(b.props['aria-label']).toBe('Groceries: 30%. Tap to type a figure')
+    expect(b.props.className).toContain('border-dashed')
+  })
+  it('a tap opens a number box; 27 and Enter is one write', () => {
+    const { p, onSave, box } = tap()
+    p.button('30%').props.onClick()
+    expect(box().props).toMatchObject({ inputMode: 'decimal', enterKeyHint: 'done', autoFocus: true, value: '30', 'aria-label': 'Groceries, percent' })
+    box().props.onChange({ target: { value: '27%' } })
+    expect(box().props.value).toBe('27%')
+    box().props.onChange({ target: { value: '1234' } })
+    expect(box().props.value).toBe('1234')              // shown as typed: nothing cut, and outlined red
+    expect(box().props.className).toContain('border-red-500')
+    box().props.onChange({ target: { value: '27' } })
+    box().props.onKeyDown({ key: 'Enter' })
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave).toHaveBeenCalledWith(27)
+    expect(p.all((e) => e.type === 'input')).toHaveLength(0)
+  })
+  it('what is typed or pasted stays in the box as it is, and a decimal writes its nearest whole percent', () => {
+    for (const [typed, saved] of [['12.5', 13], ['-5', null], ['abc42', null], ['007', 7], ['12.5%', 13], ['1,5', null], ['5-', null]]) {
+      const { p, onSave, box } = tap()
+      p.button('30%').props.onClick()
+      box().props.onChange({ target: { value: typed } })       // a paste arrives the same way
+      expect(box().props.value).toBe(typed)
+      expect(box().props.className).toContain(saved == null ? 'border-red-500' : 'border-emerald-500')
+      box().props.onKeyDown({ key: 'Enter' })
+      if (saved == null) expect(onSave, typed).not.toHaveBeenCalled()
+      else expect(onSave, typed).toHaveBeenCalledWith(saved)
+    }
+  })
+  it('a decimal that rounds to the stored figure writes nothing', () => {
+    const { p, onSave, box } = tap()
+    p.button('30%').props.onClick()
+    box().props.onChange({ target: { value: '29.6' } })
+    box().props.onKeyDown({ key: 'Enter' })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+  it('the figure and the box are 44 px tall, with the extra kept out of the row', () => {
+    const { p, box } = tap()
+    expect(p.button('30%').props.className).toMatch(/(^| )-my-0\.5 .*min-h-11/)
+    p.button('30%').props.onClick()
+    expect(box().props.className).toMatch(/(^| )-my-0\.5 .*min-h-11/)
+  })
+  it('a figure out of range is outlined red, a good one green', () => {
+    const { p, box } = tap()
+    p.button('30%').props.onClick()
+    expect(box().props.className).toContain('border-emerald-500')
+    box().props.onChange({ target: { value: '150' } })
+    expect(box().props.className).toContain('border-red-500')
+  })
+  it('focus selects what is in the box', () => {
+    const { p, box } = tap()
+    p.button('30%').props.onClick()
+    const select = vi.fn()
+    box().props.onFocus({ currentTarget: { select } })
+    expect(select).toHaveBeenCalledOnce()
+  })
+  it('leaving the box writes; Escape, the same figure, an empty box or 150 do not', () => {
+    const a = tap(); a.p.button('30%').props.onClick(); a.box().props.onChange({ target: { value: '45' } }); a.box().props.onBlur()
+    expect(a.onSave).toHaveBeenCalledWith(45)
+    for (const [v, end] of [['45', 'Escape'], ['30', 'Enter'], ['', 'Enter'], ['150', 'Enter']]) {
+      const b = tap(); b.p.button('30%').props.onClick(); b.box().props.onChange({ target: { value: v } })
+      b.box().props.onKeyDown({ key: end })
+      expect(b.onSave).not.toHaveBeenCalled()
+      expect(b.p.all((e) => e.type === 'input')).toHaveLength(0)
+    }
+    const c = tap(); c.p.button('30%').props.onClick(); c.box().props.onKeyDown({ key: 'a' })
+    expect(c.p.all((e) => e.type === 'input')).toHaveLength(1)
+  })
+  it('Enter then the blur that follows is still one write', () => {
+    const { p, onSave, box } = tap()
+    p.button('30%').props.onClick()
+    box().props.onChange({ target: { value: '12' } })
+    const blur = box().props.onBlur
+    box().props.onKeyDown({ key: 'Enter' })
+    blur()
+    expect(onSave).toHaveBeenCalledTimes(1)
+  })
+  it('leaving the screen with the box open keeps a good figure, and only once', () => {
+    const { p, onSave, box } = tap()
+    p.button('30%').props.onClick()
+    box().props.onChange({ target: { value: '33' } })
+    p.unmount()
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave).toHaveBeenCalledWith(33)
+    const d = tap()
+    d.p.button('30%').props.onClick(); d.box().props.onChange({ target: { value: '33' } }); d.box().props.onKeyDown({ key: 'Enter' })
+    d.p.unmount()
+    expect(d.onSave).toHaveBeenCalledTimes(1)
+  })
+  it('the phone leaving the app with the box open keeps a good figure, once', () => {
+    const handlers = new Set()
+    let state = 'visible'
+    globalThis.document = { get visibilityState() { return state }, addEventListener: (k, h) => handlers.add(h), removeEventListener: (k, h) => handlers.delete(h) }
+    const { p, onSave, box } = tap()
+    p.button('30%').props.onClick()
+    box().props.onChange({ target: { value: '33' } })
+    for (const h of [...handlers]) h()                     // still visible: nothing
+    expect(onSave).not.toHaveBeenCalled()
+    state = 'hidden'
+    for (const h of [...handlers]) h()
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave).toHaveBeenCalledWith(33)
+    expect(p.all((e) => e.type === 'input')).toHaveLength(0)
+    for (const h of [...handlers]) h()
+    p.unmount()
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(handlers.size).toBe(0)
+  })
+  it('a figure typed for an envelope gone meanwhile writes nothing', () => {
+    const { savePlan } = setup()
+    const p = mount(Plan)
+    const onSave = p.all((e) => e.type === PctTap)[1].props.onSave
+    ctx.current = { ...ctx.current, plan: { envelopes: [ENV[0]] } }
+    p.rerender()
+    onSave(27)
+    expect(savePlan).not.toHaveBeenCalled()
+  })
+  it('on the Plan, a typed figure is one write of that envelope, named', () => {
+    const { savePlan } = setup()
+    const p = mount(Plan)
+    const taps = p.all((e) => e.type === PctTap)
+    expect(taps.map((t) => [t.props.value, t.props.name])).toEqual([[30, 'Groceries'], [10, 'Gasoline']])
+    taps[1].props.onSave(27)
+    expect(savePlan).toHaveBeenCalledTimes(1)
+    expect(savePlan).toHaveBeenCalledWith({ envelopes: [ENV[0], { ...ENV[1], pct: 27 }] }, { label: 'Gasoline at 27%' })
+  })
+})

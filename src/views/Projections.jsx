@@ -95,11 +95,11 @@ export function Projections({ onNavigate }) {
           <Setup p={p} addTemplate={addTemplate} onNavigate={onNavigate} templates={templates} />
 
           <Headline p={p} mode={mode} setMode={setMode} />
-          <Metrics p={p} />
-
-          {toggles}
-
+          {/* The tiles, then the chart; how they are worked out, Basis and Horizon below it. */}
+          <Metrics p={p} part="tiles" />
           <Chart p={p} today={today} horizon={horizon} />
+          {toggles}
+          <Metrics p={p} part="explain" />
 
           <Btn className="mt-4 w-full" onClick={() => setAdding(true)}>+ Add {N.singular}</Btn>
 
@@ -135,6 +135,21 @@ function NotEnough({ p }) {
     </div>
   )
 }
+
+// The setup card folded to one line, so the chart is near the top: the first
+// problem's own title, how many more, and a tap opens the card. Open, that
+// title heads the card and is what folds it again (`focus`: it was just
+// folded by a tap, so the tap's focus lands here).
+export function SetupLine({ titles, onToggle, focus = false }) {
+  return (
+    <button type="button" aria-expanded="false" aria-controls="setup-card" autoFocus={focus} onClick={onToggle}
+      className="mt-4 flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-slate-900 px-4 py-2 text-left">
+      <span className="min-w-0 text-sm font-black text-amber-300">⚠️ {titles[0]}{titles.length > 1 ? ` and ${titles.length - 1} more` : ''}</span>
+      <span className="shrink-0 text-xs font-bold text-slate-500">Show ▸</span>
+    </button>
+  )
+}
+export { Setup }   // for its tests
 
 // Things that have to exist before the numbers mean anything.
 function Setup({ p, addTemplate, onNavigate, templates }) {
@@ -195,36 +210,56 @@ function Setup({ p, addTemplate, onNavigate, templates }) {
     })
   }
 
+  // The card is one line until it is tapped open, on every visit. Each tap
+  // puts focus on what replaces the control tapped (the card is only ever
+  // open after a tap).
+  const [opened, setOpened] = useState(false)
+  const tapped = useRef(false)
+  const toggle = () => { tapped.current = true; setOpened((o) => !o) }
   if (!missing.length) return null
+  if (!opened) return <SetupLine titles={missing.map((x) => x.title)} onToggle={toggle} focus={tapped.current} />
 
   return (
-    <Card className="mt-4 border-amber-400/30 divide-y divide-slate-800">
-      {missing.map((x) => (
-        <div key={x.id} className="p-4">
-          <div className="text-sm font-black text-amber-300">⚠️ {x.title}</div>
-          <p className="mt-1 text-pretty text-xs text-slate-400">{x.body}</p>
-          {x.note && <p className="mt-1 text-pretty text-xs text-slate-600">{x.note}</p>}
-          {x.action && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Btn tone="dark" className="!py-2 text-sm"
-                disabled={created.current.has(x.id)}
-                onClick={() => {
-                  if (created.current.has(x.id)) return
-                  if (x.id !== 'unresolved') { created.current.add(x.id); setCreatedCount((n) => n + 1) }
-                  x.run()
-                }}>
-                {x.action}
-              </Btn>
-              {x.action2 && (
-                <Btn tone="dark" className="!py-2 text-sm" onClick={() => x.run2()}>
-                  {x.action2}
+    <div id="setup-card">
+      <Card className="mt-4 border-amber-400/30 divide-y divide-slate-800">
+        {missing.map((x, i) => (
+          <div key={x.id} className="p-4">
+            {i === 0 ? (
+              // The title is the tap target, reaching up over the card's top
+              // edge, where Hide sits: the title keeps its width and the card
+              // its height.
+              <button type="button" aria-expanded="true" aria-controls="setup-card" autoFocus onClick={toggle}
+                className="relative -mx-2 -mb-3 -mt-4 block w-[calc(100%+1rem)] px-2 pb-3 pt-4 text-left text-sm font-black text-amber-300 outline-none focus-visible:underline focus-visible:decoration-2 focus-visible:underline-offset-4">
+                ⚠️ {x.title}
+                <span className="absolute right-2 top-0.5 text-[11px] font-bold leading-none text-slate-500">Hide ▾</span>
+              </button>
+            ) : (
+              <div className="text-sm font-black text-amber-300">⚠️ {x.title}</div>
+            )}
+            <p className="mt-1 text-pretty text-xs text-slate-400">{x.body}</p>
+            {x.note && <p className="mt-1 text-pretty text-xs text-slate-600">{x.note}</p>}
+            {x.action && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Btn tone="dark" className="!py-2 text-sm"
+                  disabled={created.current.has(x.id)}
+                  onClick={() => {
+                    if (created.current.has(x.id)) return
+                    if (x.id !== 'unresolved') { created.current.add(x.id); setCreatedCount((n) => n + 1) }
+                    x.run()
+                  }}>
+                  {x.action}
                 </Btn>
-              )}
-            </div>
-          )}
-        </div>
-      ))}
-    </Card>
+                {x.action2 && (
+                  <Btn tone="dark" className="!py-2 text-sm" onClick={() => x.run2()}>
+                    {x.action2}
+                  </Btn>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+      </Card>
+    </div>
   )
 }
 
@@ -320,7 +355,7 @@ function Headline({ p, mode, setMode }) {
   )
 }
 
-function Metrics({ p }) {
+function Metrics({ p, part }) {   // part: 'tiles' (above the chart) or 'explain' (below it)
   const r = p.rates
   const sm = p.savedMissions
   const blocked = p.savedBlocked
@@ -332,6 +367,7 @@ function Metrics({ p }) {
   const landedIn = monthLabel(p.savedMonth)
   return (
     <>
+      {part === 'tiles' && <>
       <Card className="mt-3 grid grid-cols-3 divide-x divide-slate-800 text-center">
         {/* A marked contribution set to take money back out commits a minus, and shows it. */}
         <Metric label="Committed" value={r.committed} tone={r.committed < 0 ? 'text-amber-300' : 'text-sky-300'} signed={r.committed < 0} />
@@ -372,8 +408,9 @@ function Metrics({ p }) {
           {p.saved != null ? ` Showing ${landedIn} instead.` : ''} Record it on the Month tab.
         </p>
       )}
+      </>}
 
-      <Card className="mt-3 p-4">
+      {part === 'explain' && <Card className="mt-3 p-4">
         <Explain title="Where Capacity comes from" open>
           <Formula>capacity = recurring income − recurring bills − everyday spending</Formula>
           <dl className="mt-2 space-y-1">
@@ -420,7 +457,7 @@ function Metrics({ p }) {
             With nothing committed, short means savings fell.
           </p>
         </Explain>
-      </Card>
+      </Card>}
     </>
   )
 }

@@ -287,6 +287,22 @@ describe('a bill edit made from an unconfirmed view', () => {
     expect(judged.at(-1).data).toEqual({ rowsFrom: DELETE })
   })
 
+  it('a judging the server refused is not sent again when the next answer still shows its record', async () => {
+    const { v } = start()
+    const d = quiet()
+    const marked = { ...GYM, amount: -20, rowsFrom: { fields: { amount: -10 }, absent: [] } }
+    fb.refuse = 1
+    feed({ ...d, templates: [RENT, marked] })
+    expect(fb.commits.length).toBe(1)
+    await flush()
+    expect(v().notice?.text).toBe('Not saved: Rows of GYM. The server refused it, so it is back as it was.')
+    // The SDK takes the refused change back: both lists answer again, confirmed, the record still on the bill.
+    answer('instances', [...d.instances], OK)
+    answer('templates', [RENT, { ...marked }], OK)
+    await flush()
+    expect(fb.commits.length).toBe(1)
+  })
+
   it('with a confirmed view and no record, the bill and its rows go in one batch, as before', () => {
     const { v } = start()
     feed(quiet())

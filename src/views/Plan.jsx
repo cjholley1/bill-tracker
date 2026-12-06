@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useData, DEFAULT_ENVELOPES } from '../lib/DataContext'
 import { useToday } from '../lib/useToday'
 import { trailingMonths, monthKey, MONTHS_FULL, MONTHS } from '../lib/dates'
@@ -7,11 +7,12 @@ import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, monthTotals, byMonth } from '../lib/calc'
 import { Card, Btn, Sheet, Field, TextInput } from '../components/ui'
 import { hasContribution, toSavingsIn } from '../lib/savings'
+import { SheetUndo } from '../components/MissedSheet'
 
 const weekly = (n) => n * 12 / 52
 
 export function Plan() {
-  const { templates, instances, plan, savePlan, prefs, contributionKeys } = useData()
+  const { templates, instances, plan, savePlan, prefs, contributionKeys, savePlanUndoable, undoAction, retireUndo } = useData()
   const today = useToday()
   // 'typical' | 'month', remembered across tab switches like Projections does
   const [basis, setBasis] = useState(() => {
@@ -21,7 +22,53 @@ export function Plan() {
   useEffect(() => { localStorage.setItem('bt.planBasis', basis) }, [basis])
   const [editSheet, setEditSheet] = useState(false)
 
-  const envelopes = plan?.envelopes?.length ? plan.envelopes : DEFAULT_ENVELOPES
+  const stored = plan?.envelopes?.length ? plan.envelopes : DEFAULT_ENVELOPES
+  // A slider writes once, when it is let go. While it is held its percent lives
+  // here (`held`, shown at once, figures and all) and nothing is written; on
+  // release the stored list changes once. The held figure stays on screen until
+  // the stored list says the same, so the slider never jumps back.
+  const [held, setHeld] = useState(null)        // { id, pct }
+  const heldRef = useRef(null)                  // the same, while not yet written
+  const latest = useRef(null)
+  latest.current = { stored, savePlan }
+  // The write is handed over and not waited for. If it is refused (or goes
+  // wrong before it is sent) the held figure goes, so the slider shows what
+  // is stored; the screen says what was not saved.
+  const writeHeld = useCallback(() => {
+    const d = heldRef.current
+    if (!d) return
+    heldRef.current = null
+    const { stored: list, savePlan: save } = latest.current
+    const e = list.find((x) => x.id === d.id)
+    if (!e || (e.pct || 0) === d.pct) { setHeld(null); return }
+    save({ envelopes: list.map((x) => (x.id === d.id ? { ...x, pct: d.pct } : x)) }, {
+      label: `${e.name} at ${d.pct}%`,
+      onRefused: () => setHeld((h) => (h && h.id === d.id && h.pct === d.pct ? null : h)),
+    })
+  }, [])
+  const hold = (id, pct) => { heldRef.current = { id, pct }; setHeld({ id, pct }) }
+  // A percent typed beside a slider: one write, from the stored list.
+  const writePct = (id, pct) => {
+    const { stored: list, savePlan: save } = latest.current
+    const e = list.find((x) => x.id === id)
+    if (!e) return
+    save({ envelopes: list.map((x) => (x.id === id ? { ...x, pct } : x)) }, { label: `${e.name} at ${pct}%` })
+  }
+  // Acts at once; the Undo bar puts the list back exactly as it was stored.
+  const reset = () => savePlanUndoable({ envelopes: DEFAULT_ENVELOPES }, 'Envelopes reset to the defaults')
+  // Leaving the screen, or the phone leaving the app, with a slider still held
+  // keeps what it was set to.
+  useEffect(() => {
+    const away = () => { if (document.visibilityState === 'hidden') writeHeld() }
+    document.addEventListener('visibilitychange', away)
+    return () => { document.removeEventListener('visibilitychange', away); writeHeld() }
+  }, [writeHeld])
+  useEffect(() => {
+    if (!held || heldRef.current) return
+    const e = stored.find((x) => x.id === held.id)
+    if (!e || (e.pct || 0) === held.pct) setHeld(null)
+  }, [stored, held])
+  const envelopes = held ? stored.map((e) => (e.id === held.id ? { ...e, pct: held.pct } : e)) : stored
 
   const thisMonthCards = useMemo(
     () => forMonth(instances, today.y, today.m).some((i) => i.onCard), [instances, today])
@@ -80,10 +127,6 @@ export function Plan() {
   const allocated = envelopes.reduce((s, e) => s + (e.pct || 0), 0)
   const savingsPct = Math.max(0, 100 - allocated)
   const over = allocated > 100
-
-  const setPct = (id, pct) => {
-    savePlan({ envelopes: envelopes.map((e) => (e.id === id ? { ...e, pct } : e)) })
-  }
 
   return (
     <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
@@ -153,12 +196,9 @@ export function Plan() {
                 </div>
               </div>
               <div className="mt-2 flex items-center gap-3">
-                <input
-                  type="range" min="0" max="60" step="1" value={e.pct || 0}
-                  onChange={(ev) => setPct(e.id, Number(ev.target.value))}
-                  className="h-2 flex-1"
-                />
-                <div className="w-12 text-right font-mono text-sm font-bold text-emerald-400">{e.pct || 0}%</div>
+                <PctSlider value={e.pct || 0} max={Math.max(60, stored.find((x) => x.id === e.id)?.pct || 0)}
+                  onDrag={(pct) => hold(e.id, pct)} onLetGo={writeHeld} />
+                <PctTap value={e.pct || 0} name={e.name} onSave={(pct) => writePct(e.id, pct)} />
               </div>
             </Card>
           )
@@ -186,10 +226,11 @@ export function Plan() {
 
       <div className="mt-4 flex gap-3">
         <Btn tone="dark" className="flex-1" onClick={() => setEditSheet(true)}>✏️ Edit envelopes</Btn>
-        <Btn tone="dark" className="flex-1" onClick={() => savePlan({ envelopes: DEFAULT_ENVELOPES })}>Reset defaults</Btn>
+        <Btn tone="dark" className="flex-1" onClick={reset}>Reset defaults</Btn>
       </div>
 
-      <EnvelopeEditor open={editSheet} onClose={() => setEditSheet(false)} envelopes={envelopes} savePlan={savePlan} />
+      <EnvelopeEditor open={editSheet} onClose={() => setEditSheet(false)} envelopes={stored} savePlan={savePlan}
+        savePlanUndoable={savePlanUndoable} undoAction={undoAction} retireUndo={retireUndo} />
     </div>
   )
 }
@@ -255,24 +296,150 @@ function Line({ k, v, strong }) {
   )
 }
 
-function EnvelopeEditor({ open, onClose, envelopes, savePlan }) {
+// A range input that says when it is let go. React's onChange fires on every
+// step of a drag; the input's own change event fires once on release (and once
+// per arrow-key step), so that is when the owner writes.
+export function PctSlider({ value, max, onDrag, onLetGo }) {
+  const letGo = useRef(onLetGo)
+  letGo.current = onLetGo
+  // A callback ref: React hands over the input once, when it is put on screen.
+  const attach = useCallback((el) => { if (el) el.addEventListener('change', () => letGo.current()) }, [])
+  return (
+    <input ref={attach} type="range" min="0" max={max} step="1" value={value}
+      onChange={(ev) => onDrag(Number(ev.target.value))}
+      className="h-2 flex-1"
+    />
+  )
+}
+
+// The whole percent a person would read from what was typed: a number from 0
+// to 100, a decimal rounded to the nearest whole one, a % after it allowed.
+// Anything else (a minus sign, letters, a comma, over 100) is null, so the
+// stored figure stays as it was. Nothing typed is dropped from the box, so no
+// character can make a figure larger than what was typed.
+export const typedPct = (v) => {
+  const t = String(v ?? '').trim().replace(/\s*%$/, '')
+  if (!/^(\d+(\.\d*)?|\.\d+)$/.test(t)) return null
+  const n = Number(t)
+  return n <= 100 ? Math.round(n) : null
+}
+
+// The figure beside a slider is a button, and a tap turns it into a number
+// box. Enter or leaving the box writes once; Escape, an empty box or anything
+// that is not a number from 0 to 100 leaves the stored figure. Leaving the screen, or the phone leaving
+// the app, with the box open keeps a good figure.
+export function PctTap({ value, name, onSave }) {
+  const [draft, setDraft] = useState(null)      // null: not typing
+  const live = useRef(null)
+  live.current = { draft, value, onSave }
+  const keep = (d) => {
+    const n = typedPct(d)
+    if (n != null && n !== live.current.value) live.current.onSave(n)
+  }
+  // Once the box closes its draft is null, so a blur, the app going away or
+  // the screen going away that follows Enter or Escape finds nothing to write.
+  const finish = (save) => {
+    const d = live.current.draft
+    setDraft(null)
+    if (save) keep(d)
+  }
+  useEffect(() => {
+    const away = () => { if (document.visibilityState === 'hidden' && live.current.draft != null) finish(true) }
+    document.addEventListener('visibilitychange', away)
+    return () => {
+      document.removeEventListener('visibilitychange', away)
+      keep(live.current.draft)
+    }
+  }, [])
+  if (draft == null) {
+    return (
+      <button type="button" aria-label={`${name}: ${value}%. Tap to type a figure`}
+        onClick={() => setDraft(String(value))}
+        className="-my-0.5 min-h-11 w-14 rounded-lg border border-dashed border-emerald-500/40 text-center font-mono text-sm font-bold text-emerald-400">
+        {value}%
+      </button>
+    )
+  }
+  return (
+    <input autoFocus inputMode="decimal" enterKeyHint="done" aria-label={`${name}, percent`} value={draft}
+      onChange={(ev) => setDraft(ev.target.value)}
+      onKeyDown={(ev) => { if (ev.key === 'Enter') finish(true); else if (ev.key === 'Escape') finish(false) }}
+      onBlur={() => finish(true)}
+      onFocus={(ev) => ev.currentTarget.select?.()}
+      className={`-my-0.5 min-h-11 w-14 rounded-lg border bg-slate-950 px-1 text-center font-mono text-sm font-bold text-slate-100 outline-none ${typedPct(draft) == null ? 'border-red-500' : 'border-emerald-500'}`} />
+  )
+}
+
+export function EnvelopeEditor({ open, onClose, envelopes, savePlan, savePlanUndoable, undoAction, retireUndo }) {
   const [name, setName] = useState('')
-  const rename = (id, newName) =>
-    savePlan({ envelopes: envelopes.map((e) => (e.id === id ? { ...e, name: newName } : e)) })
-  const remove = (id) => savePlan({ envelopes: envelopes.filter((e) => e.id !== id) })
+  // A rename is written once, when it is finished: on leaving the box (Enter
+  // leaves it too), on Done or any other way the sheet closes, when the screen
+  // goes away, and when the phone leaves the app. Until then the typed names
+  // live here and are shown in place of the stored ones. Any other change made
+  // here writes the typed names with it, in the same write.
+  const [typed, setTyped] = useState({})        // id -> name, shown
+  const pending = useRef({})                    // id -> name, not yet written
+  const latest = useRef(null)
+  latest.current = { envelopes, savePlan }
+  // The list with the typed names in, and what to do if that write is refused:
+  // show the stored names again (those not typed again since).
+  const withTyped = (list) => {
+    const t = pending.current
+    pending.current = {}
+    const ids = Object.keys(t)
+    const drop = () => setTyped((cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => !ids.includes(id) || id in pending.current)))
+    return [list.map((e) => (e.id in t ? { ...e, name: t[e.id] } : e)), drop]
+  }
+  const writeTyped = useCallback(() => {
+    const { envelopes: list, savePlan: save } = latest.current
+    const changed = list.filter((e) => e.id in pending.current && pending.current[e.id] !== e.name)
+    if (!changed.length) { pending.current = {}; return }
+    const label = changed.length === 1 ? `the name "${pending.current[changed[0].id]}"` : 'the envelope names'
+    const [next, drop] = withTyped(list)
+    save({ envelopes: next }, { label, onRefused: drop })
+  }, [])
+  useEffect(() => {
+    const away = () => { if (document.visibilityState === 'hidden') writeTyped() }
+    document.addEventListener('visibilitychange', away)
+    return () => { document.removeEventListener('visibilitychange', away); writeTyped() }
+  }, [writeTyped])
+  // A typed name stops being shown once the stored list has it (or the envelope is gone).
+  useEffect(() => {
+    setTyped((cur) => {
+      const keep = Object.entries(cur).filter(([id, n]) => id in pending.current || envelopes.some((e) => e.id === id && e.name !== n))
+      return keep.length === Object.keys(cur).length ? cur : Object.fromEntries(keep)
+    })
+  }, [envelopes])
+  // Undo shows in the sheet (the app's Undo bar sits under it) for a delete made while it is open.
+  const [openedAt, setOpenedAt] = useState(0)
+  useEffect(() => { if (open) setOpenedAt(Date.now()) }, [open])
+  const type = (id, newName) => { pending.current = { ...pending.current, [id]: newName }; setTyped((cur) => ({ ...cur, [id]: newName })) }
+  // Acts at once and offers Undo, which puts the envelope back and keeps any
+  // names typed before the delete.
+  const remove = (id) => {
+    const typedAny = Object.keys(pending.current).length > 0
+    const [kept, drop] = withTyped(envelopes)
+    const gone = envelopes.find((e) => e.id === id)?.name || 'an envelope'
+    savePlanUndoable({ envelopes: kept.filter((e) => e.id !== id) }, `Deleted: ${gone}`, typedAny ? { envelopes: kept } : undefined, drop)
+  }
   const add = () => {
     const n = name.trim()
     if (!n) return
     const id = n.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + Math.floor(Math.random() * 1e3)
-    savePlan({ envelopes: [...envelopes, { id, name: n, pct: 5 }] })
+    const [kept, drop] = withTyped(envelopes)
+    savePlan({ envelopes: [...kept, { id, name: n, pct: 5 }] }, { label: `the new envelope "${n}"`, onRefused: drop })
     setName('')
   }
+  const close = () => { writeTyped(); onClose() }
   return (
-    <Sheet open={open} onClose={onClose} title="Edit envelopes">
+    <Sheet open={open} onClose={close} title="Edit envelopes">
+      {undoAction && undoAction.at >= openedAt && <SheetUndo action={undoAction} retireUndo={retireUndo} />}
       <div className="space-y-2">
         {envelopes.map((e) => (
           <div key={e.id} className="flex items-center gap-2">
-            <TextInput value={e.name} onChange={(ev) => rename(e.id, ev.target.value)} className="flex-1 !py-2" />
+            <TextInput value={e.id in typed ? typed[e.id] : e.name} onChange={(ev) => type(e.id, ev.target.value)}
+              onBlur={writeTyped} onKeyDown={(ev) => { if (ev.key === 'Enter') ev.currentTarget.blur() }}
+              className="flex-1 !py-2" />
             <button onClick={() => remove(e.id)} className="h-10 w-10 rounded-xl bg-red-500/15 text-red-400">✕</button>
           </div>
         ))}
@@ -283,7 +450,7 @@ function EnvelopeEditor({ open, onClose, envelopes, savePlan }) {
           <Btn onClick={add}>Add</Btn>
         </div>
       </Field>
-      <Btn tone="dark" className="w-full" onClick={onClose}>Done</Btn>
+      <Btn tone="dark" className="w-full" onClick={close}>Done</Btn>
     </Sheet>
   )
 }

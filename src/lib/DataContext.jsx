@@ -50,6 +50,34 @@ export { signed }
 const restoreOf = (obj, keys) =>
   Object.fromEntries(keys.map((k) => [k, obj[k] === undefined ? deleteField() : obj[k]]))
 
+// Two stored values alike, whatever order their fields were written in.
+const sorted = (v) => (Array.isArray(v) ? v.map(sorted)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v)
+const sameValue = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b))
+
+// What was on screen but not yet stored when a change was made (`before`,
+// read against `on`, the plan the change was made on) laid over what an Undo
+// will write back: in a list of records, each field that differs, by id; any
+// other value whole. Returns the new target and whether anything was laid.
+const carry = (goal, on, before) => {
+  const out = { ...goal }
+  let laid = false
+  for (const k of Object.keys(before || {})) {
+    const b = before[k], w = on[k]
+    if (sameValue(w, b)) continue
+    if (Array.isArray(b) && Array.isArray(w) && Array.isArray(out[k])) {
+      out[k] = out[k].map((g) => {
+        const nb = b.find((x) => x?.id === g?.id), nw = w.find((x) => x?.id === g?.id)
+        const diff = nb && nw ? Object.keys(nb).filter((p) => !sameValue(nw[p], nb[p])) : []
+        if (!diff.length) return g
+        laid = true
+        return { ...g, ...Object.fromEntries(diff.map((p) => [p, nb[p]])) }
+      })
+    } else { out[k] = b; laid = true }
+  }
+  return [out, laid]
+}
+
 const sameMonth = (a, b) => !!a && !!b && a.year === b.year && a.month === b.month
 
 // The one way a change that did not land is said: what it was, and whether the
@@ -87,10 +115,19 @@ export function DataProvider({ children }) {
   const [properties, setProperties] = useState(null)
   const [missions, setMissions] = useState(null)
   const [plan, setPlan] = useState(null)
+  // The plan as this phone last read it or made it: the listener's copy, moved
+  // on at once by every plan change sent from here, so a second tap made before
+  // the listener has caught up is judged against what the first one made.
+  // `absent`: the server has said there is no plan document (the screens then
+  // show the default envelopes); an Undo of the first plan change removes it again.
+  const planNow = useRef({ data: { envelopes: DEFAULT_ENVELOPES }, absent: false })
   const [prefs, setPrefs] = useState(null)
   const [categoryConfig, setCategoryConfig] = useState(undefined) // undefined = not loaded yet
   const [error, setError] = useState(null)
   const [undoAction, setUndoAction] = useState(null)
+  // The Undo on offer, as last drawn.
+  const undoNow = useRef(null)
+  undoNow.current = undoAction
   // Per watched listener: { fromCache, pending } from its latest snapshot.
   const [meta, setMeta] = useState({})
   // Commits handed to the SDK this session that the server has not answered.
@@ -190,7 +227,8 @@ export function DataProvider({ children }) {
         setMissions(snap.docs.map((d) => ({ id: d.id, ...d.data() })))
       }), onErr('missions')),
       onSnapshot(doc(db, 'settings', 'plan'), live('plan', (snap) => {
-        setPlan(snap.exists() ? snap.data() : { envelopes: DEFAULT_ENVELOPES })
+        planNow.current = { data: snap.exists() ? snap.data() : { envelopes: DEFAULT_ENVELOPES }, absent: !snap.exists() && !snap.metadata?.fromCache }
+        setPlan(planNow.current.data)
       }), onErr('plan')),
       onSnapshot(doc(db, 'settings', 'prefs'), live('prefs', (snap) => {
         setPrefs(snap.exists() ? snap.data() : { autoMarkAutopay: true })
@@ -365,8 +403,10 @@ export function DataProvider({ children }) {
     setUndoAction((u) => (u && u.token === token ? null : u))
   }, [])
   const offer = useCallback((label, undo, token) => {
-    if (retired.current.has(token)) return
-    setUndoAction({ label, at: Date.now(), token, undo })
+    if (retired.current.has(token)) return null
+    const action = { label, at: Date.now(), token, undo }
+    setUndoAction(action)
+    return action
   }, [])
   const takeToken = () => ++tokenSeq.current
 
@@ -917,10 +957,71 @@ export function DataProvider({ children }) {
     clearUndo()
     send(`Saved property ${fields.name || id}`, [(b) => b.set(doc(db, 'properties', id), fields, { merge: true })])
   }, [clearUndo, send])
-  const savePlan = useCallback((fields) => {
+  // `label` says what a refusal was not saving (the Spending Plan names the
+  // envelope and figure); `onRefused` lets the screen drop what it was showing
+  // ahead of the stored plan.
+  const savePlan = useCallback((fields, { label = 'Saved the plan', onRefused } = {}) => {
     clearUndo()
-    send('Saved the plan', [(b) => b.set(doc(db, 'settings', 'plan'), fields, { merge: true })])
+    planNow.current = { data: { ...planNow.current.data, ...fields }, absent: false }
+    send(label, [(b) => b.set(doc(db, 'settings', 'plan'), fields, { merge: true })], onRefused)
   }, [clearUndo, send])
+  // A plan change with an Undo (the envelopes reset to the defaults, or one
+  // deleted): handed over, Undo offered at once and withdrawn if the change is
+  // refused.
+  // - A change that would leave the plan as it already is (a second tap on
+  //   Reset, a delete of an envelope already gone) sends nothing, and the Undo
+  //   on offer stays as it was.
+  // - A change made while the Undo of an earlier one is still on offer joins
+  //   it: the one Undo then puts back the plan from before the first of them
+  //   (a quick second tap on a cross lands on the row that moved under the
+  //   finger, so it must not cost the first delete its Undo). Its label leads
+  //   with how many changes it takes back, so a cut-off bar still says that.
+  // - Undo puts back the fields the changes touched as they were, or no
+  //   document at all when the server said there was none. Only that removal
+  //   waits for the server's word; a plan read from this phone's copy alone
+  //   gets its shown fields written back instead.
+  // - `before` is the plan as the screen showed it when the change was made
+  //   (a name typed and not yet left, say). What it holds that the stored
+  //   plan did not is kept by Undo, whichever change of a joined run carried
+  //   it: Undo takes back only the changes its bar names.
+  const planUndo = useRef(null)   // { action, token, start, goal, laid, keys, labels } of the plan Undo last offered
+  const savePlanUndoable = useCallback((fields, label, before, onRefused) => {
+    const was = planNow.current
+    if (Object.keys(fields).every((k) => sameValue(was.data[k], fields[k]))) return
+    const up = planUndo.current && planUndo.current.action === undoNow.current ? planUndo.current : null
+    const start = up ? up.start : was
+    const touched = [...new Set([...(up ? up.keys : []), ...Object.keys(fields)])]
+    const labels = [...(up ? up.labels : []), label]
+    const shown = labels.length === 1 ? label
+      : labels.every((l) => l.startsWith('Deleted: ')) ? `${labels.length} deleted: ${labels.map((l) => l.slice(9)).join(', ')}`
+        : `${labels.length} changes: ${labels.join('; ')}`
+    const [goal, laid] = carry(Object.fromEntries(touched.map((k) => [k, up && k in up.goal ? up.goal[k] : start.data[k]])), was.data, before)
+    const keys = Object.keys(goal)   // the fields changed, and any field only the screen had changed
+    const kept = laid || (up ? up.laid : false)
+    const ref = doc(db, 'settings', 'plan')
+    const put = (v) => (b) => b.set(ref, v, { merge: true })
+    const back = start.absent && !kept ? (b) => b.delete(ref) : put(restoreOf(goal, keys))
+    const made = { data: { ...was.data, ...fields }, absent: false }
+    planNow.current = made
+    const token = takeToken()
+    const mine = { token, start, goal, laid: kept, keys, labels }
+    planUndo.current = mine
+    send(label, [put(fields)], (e) => {
+      if (planNow.current === made) planNow.current = was   // nothing else changed it since: it is as it was
+      // Its Undo goes; the one it joined comes back on offer, still for what
+      // was made before it (unless that was refused too).
+      const revived = planUndo.current === mine && up && !retired.current.has(up.token) ? up : null
+      if (planUndo.current === mine) planUndo.current = revived
+      retired.current.add(token)
+      setUndoAction((u) => (u && u.token === token ? (revived ? revived.action : null) : u))
+      onRefused?.(e)
+    })
+    mine.action = offer(shown, () => {
+      planNow.current = { data: { ...start.data, ...goal }, absent: start.absent && !kept }
+      if (planUndo.current === mine) planUndo.current = null
+      send(undoLabel(shown), [back])
+    }, token)
+  }, [send, offer])
   const savePrefs = useCallback((fields) => {
     clearUndo()
     send('Saved settings', [(b) => b.set(doc(db, 'settings', 'prefs'), fields, { merge: true })])
@@ -955,7 +1056,7 @@ export function DataProvider({ children }) {
     missions: missions || [], plan, prefs, templateFor, needsReview, categorySignature,
     notice, dismissNotice, retireUndo: retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
-    setDormant, saveProperty, savePlan, savePrefs, deleteInstance, signOut,
+    setDormant, saveProperty, savePlan, savePlanUndoable, savePrefs, deleteInstance, signOut,
     addMission, saveMission, deleteMission, effectiveAmount, contributionKeys,
     undoAction, clearUndo, unsent, planned, viewConfirmed: synced,
     saveBalances, payAhead,
@@ -963,7 +1064,7 @@ export function DataProvider({ children }) {
     notice, dismissNotice, retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     addOneOff,
-    setDormant, saveProperty, savePlan, savePrefs, deleteInstance, templateFor, needsReview, addMission, saveMission, deleteMission,
+    setDormant, saveProperty, savePlan, savePlanUndoable, savePrefs, deleteInstance, templateFor, needsReview, addMission, saveMission, deleteMission,
     undoAction, clearUndo, unsent, planned, synced,
     saveBalances, payAhead])
 
