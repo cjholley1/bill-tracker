@@ -10,6 +10,7 @@ import { useBackLayer } from './components/useBackLayer'
 import { Login } from './views/Login'
 import { Month } from './views/Month'
 import { More } from './views/More'
+import { BackLink } from './components/BackLink'
 
 // Everything but the first screens loads on demand, so the first load carries
 // neither the charts library nor views that may never be opened. The service
@@ -112,7 +113,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-950 text-slate-100">
       {tab === 'more' && subPage && (
         <div className="mx-auto max-w-xl px-4 pt-3">
-          <button onClick={goBackFromSub} className="text-sm font-bold text-sky-400">‹ Back to {TAB_LABEL[returnTo]}</button>
+          <BackLink to={TAB_LABEL[returnTo]} onClick={goBackFromSub} />
         </div>
       )}
       {error && <SyncWarning error={error} />}

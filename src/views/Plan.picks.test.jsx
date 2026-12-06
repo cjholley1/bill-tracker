@@ -228,3 +228,154 @@ describe('tap the figure and type it', () => {
     expect(savePlan).toHaveBeenCalledWith({ envelopes: [ENV[0], { ...ENV[1], pct: 27 }] }, { label: 'Gasoline at 27%' })
   })
 })
+
+// Item 2: the savings row's title and its figure keep a gap; the title wraps
+// first (on a 360 px phone with a savings contribution marked they touched).
+describe('the To Savings / Goals row', () => {
+  it('title and figure sit apart: a gap between, the title may wrap, the figure keeps its width', () => {
+    setup()
+    const p = mount(Plan)
+    const title = p.find((e) => e.type === 'div' && textOf(e).startsWith('💎 ') && textOf(e).endsWith('Savings / Goals'))
+    const row = p.find((e) => e.type === 'div' && Array.isArray(e.props.children) && e.props.children.includes(title))
+    expect(row.props.className.split(' ')).toContain('gap-3')
+    expect(title.props.className.split(' ')).toContain('min-w-0')
+    const figure = row.props.children.find((c) => c && c !== title && c.type === 'div')
+    expect(figure.props.className.split(' ')).toContain('shrink-0')
+  })
+})
+
+// Item 4: an envelope's name left blank is never written; the stored name comes
+// back in its box with a line saying it was kept.
+describe('an envelope renamed to nothing', () => {
+  const KEPT = 'An envelope needs a name, so “Groceries” was kept. To drop it, tap ✕.'
+  it('blank or spaces, on leaving the box: nothing is written, the stored name is back, and it says so', () => {
+    for (const blank of ['', '   ']) {
+      const { p, savePlan, names } = editor()
+      names()[0].props.onChange({ target: { value: blank } })
+      names()[0].props.onBlur()
+      expect(savePlan).not.toHaveBeenCalled()
+      expect(names()[0].props.value).toBe('Groceries')
+      expect(textOf(p.tree)).toContain(KEPT)
+      // typing in the box again takes the line away; a real name is written as before
+      names()[0].props.onChange({ target: { value: 'Food' } })
+      expect(textOf(p.tree)).not.toContain('needs a name')
+      names()[0].props.onBlur()
+      expect(savePlan).toHaveBeenCalledWith({ envelopes: [{ id: 'groc', name: 'Food', pct: 30 }, ENV[1]] }, expect.objectContaining({ label: 'the name "Food"' }))
+    }
+  })
+  it('with another box renamed: only that name is written', () => {
+    const { savePlan, names } = editor()
+    names()[0].props.onChange({ target: { value: '' } })
+    names()[1].props.onChange({ target: { value: 'Fuel' } })
+    names()[1].props.onBlur()
+    expect(savePlan).toHaveBeenCalledTimes(1)
+    expect(savePlan.mock.calls[0][0]).toEqual({ envelopes: [ENV[0], { id: 'gas', name: 'Fuel', pct: 10 }] })
+    expect(savePlan.mock.calls[0][1].label).toBe('the name "Fuel"')
+  })
+  it('a delete made while a box is blank keeps the stored name in what it writes', () => {
+    const { savePlanUndoable, names, crosses } = editor()
+    names()[0].props.onChange({ target: { value: ' ' } })
+    crosses()[1].props.onClick()
+    expect(savePlanUndoable.mock.calls[0][0]).toEqual({ envelopes: [ENV[0]] })
+  })
+  it('Done with a box blank writes nothing and closes', () => {
+    const onClose = vi.fn()
+    const { p, savePlan, names } = editor({ onClose })
+    names()[0].props.onChange({ target: { value: '' } })
+    p.button('Done').props.onClick()
+    expect(savePlan).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalled()
+  })
+})
+
+// Item 5: the envelope sheet's ✕ is a 44 px tap.
+describe('the ✕ beside each envelope', () => {
+  it('is 44 x 44 and keeps its width beside the name', () => {
+    const { crosses } = editor()
+    for (const x of crosses()) expect(x.props.className.split(' ')).toEqual(expect.arrayContaining(['h-11', 'w-11', 'shrink-0']))
+  })
+})
+
+// The "was kept" line belongs to the sheet as it is open now, under the box it
+// is about: it does not outlive the sheet, come back with an Undo, or stay
+// after a refused write.
+describe('the line about a name kept', () => {
+  const NOTE = 'An envelope needs a name, so'
+  const sheet = () => {
+    const savePlan = vi.fn()
+    const savePlanUndoable = vi.fn()
+    let props = { open: true, onClose: () => {}, envelopes: ENV, savePlan, savePlanUndoable }
+    const p = mount(EnvelopeEditor, props)
+    const set = (over) => { props = { ...props, ...over }; p.rerender(props) }
+    const names = () => p.all((e) => e.props && 'onBlur' in e.props)
+    const crosses = () => p.all((e) => e.type === 'button' && textOf(e) === '✕')
+    const blank = (i) => { names()[i].props.onChange({ target: { value: '' } }); names()[i].props.onBlur() }
+    const note = () => (textOf(p.tree).match(/An envelope needs a name, so “([^”]*)” was kept/) || [])[1] ?? null
+    return { p, set, names, crosses, blank, note, savePlan, savePlanUndoable }
+  }
+  it('is gone after the sheet is closed with Done and opened again', () => {
+    const s = sheet()
+    s.blank(0)
+    expect(s.note()).toBe('Groceries')
+    s.p.button('Done').props.onClick()
+    s.set({ open: false })
+    s.set({ open: true })
+    expect(textOf(s.p.tree)).not.toContain(NOTE)
+    expect(s.names()[0].props.value).toBe('Groceries')
+  })
+  it('is gone after any close, Done or not (for a box further down too)', () => {
+    const s = sheet()
+    s.blank(1)
+    expect(s.note()).toBe('Gasoline')
+    s.set({ open: false })
+    s.set({ open: true })
+    expect(textOf(s.p.tree)).not.toContain(NOTE)
+  })
+  it('goes with its envelope when that envelope is deleted, and Undo does not bring it back', () => {
+    const s = sheet()
+    s.blank(0)
+    s.crosses()[0].props.onClick()
+    expect(s.savePlanUndoable.mock.calls[0][0]).toEqual({ envelopes: [ENV[1]] })
+    s.set({ envelopes: [ENV[1]] })                    // the delete as stored
+    expect(textOf(s.p.tree)).not.toContain(NOTE)
+    s.set({ envelopes: ENV })                         // Undo puts it back
+    expect(s.names()[0].props.value).toBe('Groceries')
+    expect(textOf(s.p.tree)).not.toContain(NOTE)
+  })
+  it('a delete of another envelope leaves it under its own box', () => {
+    const s = sheet()
+    s.blank(0)
+    s.crosses()[1].props.onClick()
+    s.set({ envelopes: [ENV[0]] })
+    expect(s.note()).toBe('Groceries')
+  })
+  it('is not left behind by a refused write of another box', () => {
+    const s = sheet()
+    s.blank(0)
+    s.names()[1].props.onChange({ target: { value: 'Fuel' } })
+    s.names()[1].props.onBlur()
+    expect(s.savePlan).toHaveBeenCalledTimes(1)
+    expect(s.note()).toBe('Groceries')                // still true while the write is out
+    s.savePlan.mock.calls[0][1].onRefused()
+    expect(textOf(s.p.tree)).not.toContain(NOTE)
+    expect(s.names()[1].props.value).toBe('Gasoline')
+  })
+  it('names what the box shows: the stored name as it is now', () => {
+    const s = sheet()
+    s.blank(0)
+    s.set({ envelopes: [{ ...ENV[0], name: 'Food' }, ENV[1]] })   // renamed from elsewhere
+    expect(s.note()).toBe('Food')
+    expect(s.names()[0].props.value).toBe('Food')
+  })
+  it('no blank name is written by any of these routes', () => {
+    const s = sheet()
+    s.blank(0)
+    s.p.button('Done').props.onClick()
+    s.set({ open: false }); s.set({ open: true })
+    s.blank(0)
+    s.crosses()[1].props.onClick()
+    for (const [plan] of [...s.savePlan.mock.calls, ...s.savePlanUndoable.mock.calls]) {
+      for (const e of plan.envelopes) expect(e.name.trim()).not.toBe('')
+    }
+  })
+})

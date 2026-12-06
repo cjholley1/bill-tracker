@@ -205,9 +205,11 @@ export function Plan() {
         })}
 
         <Card className={`p-4 ${over ? 'border-red-500/50' : 'border-emerald-500/40'}`}>
-          <div className="flex items-baseline justify-between">
-            <div className="font-black text-slate-100">💎 {toSavings == null ? 'To Savings / Goals' : 'Extra to Savings / Goals'}</div>
-            <div className="text-right">
+          {/* Space between the title and its figure: on a 360 px phone the longer
+              title wraps rather than running into the figure. */}
+          <div className="flex items-baseline justify-between gap-3">
+            <div className="min-w-0 font-black text-slate-100">💎 {toSavings == null ? 'To Savings / Goals' : 'Extra to Savings / Goals'}</div>
+            <div className="shrink-0 text-right">
               <span className={`font-mono text-xl font-black ${over ? 'text-red-400' : 'text-emerald-400'}`}>
                 {over ? 'OVER!' : fmt(remainder * savingsPct / 100)}
               </span>
@@ -381,21 +383,43 @@ export function EnvelopeEditor({ open, onClose, envelopes, savePlan, savePlanUnd
   const pending = useRef({})                    // id -> name, not yet written
   const latest = useRef(null)
   latest.current = { envelopes, savePlan }
-  // The list with the typed names in, and what to do if that write is refused:
-  // show the stored names again (those not typed again since).
+  // A name left blank is never written: its box shows the stored name again,
+  // with a line under it saying so. The line is for this visit to the sheet
+  // only: it goes when that box is typed in again, when its envelope is
+  // deleted (so Undo brings the envelope back without it), when any write from
+  // the sheet is refused, and when the sheet closes or opens.
+  const [kept, setKept] = useState(() => new Set())   // ids whose blank was not written
+  const forget = (ids) => setKept((cur) => {
+    if (!ids.some((id) => cur.has(id))) return cur
+    const next = new Set(cur)
+    for (const id of ids) next.delete(id)
+    return next
+  })
+  const forgetAll = () => setKept((cur) => (cur.size ? new Set() : cur))
+  // The list with the typed names in, what to do if that write is refused (show
+  // the stored names again, those not typed again since), and the names put in.
   const withTyped = (list) => {
     const t = pending.current
     pending.current = {}
-    const ids = Object.keys(t)
-    const drop = () => setTyped((cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => !ids.includes(id) || id in pending.current)))
-    return [list.map((e) => (e.id in t ? { ...e, name: t[e.id] } : e)), drop]
+    const blank = Object.keys(t).filter((id) => !t[id].trim())
+    if (blank.length) {
+      setTyped((cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => !blank.includes(id))))
+      setKept((cur) => new Set([...cur, ...blank]))
+    }
+    const named = Object.fromEntries(Object.entries(t).filter(([id]) => !blank.includes(id)))
+    const ids = Object.keys(named)
+    const drop = () => {
+      setTyped((cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => !ids.includes(id) || id in pending.current)))
+      forgetAll()
+    }
+    return [list.map((e) => (e.id in named ? { ...e, name: named[e.id] } : e)), drop, named]
   }
   const writeTyped = useCallback(() => {
     const { envelopes: list, savePlan: save } = latest.current
-    const changed = list.filter((e) => e.id in pending.current && pending.current[e.id] !== e.name)
-    if (!changed.length) { pending.current = {}; return }
-    const label = changed.length === 1 ? `the name "${pending.current[changed[0].id]}"` : 'the envelope names'
-    const [next, drop] = withTyped(list)
+    const [next, drop, named] = withTyped(list)
+    const changed = list.filter((e) => e.id in named && named[e.id] !== e.name)
+    if (!changed.length) return
+    const label = changed.length === 1 ? `the name "${named[changed[0].id]}"` : 'the envelope names'
     save({ envelopes: next }, { label, onRefused: drop })
   }, [])
   useEffect(() => {
@@ -413,21 +437,27 @@ export function EnvelopeEditor({ open, onClose, envelopes, savePlan, savePlanUnd
   // Undo shows in the sheet (the app's Undo bar sits under it) for a delete made while it is open.
   const [openedAt, setOpenedAt] = useState(0)
   useEffect(() => { if (open) setOpenedAt(Date.now()) }, [open])
-  const type = (id, newName) => { pending.current = { ...pending.current, [id]: newName }; setTyped((cur) => ({ ...cur, [id]: newName })) }
+  useEffect(() => { forgetAll() }, [open])
+  const type = (id, newName) => {
+    pending.current = { ...pending.current, [id]: newName }
+    setTyped((cur) => ({ ...cur, [id]: newName }))
+    forget([id])
+  }
   // Acts at once and offers Undo, which puts the envelope back and keeps any
   // names typed before the delete.
   const remove = (id) => {
     const typedAny = Object.keys(pending.current).length > 0
-    const [kept, drop] = withTyped(envelopes)
+    const [named, drop] = withTyped(envelopes)
+    forget([id])
     const gone = envelopes.find((e) => e.id === id)?.name || 'an envelope'
-    savePlanUndoable({ envelopes: kept.filter((e) => e.id !== id) }, `Deleted: ${gone}`, typedAny ? { envelopes: kept } : undefined, drop)
+    savePlanUndoable({ envelopes: named.filter((e) => e.id !== id) }, `Deleted: ${gone}`, typedAny ? { envelopes: named } : undefined, drop)
   }
   const add = () => {
     const n = name.trim()
     if (!n) return
     const id = n.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + Math.floor(Math.random() * 1e3)
-    const [kept, drop] = withTyped(envelopes)
-    savePlan({ envelopes: [...kept, { id, name: n, pct: 5 }] }, { label: `the new envelope "${n}"`, onRefused: drop })
+    const [named, drop] = withTyped(envelopes)
+    savePlan({ envelopes: [...named, { id, name: n, pct: 5 }] }, { label: `the new envelope "${n}"`, onRefused: drop })
     setName('')
   }
   const close = () => { writeTyped(); onClose() }
@@ -436,11 +466,18 @@ export function EnvelopeEditor({ open, onClose, envelopes, savePlan, savePlanUnd
       {undoAction && undoAction.at >= openedAt && <SheetUndo action={undoAction} retireUndo={retireUndo} />}
       <div className="space-y-2">
         {envelopes.map((e) => (
-          <div key={e.id} className="flex items-center gap-2">
-            <TextInput value={e.id in typed ? typed[e.id] : e.name} onChange={(ev) => type(e.id, ev.target.value)}
-              onBlur={writeTyped} onKeyDown={(ev) => { if (ev.key === 'Enter') ev.currentTarget.blur() }}
-              className="flex-1 !py-2" />
-            <button onClick={() => remove(e.id)} className="h-10 w-10 rounded-xl bg-red-500/15 text-red-400">✕</button>
+          <div key={e.id}>
+            <div className="flex items-center gap-2">
+              <TextInput value={e.id in typed ? typed[e.id] : e.name} onChange={(ev) => type(e.id, ev.target.value)}
+                onBlur={writeTyped} onKeyDown={(ev) => { if (ev.key === 'Enter') ev.currentTarget.blur() }}
+                className="flex-1 !py-2" />
+              <button onClick={() => remove(e.id)} className="h-11 w-11 shrink-0 rounded-xl bg-red-500/15 text-red-400">✕</button>
+            </div>
+            {kept.has(e.id) && !(e.id in typed) && (
+              <p role="status" className="mt-1 text-xs font-bold text-amber-300 [overflow-wrap:anywhere]">
+                An envelope needs a name, so “{e.name}” was kept. To drop it, tap ✕.
+              </p>
+            )}
           </div>
         ))}
       </div>

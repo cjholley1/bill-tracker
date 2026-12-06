@@ -19,7 +19,8 @@ export function MonthBar({ y, m, today, onChange, view, setView }) {
     <div className="flex items-center gap-2">
       <button onClick={() => step(-1)} aria-label="Previous month"
         className="h-11 w-11 shrink-0 rounded-xl bg-slate-800 text-xl text-slate-300 active:bg-slate-700">‹</button>
-      <button onClick={() => !isNow && onChange(today.y, today.m)} className="min-w-0 flex-1 text-center">
+      {/* self-stretch: the title is a 44 px tap, the height of the arrows beside it. */}
+      <button onClick={() => !isNow && onChange(today.y, today.m)} className="min-w-0 flex-1 self-stretch text-center">
         {/* On the narrowest phones the full name would be cut off: "Dec 2026" there. */}
         <div className="truncate text-lg font-extrabold text-slate-100">
           <span className="min-[400px]:hidden">{MONTHS_FULL[m - 1].slice(0, 3)} {y}</span>
@@ -29,11 +30,13 @@ export function MonthBar({ y, m, today, onChange, view, setView }) {
       </button>
       <button onClick={() => step(1)} aria-label="Next month"
         className="h-11 w-11 shrink-0 rounded-xl bg-slate-800 text-xl text-slate-300 active:bg-slate-700">›</button>
-      <div className="flex shrink-0 gap-0.5 rounded-xl bg-slate-800 p-1" role="group" aria-label="View">
-        {MONTH_VIEWS.map(([k, icon, label]) => (
+      {/* Each half of the switch is a 44 px tap reaching to the switch's edge;
+          the lit square inside sits where it always did. */}
+      <div className="flex shrink-0 rounded-xl bg-slate-800" role="group" aria-label="View">
+        {MONTH_VIEWS.map(([k, icon, label], i) => (
           <button key={k} onClick={() => setView(k)} aria-label={label} aria-pressed={view === k}
-            className={`h-9 w-10 rounded-lg text-base ${view === k ? 'bg-emerald-500' : 'opacity-60 grayscale'}`}>
-            <span aria-hidden="true">{icon}</span>
+            className={`flex h-11 w-[45px] items-center ${i === 0 ? 'justify-end pr-px' : 'justify-start pl-px'}`}>
+            <span aria-hidden="true" className={`flex h-9 w-10 items-center justify-center rounded-lg text-base ${view === k ? 'bg-emerald-500' : 'opacity-60 grayscale'}`}>{icon}</span>
           </button>
         ))}
       </div>
@@ -46,17 +49,21 @@ export function MonthBar({ y, m, today, onChange, view, setView }) {
 export function AlertPills({ missed, missedTotal, onMissed, review, onReview }) {
   if (!missed.length && !review.length) return null
   return (
-    <div className="mt-2 flex flex-wrap gap-1.5 min-[400px]:gap-2">
+    // Each pill is a 44 px tap: the button reaches 4 px above and below the pill
+    // drawn inside it; mt-1 and -mb-1 keep the pills where they were drawn.
+    <div className="-mb-1 mt-1 flex flex-wrap gap-x-1.5 min-[400px]:gap-x-2">
       {missed.length > 0 && (
-        <button onClick={onMissed}
-          className="flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full border border-red-500/50 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-black text-red-400 min-[400px]:gap-1.5 min-[400px]:px-3 min-[400px]:text-xs">
-          ⚠️ {missed.length} missed · {fmtExact(missedTotal)} <span aria-hidden="true">›</span>
+        <button onClick={onMissed} className="flex min-h-11 items-center">
+          <span className="flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full border border-red-500/50 bg-red-500/10 px-2.5 py-1.5 text-[11px] font-black text-red-400 min-[400px]:gap-1.5 min-[400px]:px-3 min-[400px]:text-xs">
+            ⚠️ {missed.length} missed · {fmtExact(missedTotal)} <span aria-hidden="true">›</span>
+          </span>
         </button>
       )}
       {review.length > 0 && (
-        <button onClick={onReview}
-          className="flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1.5 text-[11px] font-black text-amber-300 min-[400px]:gap-1.5 min-[400px]:px-3 min-[400px]:text-xs">
-          ✏️ {review.length} need{review.length === 1 ? 's' : ''} an amount <span aria-hidden="true">›</span>
+        <button onClick={onReview} className="flex min-h-11 items-center">
+          <span className="flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1.5 text-[11px] font-black text-amber-300 min-[400px]:gap-1.5 min-[400px]:px-3 min-[400px]:text-xs">
+            ✏️ {review.length} need{review.length === 1 ? 's' : ''} an amount <span aria-hidden="true">›</span>
+          </span>
         </button>
       )}
     </div>

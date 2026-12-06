@@ -134,8 +134,10 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
 
       {notDue.length > 0 && (
         <div className="mt-5">
+          {/* A 44 px tap: it reaches up into the space above it and down to the list,
+              without moving either. */}
           <button onClick={() => setShowNotDue(!showNotDue)}
-            className="w-full px-1 text-left text-xs font-black uppercase tracking-widest text-slate-500">
+            className="relative w-full px-1 text-left text-xs font-black uppercase tracking-widest text-slate-500 before:absolute before:inset-x-0 before:-top-5 before:-bottom-2">
             Not due this month ({notDue.length}) {showNotDue ? '▾' : '▸'}
           </button>
           {showNotDue && (

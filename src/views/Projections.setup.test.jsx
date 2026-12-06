@@ -13,10 +13,14 @@ const p = (over = {}) => ({ hasSavingsAccount: true, savings: 1000, committedDet
 const templates = [{ active: true, type: 'Transfer', name: 'Savings Transfer' }, { active: true, type: 'Transfer', name: 'Rainy Day Transfer' }]
 const show = (props = {}) => mount(Setup, { p: p(), addTemplate: vi.fn(), onNavigate: vi.fn(), templates, ...props })
 const words = (m) => textOf(m.tree)
+// What a focus ref (an element's own ref, not a prop) does to an element: the focus() calls it makes.
+const focusCalls = (ref) => { const el = { focus: vi.fn() }; ref?.(el); return el.focus.mock.calls }
 
 describe('the setup warning', () => {
   const cardOf = (m) => m.find((e) => e.type === Card)
   const hideOf = (m) => m.find((e) => e.type === 'button' && e.props['aria-expanded'] === 'true')
+  // the line's own button, drawn by SetupLine with the props Setup gave it
+  const lineOf = (m) => mount(SetupLine, m.tree.props).tree
   const count = (text, s) => text.split(s).length - 1
   it('is one line with the first title; a tap opens the whole card', () => {
     const m = show()
@@ -61,11 +65,42 @@ describe('the setup warning', () => {
     const m = show()
     expect(m.tree.props.focus).toBe(false)
     m.tree.props.onToggle()
-    expect(hideOf(m).props.autoFocus).toBe(true)
+    expect(focusCalls(hideOf(m).ref)).toEqual([[{ preventScroll: true }]])
     hideOf(m).props.onClick()
     expect(m.tree.props.focus).toBe(true)
-    expect(mount(SetupLine, { titles: ['One'], onToggle: () => {}, focus: true }).tree.props.autoFocus).toBe(true)
-    expect(mount(SetupLine, { titles: ['One'], onToggle: () => {} }).tree.props.autoFocus).toBe(false)
+    expect(focusCalls(mount(SetupLine, { titles: ['One'], onToggle: () => {}, focus: true }).tree.ref)).toEqual([[{ preventScroll: true }]])
+    expect(focusCalls(mount(SetupLine, { titles: ['One'], onToggle: () => {} }).tree.ref)).toEqual([])
+  })
+  // Item 3: focus never scrolls the page. autoFocus scrolls the control fully into
+  // view, so a line tapped while half off the top jumped the page to the top.
+  it('the focus moves without scrolling: no autoFocus, focus({ preventScroll: true })', () => {
+    const m = show()
+    expect(m.tree.props.autoFocus).toBeUndefined()
+    m.tree.props.onToggle()
+    expect(hideOf(m).props.autoFocus).toBeUndefined()
+    expect(m.all((e) => e.props?.autoFocus)).toHaveLength(0)
+  })
+  // The browser's scroll anchoring held the chart still while the card grew,
+  // pushing the page down: the page is put back where it was at the tap, once.
+  it('the page stays where it was at the tap, opening and folding', () => {
+    const was = { scrollY: globalThis.scrollY, scrollX: globalThis.scrollX, scrollTo: globalThis.scrollTo }
+    try {
+      globalThis.scrollX = 0
+      globalThis.scrollY = 106
+      globalThis.scrollTo = vi.fn((x, y) => { globalThis.scrollY = y })
+      const m = show()
+      m.tree.props.onToggle()
+      globalThis.scrollY = 316                         // what anchoring did as the card opened
+      focusCalls(hideOf(m).ref)
+      expect(globalThis.scrollTo).toHaveBeenLastCalledWith(0, 106)
+      hideOf(m).props.onClick()
+      globalThis.scrollY = 20                          // and as it folded
+      focusCalls(lineOf(m).ref)
+      expect(globalThis.scrollTo).toHaveBeenLastCalledWith(0, 106)
+      expect(globalThis.scrollTo).toHaveBeenCalledTimes(2)
+      focusCalls(lineOf(m).ref)                           // taken once: a later call moves nothing
+      expect(globalThis.scrollTo).toHaveBeenCalledTimes(2)
+    } finally { Object.assign(globalThis, was) }
   })
   it('is closed again on the next visit', () => {
     show().tree.props.onToggle()

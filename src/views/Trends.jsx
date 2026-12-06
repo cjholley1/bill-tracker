@@ -10,6 +10,7 @@ import { fmt, fmtSigned } from '../lib/money'
 import { byMonth, monthTotals } from '../lib/calc'
 import { PROPERTY_CATEGORIES, CATEGORY_EMOJI } from '../lib/status'
 import { Card } from '../components/ui'
+import { useDropChartMeasure } from '../components/chartMeasure'
 import {
   categoryTotals, cardSpend, cardShortfall, axisMoney, checkingBalance, monthsBackToFirst, readRange, writeRange,
 } from '../lib/trends'
@@ -56,6 +57,7 @@ function monthCashFlow(map, y, m) {
 }
 
 export function Trends() {
+  useDropChartMeasure()
   const { instances, templates } = useData()
   const today = useToday()
   const [rangeKey, setRangeKey] = useState(() => readRange(RANGE_KEYS))

@@ -7,7 +7,7 @@ vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimR
 const ctx = { current: null }
 vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current }))
 
-const { mount } = await import('../testing/mountForm.js')
+const { mount, textOf } = await import('../testing/mountForm.js')
 const { EditInstanceSheet } = await import('./EditInstanceSheet.jsx')
 const { BillHistory, AmountWarning } = await import('./BillHistory.jsx')
 const { AmountEditor, Field } = await import('./ui.jsx')
@@ -129,5 +129,35 @@ describe('AmountEditor hears typing without committing it', () => {
   it('without onType it is as it was', () => {
     const m = mount(AmountEditor, { value: '10', onCommit: vi.fn() })
     expect(() => m.find((e) => e.type === 'input').props.onChange({ target: { value: '12' } })).not.toThrow()
+  })
+})
+
+// Item 6: the caption line names the row's category, which may be a long
+// unbroken name someone typed; it wraps inside the sheet.
+describe('the caption line', () => {
+  it('"CATEGORY · MONTH ONLY" breaks anywhere', () => {
+    const long = 'C'.repeat(200)
+    const s = open({ ...dec, category: long })
+    const caption = s.find((e) => e.type === 'div' && typeof e.props.className === 'string' && e.props.className.includes('uppercase') && textOf(e).startsWith(long))
+    expect(caption.props.className.split(' ')).toContain('[overflow-wrap:anywhere]')
+    expect(textOf(caption)).toBe(`${long} · December 2026 only`)
+  })
+})
+
+// Item 7: one short line says what a flat dash is, only when a bar is one.
+describe('the line about a flat dash', () => {
+  const LINE = 'A flat dash: nothing recorded that month.'
+  const draw = (hist) => renderToString(<BillHistory hist={hist} type="Expense" />).replace(/<!-- -->/g, '')
+  it('shows when one of the twelve months is a gap', () => {
+    const out = draw(billHistory(dec, [...past.slice(0, -1), row(2026, 11, -193.51), dec]))   // November not ticked
+    expect(out).toContain(LINE)
+    expect(out.split(LINE)).toHaveLength(2)                     // once
+  })
+  it('not when every month has a figure', () => {
+    const full = []
+    for (let k = 0; k < 12; k++) { const m = ((11 + k) % 12) + 1, y = k === 0 ? 2025 : 2026; full.push(row(y, m, -100 - k, { paid: true })) }
+    const hist = billHistory(dec, [...full, dec])
+    expect(hist.bars.every((b) => b.amount != null)).toBe(true)
+    expect(draw(hist)).not.toContain('flat dash')
   })
 })

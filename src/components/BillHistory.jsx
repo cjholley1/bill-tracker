@@ -8,7 +8,8 @@ const short = (x) => `${MONTHS[x.m - 1].charAt(0)}${MONTHS[x.m - 1].slice(1).toL
 // A bill's history in the sheet where a month's figure is typed (lib/billHistory):
 // on the left the last six recorded figures with their months, the usual and
 // the same month last year; on the right the past twelve months as bars, last
-// year's month outlined, a month with nothing recorded a flat gap. With fewer
+// year's month outlined, a month with nothing recorded a flat gap, and a line
+// under them says so when there is one. With fewer
 // than three recorded figures the usual reads "needs 3 recorded". The bars take the height the list gives them, so the
 // pair is never taller than the list alone and Save sits where the list alone
 // would put it.
@@ -16,6 +17,7 @@ export function BillHistory({ hist, type }) {
   const money = (n) => `${signedAsTyped(type) && n < 0 ? '-' : ''}${fmtCents(n)}`
   const top = Math.max(...hist.bars.map((b) => Math.abs(b.amount ?? 0)), 0.01)
   const first = hist.bars[0], last = hist.bars.at(-1)
+  const gaps = hist.bars.some((b) => b.amount == null)
   return (
     <div data-history className="mb-4 grid grid-cols-2 gap-3 rounded-xl bg-slate-800/40 px-3 py-2">
       <div data-history-list className="min-w-0">
@@ -56,6 +58,13 @@ export function BillHistory({ hist, type }) {
           <span>{MONTHS[last.m - 1]}</span>
         </div>
       </div>
+      {/* Said only when a bar is a gap: what the flat dash means. */}
+      {gaps && (
+        <p className="col-span-2 -mt-2 text-[10px] leading-3 text-slate-500">
+          <span aria-hidden="true" className="mr-1.5 inline-block h-[2px] w-3 bg-slate-700 align-middle" />
+          A flat dash: nothing recorded that month.
+        </p>
+      )}
     </div>
   )
 }

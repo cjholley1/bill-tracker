@@ -162,3 +162,18 @@ describe('By group: a long typed group name', () => {
     expect(head[1]).toContain('[overflow-wrap:anywhere]')
   })
 })
+
+// Item 5: "Not due this month" is a 44 px tap: its 16 px line reaches 20 px up
+// into the space above it and 8 px down to the list, moving neither.
+describe('the Not due this month control', () => {
+  it('reaches up and down to a 44 px tap', () => {
+    // the household above with a quarterly bill that falls in November, so not in December
+    draw(false)
+    const q = { ...tpl('water', 'WATER', 'Expense', { dueDay: 9 }), frequency: 'quarterly', anchorDate: '2026-11-09', amount: -60 }
+    const templates = [...ctx.current.templates, q]
+    ctx.current = { ...ctx.current, templates, templateFor: (k) => templates.find((t) => t.key === k) }
+    const html = renderToString(<Month ym={{ y: 2026, m: 12 }} setYm={() => {}} onEditTemplate={() => {}} onNeedsReview={() => {}} />).replace(/<!-- -->/g, '')
+    const cls = html.match(/<button class="([^"]*)">Not due this month \(1\)/)[1].split(' ')
+    expect(cls).toEqual(expect.arrayContaining(['relative', 'before:absolute', 'before:-top-5', 'before:-bottom-2']))
+  })
+})

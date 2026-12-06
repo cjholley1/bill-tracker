@@ -87,7 +87,9 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
 
   return (
     <Sheet open={!!inst} onClose={onClose} title={inst.name} dirty={paid !== !!inst.paid}>
-      <div className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
+      {/* A category is a name someone typed (a property, a new category): a long
+          unbroken one wraps inside the sheet rather than running off its edge. */}
+      <div className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500 [overflow-wrap:anywhere]">
         {inst.category} · {MONTHS_FULL[inst.month - 1]} {inst.year} only
         {inst.adhoc && <span className="ml-2 text-slate-400">· one-off</span>}
         {inst.isCredit && <span className="ml-2 text-emerald-400">· credit</span>}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, Tooltip,
   CartesianGrid, ReferenceDot, ReferenceLine,
@@ -12,6 +12,7 @@ import {
   ITEM_NOUN, BASES, HORIZONS, MIN_MONTHS, BASIS_KEY, buildHistory, applyMissions, dotLabels, monthsUntil, midx,
 } from '../lib/projections'
 import { Card, Sheet, Field, TextInput, Btn, AmountEditor, Chip } from '../components/ui'
+import { useDropChartMeasure } from '../components/chartMeasure'
 import { planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields } from '../lib/writeGuards'
 
 const K = { basis: BASIS_KEY, horizon: 'bt.projHorizon', mode: 'bt.projMode' }
@@ -26,6 +27,7 @@ const tickStyle = { fill: '#64748b', fontSize: 10 }
 const monthLabel = ({ y, m }) => `${MONTHS[m - 1]} ${String(y).slice(2)}`
 
 export function Projections({ onNavigate }) {
+  useDropChartMeasure()
   const { templates, instances, missions, prefs, savePrefs, addTemplate } = useData()
   const today = useToday()
 
@@ -141,9 +143,10 @@ function NotEnough({ p }) {
 // problem's own title, how many more, and a tap opens the card. Open, that
 // title heads the card and is what folds it again (`focus`: it was just
 // folded by a tap, so the tap's focus lands here).
-export function SetupLine({ titles, onToggle, focus = false }) {
+export function SetupLine({ titles, onToggle, focus = false, keep = null }) {
+  const focusHere = useQuietFocus(focus, keep)
   return (
-    <button type="button" aria-expanded="false" aria-controls="setup-card" autoFocus={focus} onClick={onToggle}
+    <button type="button" aria-expanded="false" aria-controls="setup-card" ref={focusHere} onClick={onToggle}
       className="mt-4 flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-slate-900 px-4 py-2 text-left">
       <span className="min-w-0 text-sm font-black text-amber-300">⚠️ {titles[0]}{titles.length > 1 ? ` and ${titles.length - 1} more` : ''}</span>
       <span className="shrink-0 text-xs font-bold text-slate-500">Show ▸</span>
@@ -151,6 +154,22 @@ export function SetupLine({ titles, onToggle, focus = false }) {
   )
 }
 export { Setup }   // for its tests
+
+// Focus that does not move the page: a control that takes the place of the one
+// tapped gets focus where it is, and the page stays where it was when tapped
+// (keep holds that scroll position, taken once). autoFocus scrolled the control
+// fully into view, so a line tapped while half off the top jumped the page to
+// the top; and the browser's scroll anchoring, holding the chart below still
+// while the card grew, pushed the page down by the card's height.
+export function useQuietFocus(on, keep = null) {
+  return useCallback((el) => {
+    if (!on || !el) return
+    const y = keep?.current
+    if (keep) keep.current = null
+    if (y != null && globalThis.scrollY !== y) globalThis.scrollTo(globalThis.scrollX, y)
+    el.focus({ preventScroll: true })
+  }, [on, keep])
+}
 
 // Things that have to exist before the numbers mean anything.
 function Setup({ p, addTemplate, onNavigate, templates }) {
@@ -213,9 +232,11 @@ function Setup({ p, addTemplate, onNavigate, templates }) {
   // open after a tap).
   const [opened, setOpened] = useState(false)
   const tapped = useRef(false)
-  const toggle = () => { tapped.current = true; setOpened((o) => !o) }
+  const keepY = useRef(null)
+  const toggle = () => { tapped.current = true; keepY.current = globalThis.scrollY ?? null; setOpened((o) => !o) }
+  const focusHead = useQuietFocus(true, keepY)
   if (!missing.length) return null
-  if (!opened) return <SetupLine titles={missing.map((x) => x.title)} onToggle={toggle} focus={tapped.current} />
+  if (!opened) return <SetupLine titles={missing.map((x) => x.title)} onToggle={toggle} focus={tapped.current} keep={keepY} />
 
   return (
     <div id="setup-card">
@@ -226,7 +247,7 @@ function Setup({ p, addTemplate, onNavigate, templates }) {
               // The title is the tap target, reaching up over the card's top
               // edge, where Hide sits: the title keeps its width and the card
               // its height.
-              <button type="button" aria-expanded="true" aria-controls="setup-card" autoFocus onClick={toggle}
+              <button type="button" aria-expanded="true" aria-controls="setup-card" ref={focusHead} onClick={toggle}
                 className="relative -mx-2 -mb-3 -mt-4 block w-[calc(100%+1rem)] px-2 pb-3 pt-4 text-left text-sm font-black text-amber-300 outline-none focus-visible:underline focus-visible:decoration-2 focus-visible:underline-offset-4">
                 ⚠️ {x.title}
                 <span className="absolute right-2 top-0.5 text-[11px] font-bold leading-none text-slate-500">Hide ▾</span>
