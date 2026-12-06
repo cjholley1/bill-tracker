@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
 import { parseAmount, amountProblem, amountText } from '../lib/money'
 import { MONTHS_FULL, MONTHS, cmpMonth, todayParts, addMonths } from '../lib/dates'
@@ -8,6 +8,8 @@ import { newAdhocStamp } from '../lib/frequency'
 import { signedAsTyped } from '../lib/writeGuards'
 import { directionOf, storedTransfer } from '../lib/savings'
 import { SavingsDirection } from './SavingsDirection'
+import { BillHistory, AmountWarning } from './BillHistory'
+import { billHistory, amountWarning } from '../lib/billHistory'
 
 // What the sheet of a row on a card says: that its money is counted in the
 // card's payments, never in which month. When the card has no payment to be
@@ -32,22 +34,31 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   const [paid, setPaid] = useState(false)
   const [adding, setAdding] = useState(false)
   const [direction, setDirection] = useState('to')
+  // The figure as it opened, and as it is being typed (for the warning, before saving).
+  const [opened, setOpened] = useState('')
+  const [typing, setTyping] = useState(null)
   // A transfer's figure is a size and a direction said in words (see lib/savings).
   const words = !!inst && inst.type === 'Transfer' && !inst.isCredit
 
   useEffect(() => {
     if (!inst) return
     setDirection(directionOf(inst.amount) || 'to')
-    setAmount(words ? amountText(Math.abs(inst.amount ?? 0))
-      : amountText(inst.amount ?? 0, { signed: signedAsTyped(inst.type) && !inst.isCredit }))
+    const text = words ? amountText(Math.abs(inst.amount ?? 0))
+      : amountText(inst.amount ?? 0, { signed: signedAsTyped(inst.type) && !inst.isCredit })
+    setAmount(text)
+    setOpened(text)
+    setTyping(null)
     setDueDay(inst.dueDay ?? '')
     setNotes(inst.notes || '')
     setPaid(!!inst.paid)
     setAdding(false)
   }, [inst])
 
+  // The bill's history, drawn from the rows as they read (lib/billHistory).
+  const hist = useMemo(() => (inst ? billHistory(inst, instances ?? []) : null), [inst, instances])
   if (!inst) return null
   const template = templateFor(inst.templateKey)
+  const warning = amountWarning(inst, hist, typing ?? amount, opened)
   // A leftover row of a dormant bill can be removed by hand, but only this
   // month's or a later one: past months are history and nothing rebuilds them.
   const now = todayParts()
@@ -91,12 +102,14 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
       {words && <SavingsDirection value={direction} onChange={setDirection} />}
       <div className="grid grid-cols-2 gap-3">
         <Field label={inst.isCredit ? 'Credit amount' : inst.type === 'Income' ? 'Amount received' : 'Amount'}>
-          <AmountEditor value={amount} onCommit={setAmount} allowNegative={allowNegative} />
+          <AmountEditor value={amount} onCommit={setAmount} onType={setTyping} allowNegative={allowNegative} />
         </Field>
         <Field label="Day of month">
           <TextInput inputMode="numeric" value={dueDay} onChange={(e) => setDueDay(e.target.value)} placeholder="—" />
         </Field>
       </div>
+      {warning && <AmountWarning warning={warning} />}
+      {hist && <BillHistory hist={hist} type={inst.type} />}
       <Field label="Notes">
         <TextInput value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="optional" />
       </Field>

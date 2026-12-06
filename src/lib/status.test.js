@@ -45,13 +45,48 @@ describe('category groups come from stored data, not from code', () => {
     expect(g).toEqual({ name: 'Harbor Flat', emoji: '⚓', rental: true })
   })
 
-  it('the stored flag wins over the property toggle; a missing flag defers to it', () => {
+  it("a property's own toggle decides over the stored flag, either way", () => {
     const groups = resolveGroups({
-      config: { groups: [{ name: 'Home', rental: true }, { name: 'Elm Street' }] },
-      properties: [{ name: 'Home', isRental: false }, { name: 'Elm Street', isRental: false }],
+      config: { groups: [{ name: 'Home', rental: true }, { name: 'Elm Street', rental: false }, { name: 'Lake Cabin' }] },
+      properties: [{ name: 'Home', isRental: false }, { name: 'Elm Street', isRental: true }, { name: 'Lake Cabin', isRental: false }],
     })
-    expect(groups.find((g) => g.name === 'Home').rental).toBe(true)
-    expect(groups.find((g) => g.name === 'Elm Street').rental).toBe(false)
+    expect(groups.find((g) => g.name === 'Home').rental).toBe(false)
+    expect(groups.find((g) => g.name === 'Elm Street').rental).toBe(true)
+    expect(groups.find((g) => g.name === 'Lake Cabin').rental).toBe(false)
+  })
+
+  it('the stored list still sets the order and the icon of a group its property decides', () => {
+    const groups = resolveGroups({
+      config: { groups: [{ name: 'Home', emoji: '🎄', rental: true }, { name: 'Elm Street', emoji: '🏡' }] },
+      properties: [{ name: 'Elm Street', isRental: true }, { name: 'Home', isRental: false }],
+    })
+    expect(groups).toEqual([
+      { name: 'Home', emoji: '🎄', rental: false },
+      { name: 'Elm Street', emoji: '🏡', rental: true },
+    ])
+  })
+
+  it('the stored flag still decides where the record holds no toggle, or there is no record', () => {
+    const groups = resolveGroups({
+      config: { groups: [{ name: 'Home', rental: false }, { name: 'Elm Street', rental: true }, { name: 'Harbor Flat', rental: false }] },
+      properties: [{ name: 'Home' }, { name: 'Elm Street', isRental: 'yes' }],
+    })
+    expect(groups.map((g) => [g.name, g.rental])).toEqual([['Home', false], ['Elm Street', true], ['Harbor Flat', false]])
+  })
+
+  it('with neither a toggle nor a stored flag, a property counts as a rental unless it says false', () => {
+    const groups = resolveGroups({
+      config: { groups: [{ name: 'Home' }, { name: 'Elm Street' }] },
+      properties: [{ name: 'Home' }],
+    })
+    expect(groups.map((g) => [g.name, g.rental])).toEqual([['Home', true], ['Elm Street', true]])
+  })
+
+  it('the forecasting maths follows the toggle over the stored list', () => {
+    configureCategories({ config, properties: [{ name: 'Harbor Flat', isRental: false }, { name: 'Home', isRental: true }] })
+    expect(status.PROPERTY_CATEGORIES).toEqual(['Elm Street', 'Home'])
+    expect(isRental({ type: 'Income', category: 'Harbor Flat' })).toBe(false)
+    expect(isRental({ type: 'Income', category: 'Home' })).toBe(true)
   })
 
   it('with nothing stored yet, properties still get a group and a default icon', () => {

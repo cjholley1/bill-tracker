@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { parseAmount } from './money'
 import { initializeApp } from 'firebase/app'
 import { initializeFirestore, doc, writeBatch, connectFirestoreEmulator } from 'firebase/firestore'
-import { signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, propertyChanges,
+import { billKeyOf, signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, propertyChanges,
   planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields, missionSettlement, missionEditUndo } from './writeGuards'
 
 // Synthetic data only.
@@ -807,5 +807,16 @@ describe('whether a saved bill change is a change of schedule', () => {
     expect(scheduleChanged(quarterly, { frequency: 'annual', nextDue: { year: 2026, month: 12 } })).toBe(true)
     for (const f of ['frequency', 'anchorDate', 'dueDay', 'dueDay2']) expect(scheduleChanged(quarterly, { [f]: 1 })).toBe(true)
     expect(scheduleChanged(quarterly, { name: 'x', amount: -5, autopay: true })).toBe(false)
+  })
+})
+
+describe('billKeyOf: a bill\'s key from its name', () => {
+  it('lower case and dashes, as addTemplate always made it', () => {
+    expect(billKeyOf('Car Insurance')).toBe('car-insurance')
+    expect(billKeyOf('  --Ünit 5-- ')).toBe('nit-5')
+    expect(billKeyOf('x'.repeat(80))).toHaveLength(56)
+  })
+  it('empty for a name with no letter a to z or digit: no bill can be stored under it', () => {
+    for (const n of ['🏦', '!!!', '日本', '  ', '-']) expect(billKeyOf(n)).toBe('')
   })
 })

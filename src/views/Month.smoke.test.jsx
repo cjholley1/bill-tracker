@@ -147,3 +147,18 @@ describe('an extra transfer this month', () => {
     expect(h).toMatch(/>\$1,575<\/span><span[^>]*>left to pay/)
   })
 })
+
+// S6: a group is named by a category or property a person typed (B2, B4); a
+// long unbroken name wraps inside the phone rather than widening the page.
+describe('By group: a long typed group name', () => {
+  it('its heading may shrink and breaks anywhere; the group figure keeps its width', () => {
+    localStorage.setItem('bt.monthView', 'grouped')
+    const long = 'G'.repeat(200)
+    const rent = { ...row(tpl('g-rent', 'G RENT', 'Income', { dueDay: 3 }), 900), category: long }
+    const h = draw(false, [...base(false), rent])
+    localStorage.removeItem('bt.monthView')
+    const head = h.match(/<div class="([^"]*)">📁 G{200}<\/div>/)
+    expect(head[1]).toContain('min-w-0')
+    expect(head[1]).toContain('[overflow-wrap:anywhere]')
+  })
+})

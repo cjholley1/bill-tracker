@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useData } from '../lib/DataContext'
-import { MONTHS_FULL, addMonths } from '../lib/dates'
+import { MONTHS_FULL } from '../lib/dates'
 import { fmtSigned, isNegative, sumCents, parseAmount, amountText } from '../lib/money'
 import { accountKindOf } from '../lib/projections'
-import { planBalancesSave } from '../lib/balances'
+import { planBalancesSave, carriedFrom } from '../lib/balances'
 import { Sheet, Btn, inputCls } from './ui'
 
 const shortName = (n) => n.replace(/ (CHECKING |SAVINGS )?BALANCE/i, '')
+// An estimated balance says where its figure came from: carried from the month
+// before, or, with nothing there to carry, not recorded yet.
+const notRecorded = (from) => (from ? `* carried from ${MONTHS_FULL[from.m - 1]}, not recorded` : '* not recorded yet')
 const PROBLEM = { unreadable: 'Not understood. Check the figure.', unsaved: 'It could not be saved. Close the sheet and try again.' }
 
 // One line on the summary card, in either view: what the accounts held on the
@@ -17,7 +20,7 @@ export function AccountsLine({ accounts, rel, onOpen }) {
   const ask = n > 0 && rel <= 0   // a month that has not begun has nothing to record yet
   return (
     <button onClick={onOpen}
-      className={`mt-2 flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left ${ask ? 'bg-amber-400/10' : 'bg-slate-800/60'}`}>
+      className={`mt-2 flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left ${ask ? 'bg-amber-400/10' : 'bg-slate-800/60'}`}>
       {/* It sits under After bills, which may leave savings out: this total says it has them in. */}
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-sm text-slate-300">
         <span className="whitespace-nowrap">🏦 Accounts <b className="font-mono text-slate-100">{fmtSigned(accounts.total)}{n ? '*' : ''}</b></span>
@@ -36,7 +39,7 @@ export function AccountsLine({ accounts, rel, onOpen }) {
 // never waits for the server. `note` is the carried-forward warning, shown
 // while any figure is still carried forward.
 export function BalancesSheet({ open, onClose, accounts, y, m, note }) {
-  const { templates, saveBalances } = useData()
+  const { templates, instances, saveBalances } = useData()
   const [vals, setVals] = useState({})
   const [problems, setProblems] = useState({})
   const refs = useRef([])
@@ -48,7 +51,6 @@ export function BalancesSheet({ open, onClose, accounts, y, m, note }) {
 
   const kinds = useMemo(() => new Map(templates.map((t) => [t.key, accountKindOf(t)])), [templates])
   const isSavings = (i) => (kinds.get(i.templateKey) || accountKindOf({ name: i.name })) === 'savings'
-  const prev = addMonths(y, m, -1)
   const figure = (i) => parseAmount(vals[i.id]) ?? (Number(i.amount) || 0)
   const total = sumCents(accounts.rows.map(figure))
   const savings = accounts.rows.filter(isSavings)
@@ -81,7 +83,7 @@ export function BalancesSheet({ open, onClose, accounts, y, m, note }) {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-bold text-slate-200">{shortName(i.name)}</span>
                 <span className={`block text-[11px] ${i.estimated ? 'text-amber-400/90' : 'text-emerald-400/80'}`}>
-                  {i.estimated ? `* carried from ${MONTHS_FULL[prev.m - 1]}, not recorded` : '✓ recorded'}
+                  {i.estimated ? notRecorded(carriedFrom(i, instances)) : '✓ recorded'}
                   {isSavings(i) && <span className="text-slate-500"> · savings</span>}
                 </span>
               </span>

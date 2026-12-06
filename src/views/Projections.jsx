@@ -4,6 +4,7 @@ import {
   CartesianGrid, ReferenceDot, ReferenceLine,
 } from 'recharts'
 import { useData } from '../lib/DataContext'
+import { newAccountFields } from '../lib/balances'
 import { useToday } from '../lib/useToday'
 import { MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
 import { fmt, fmtSigned, isNegative, dollars, parseAmount, amountProblem } from '../lib/money'
@@ -165,10 +166,7 @@ function Setup({ p, addTemplate, onNavigate, templates }) {
       title: 'No savings account yet',
       body: 'Projections measures every mission against a savings balance you record each month, the same way you record the checking balances.',
       action: 'Create savings account',
-      run: () => addTemplate({
-        name: 'SAVINGS BALANCE', category: 'Balance', type: 'Balance',
-        accountKind: 'savings', frequency: 'monthly', dueDay: 1, amount: 0,
-      }),
+      run: () => addTemplate(newAccountFields('SAVINGS BALANCE', 'savings')),
     })
   } else if (p.savings == null) {
     missing.push({

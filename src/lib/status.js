@@ -100,9 +100,13 @@ export const STATUS_STYLE = {
 //
 //   settings/categories = { groups: [{ name, emoji, rental }, ...] }   in display order
 //
-// A group listed there is used as written. A property that is not listed still
-// gets a group of its own: default icon, and its own "Rental property" toggle
-// decides whether it counts as a rental.
+// A group listed there keeps its place in the order and its icon. Whether it
+// counts as a rental is the property's own "Rental property" toggle wherever the
+// property's record holds one (isRental true or false); the stored flag decides
+// only for a group with no property record, or whose record holds no toggle (a
+// rental that was sold and removed still counts its history as rental). A
+// property that is not listed still gets a group of its own: default icon, and
+// its own toggle.
 const HEAD_CATEGORIES = ['Balance', 'Income', 'Transfer']
 const TAIL_CATEGORIES = ['Large Purchase', 'Subscription', 'Credit Card', 'Bill']
 const BASE_EMOJI = {
@@ -110,6 +114,32 @@ const BASE_EMOJI = {
   'Large Purchase': '💸', Subscription: '📺', 'Credit Card': '💳', Bill: '🧾',
 }
 export const DEFAULT_GROUP_EMOJI = '🏠'
+
+// The app's own categories, which a new category may not take in any spelling
+// ("bill" next to "Bill" would split one category in two): the one meant, or null.
+export const reservedCategory = (name) => {
+  const n = String(name ?? '').trim().toLowerCase()
+  return [...HEAD_CATEGORIES, ...TAIL_CATEGORIES].find((c) => c.toLowerCase() === n) ?? null
+}
+
+/**
+ * A category typed into the bill sheet ("+ New category…"): the name to file
+ * the bill under, or why it cannot be made. A category is only the name on the
+ * bill; nothing else is stored. `listed` are the categories the list offers.
+ *   blank     nothing typed
+ *   balance   Balance is kept for bank and savings accounts
+ *   listed    already a category (one of the app's own, or one in the list,
+ *             in any spelling): `existing` is the one to pick
+ */
+export function newCategory(raw, listed) {
+  const name = String(raw ?? '').trim().replace(/\s+/g, ' ')
+  if (!name) return { problem: 'blank' }
+  const reserved = reservedCategory(name)
+  if (reserved === 'Balance') return { problem: 'balance' }
+  const existing = reserved ?? listed.find((x) => x.toLowerCase() === name.toLowerCase())
+  if (existing) return { problem: 'listed', existing }
+  return { name }
+}
 
 /** Pure: the household's groups, in order, from the two places they are stored. */
 export function resolveGroups({ properties = [], config = null } = {}) {
@@ -124,7 +154,9 @@ export function resolveGroups({ properties = [], config = null } = {}) {
   }
   for (const g of Array.isArray(config?.groups) ? config.groups : []) {
     const prop = byName.get(g?.name)
-    add(g?.name, g?.emoji, typeof g?.rental === 'boolean' ? g.rental : prop ? prop.isRental !== false : true)
+    const rental = typeof prop?.isRental === 'boolean' ? prop.isRental
+      : typeof g?.rental === 'boolean' ? g.rental : true
+    add(g?.name, g?.emoji, rental)
   }
   for (const p of byName.values()) add(p.name, p.emoji, p.isRental !== false)
   return out

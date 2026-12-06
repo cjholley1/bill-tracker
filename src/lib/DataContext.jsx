@@ -12,10 +12,11 @@ import { withCards } from './paidWith'
 import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
 import { writeSlots, refusedByServer } from './offerWrite'
 import { saveBalancesWith } from './balances'
-import { signed, storedAmount, templateChanges, dormantRemovable, autopayDue, oneOffRow, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
+import { signed, newTemplateDoc, billKeyOf, templateChanges, dormantRemovable, autopayDue, oneOffRow, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
 import { payAheadPlan } from './payAhead'
 import { newRow, planMonthWrites, fillPartialRows, overlayRows, plannedIds, fillKey, opsToSend, rowIdFields, isPartialRow, viewConfirmed, VIEW_FOR } from './materialize'
 import { planBillRows, billChangeRemovesRows, rowsFromRecord, pendingBillRows } from './billRows'
+import { planNewProperty, undoOfAddBlocked } from './properties'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -262,6 +263,7 @@ export function DataProvider({ children }) {
   // ~200 ms while the query already said it was current.)
   const synced = viewConfirmed(meta, VIEW_FOR.rows)
   const missionsSynced = viewConfirmed(meta, VIEW_FOR.missions)
+  const propertiesSynced = viewConfirmed(meta, VIEW_FOR.newProperty)
   const autoMarkSynced = viewConfirmed(meta, VIEW_FOR.autoMark)
   // Changes this device holds that the server has not acknowledged: commits of
   // this session, and anything the SDK replays from an earlier one.
@@ -290,8 +292,8 @@ export function DataProvider({ children }) {
     return m
   }, [stored])
   // The newest view, for writes decided later (an Undo tapped after other changes).
-  const latest = useRef({ byId, stored })
-  latest.current = { byId, stored }
+  const latest = useRef({ byId, stored, templates, properties })
+  latest.current = { byId, stored, templates, properties }
 
   const templateFor = useCallback(
     (key) => (templates || []).find((t) => t.key === key) || null, [templates])
@@ -897,15 +899,10 @@ export function DataProvider({ children }) {
 
   const addTemplate = useCallback((fields) => {
     clearUndo()
-    let key = fields.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 56)
+    let key = billKeyOf(fields.name)
     if (templates.some((t) => t.key === key)) key = `${key}-${Math.floor(Math.random() * 1e4)}`
-    const maxSort = Math.max(0, ...templates.map((t) => t.sortOrder ?? 0))
-    const type = fields.type || 'Expense'
-    send(`Added ${fields.name}`, [(b) => b.set(doc(db, 'templates', key), {
-      key, active: true, autopay: false, notes: '', dueLabel: '', dueDay: null,
-      frequency: 'monthly', nextDue: null, anchorDate: null, dueDay2: null,
-      sortOrder: maxSort + 1, ...fields, amount: storedAmount(type, fields.amount ?? 0),
-    })])
+    const data = newTemplateDoc(key, fields, templates)
+    send(`Added ${fields.name}`, [(b) => b.set(doc(db, 'templates', key), data)])
     return key
   }, [templates, clearUndo, send])
 
@@ -957,6 +954,53 @@ export function DataProvider({ children }) {
     clearUndo()
     send(`Saved property ${fields.name || id}`, [(b) => b.set(doc(db, 'properties', id), fields, { merge: true })])
   }, [clearUndo, send])
+  // A new property (lib/properties planNewProperty): its record and, for a
+  // rental with a rent, its rent bill and that bill's row for this month, in one
+  // batch. Its ids are picked from this phone's copy of the properties, bills
+  // and rows, and a set at an id another device used would replace that
+  // document, so it is only added from a copy the server has confirmed
+  // (VIEW_FOR.newProperty); otherwise nothing is written and the sheet says it
+  // needs a connection. Undo removes what the add made, in one batch, only
+  // while each document is still as made (undoOfAddBlocked); otherwise it
+  // changes nothing and says why. Returns the problems, or null once handed over.
+  const addProperty = useCallback((form) => {
+    const plan = planNewProperty(form, { properties, templates, stored, today: todayParts() })
+    if (plan.problems) return plan.problems
+    if (!propertiesSynced) return { connection: 'unconfirmed' }
+    const { property, bill, row } = plan
+    const label = `Added ${property.data.name}`   // short enough for the Undo bar at 360 px
+    const ops = [(b) => b.set(doc(db, 'properties', property.id), property.data)]
+    if (bill) ops.push((b) => b.set(doc(db, 'templates', bill.key), bill.data))
+    if (row) ops.push((b) => b.set(doc(db, 'instances', row.id), row.data))
+    const token = takeToken()
+    send(label, ops, () => retireUndo(token))
+    offer(label, () => {
+      const why = undoOfAddBlocked(plan, latest.current)
+      if (why) { notify(`Not undone: ${label}. ${why} Nothing was removed.`); return }
+      send(undoLabel(label), [
+        (b) => b.delete(doc(db, 'properties', property.id)),
+        ...(bill ? [(b) => b.delete(doc(db, 'templates', bill.key))] : []),
+        ...(row ? [(b) => b.delete(doc(db, 'instances', row.id))] : []),
+      ])
+    }, token)
+    return null
+  }, [properties, templates, stored, propertiesSynced, send, offer, retireUndo, notify])
+
+  // Marks property p sold from month `soldAt` ({ year, month }), or not sold
+  // (null), with Undo. `fields` are the sheet's other changes, saved with it
+  // (propertyChanges), so a figure typed before the tap is not lost; Undo puts
+  // every field it wrote back as it was (one the record never had is removed).
+  const markPropertySold = useCallback((p, soldAt, fields = {}) => {
+    const patch = { ...fields, soldAt: soldAt ? { year: soldAt.year, month: soldAt.month } : deleteField() }
+    // Short enough for the Undo bar at 360 px; the month is on the Sold card.
+    const label = soldAt ? `Marked sold: ${p.name}` : `Not sold: ${p.name}`
+    const back = restoreOf(p, Object.keys(patch))
+    const ref = doc(db, 'properties', p.id)
+    const token = takeToken()
+    send(label, [(b) => b.update(ref, patch)], () => retireUndo(token))
+    offer(label, () => send(undoLabel(label), [(b) => b.update(ref, back)]), token)
+  }, [send, offer, retireUndo])
+
   // `label` says what a refusal was not saving (the Spending Plan names the
   // envelope and figure); `onRefused` lets the screen drop what it was showing
   // ahead of the stored plan.
@@ -1056,7 +1100,7 @@ export function DataProvider({ children }) {
     missions: missions || [], plan, prefs, templateFor, needsReview, categorySignature,
     notice, dismissNotice, retireUndo: retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
-    setDormant, saveProperty, savePlan, savePlanUndoable, savePrefs, deleteInstance, signOut,
+    setDormant, saveProperty, addProperty, markPropertySold, savePlan, savePlanUndoable, savePrefs, deleteInstance, signOut,
     addMission, saveMission, deleteMission, effectiveAmount, contributionKeys,
     undoAction, clearUndo, unsent, planned, viewConfirmed: synced,
     saveBalances, payAhead,
@@ -1064,7 +1108,7 @@ export function DataProvider({ children }) {
     notice, dismissNotice, retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     addOneOff,
-    setDormant, saveProperty, savePlan, savePlanUndoable, savePrefs, deleteInstance, templateFor, needsReview, addMission, saveMission, deleteMission,
+    setDormant, saveProperty, addProperty, markPropertySold, savePlan, savePlanUndoable, savePrefs, deleteInstance, templateFor, needsReview, addMission, saveMission, deleteMission,
     undoAction, clearUndo, unsent, planned, synced,
     saveBalances, payAhead])
 

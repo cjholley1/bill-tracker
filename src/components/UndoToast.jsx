@@ -8,13 +8,14 @@ const BUSY_MS = 5000   // give up waiting on a write that never acks
 const EXIT_MS = 200    // slide-out, matches the transition below
 
 export function UndoToast() {
-  const { undoAction, clearUndo } = useData()
+  const { undoAction, clearUndo, notice } = useData()
   // Local mirror of the action: the bar has to outlive clearUndo() so the
   // "Undone" confirmation has something to render.
   const [item, setItem] = useState(null)
   const [phase, setPhase] = useState('idle') // idle | busy | done | error
   const [visible, setVisible] = useState(false)
   const [bar, setBar] = useState({ w: '100%', ms: 0 })
+  const [ranAt, setRanAt] = useState(0) // when Undo was last tapped on this action
   const exitTimer = useRef(null)
   const gen = useRef(0)
 
@@ -34,6 +35,7 @@ export function UndoToast() {
     gen.current++
     setItem(undoAction)
     setPhase('idle')
+    setRanAt(0)
   }, [undoAction])
 
   // Another write retired the action while the bar was up and idle (or showing
@@ -79,12 +81,19 @@ export function UndoToast() {
     }
   }, [item, phase, dismiss])
 
+  // A notice put up since Undo was tapped says what really happened: the Undo
+  // was blocked (nothing removed), or its write failed or was refused. The bar
+  // then says neither "Undoing…" nor "✓ Undone"; it goes at once, no slide-out.
+  const overruled = !!item && ranAt > 0 && (phase === 'busy' || phase === 'done') && notice != null && notice.at >= ranAt
+  useEffect(() => { if (overruled) dismiss() }, [overruled, dismiss])
+
   useEffect(() => () => clearTimeout(exitTimer.current), [])
 
   const run = async () => {
     if (!item || phase === 'busy' || phase === 'done') return
     const target = item
     const myGen = gen.current
+    setRanAt(Date.now())
     setPhase('busy')
     try {
       await target.undo()
@@ -98,7 +107,7 @@ export function UndoToast() {
     }
   }
 
-  if (!item) return null
+  if (!item || overruled) return null
 
   const message =
     phase === 'busy' ? 'Undoing…' :

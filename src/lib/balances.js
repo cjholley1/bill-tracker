@@ -6,6 +6,17 @@ import { restoreFields } from './offerWrite'
 // "Balances on the 1st" sheet.
 
 /**
+ * A new bank or savings account, as a bill: the one shape every place that
+ * makes an account writes (Projections' one-click savings account, and the
+ * Account type in Bills & Income), filed under Balance. `kind` is 'checking'
+ * or 'savings'.
+ */
+export const newAccountFields = (name, kind) => ({
+  name, category: 'Balance', type: 'Balance',
+  accountKind: kind, frequency: 'monthly', dueDay: 1, amount: 0,
+})
+
+/**
  * The month's balance rows, what they add up to, and how many are carried
  * forward. They come in the order the Grouped view's balances card shows them:
  * the month's own order, by due day (balances have none, so as they are).
@@ -17,6 +28,17 @@ export function accountsOf(rows) {
     total: sumCents(list.map((i) => Number(i.amount) || 0)),   // every account, savings included
     toRecord: list.filter((i) => i.estimated).length,
   }
+}
+
+/**
+ * What a balance row that is not recorded says it was carried from: the month
+ * before, when that month holds a row of the same account. Null when nothing
+ * was carried (a brand-new account's first month, or a gap): the sheet then
+ * says "not recorded yet" rather than name a month the figure did not come from.
+ */
+export function carriedFrom(row, rows) {
+  const prev = row.month === 1 ? { y: row.year - 1, m: 12 } : { y: row.year, m: row.month - 1 }
+  return rows.some((r) => r.templateKey === row.templateKey && r.year === prev.y && r.month === prev.m) ? prev : null
 }
 
 /**

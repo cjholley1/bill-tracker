@@ -248,12 +248,14 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
         const isProp = GROUP_CATEGORIES.includes(cat)
         return (
           <div key={cat} className="mt-5">
-            <div className="mb-2 flex items-baseline justify-between px-1">
-              <div className="text-sm font-black uppercase tracking-wide text-slate-300">
+            <div className="mb-2 flex items-baseline justify-between gap-3 px-1">
+              {/* A group is named by a category or property a person typed: a
+                  long unbroken name wraps rather than widening the page. */}
+              <div className="min-w-0 text-sm font-black uppercase tracking-wide text-slate-300 [overflow-wrap:anywhere]">
                 {CATEGORY_EMOJI[cat] || '📁'} {cat}
               </div>
               {isProp && (
-                <div className={`font-mono text-xs font-bold ${isNegative(sub.net) ? 'text-red-400' : 'text-emerald-400'}`}>
+                <div className={`shrink-0 font-mono text-xs font-bold ${isNegative(sub.net) ? 'text-red-400' : 'text-emerald-400'}`}>
                   {fmtSigned(sub.net)}/mo
                 </div>
               )}

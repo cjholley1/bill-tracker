@@ -3,17 +3,31 @@ import { useData } from '../lib/DataContext'
 import { ordinalDay, MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
 import { useToday } from '../lib/useToday'
 import { fmt, parseAmount, amountProblem, amountText } from '../lib/money'
-import { CATEGORY_ORDER, CATEGORY_EMOJI } from '../lib/status'
+import { CATEGORY_ORDER, CATEGORY_EMOJI, newCategory } from '../lib/status'
 import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO, twiceMonthlyProblem } from '../lib/frequency'
 import { accountKindOf, currentValueUse, overrideMonthly } from '../lib/projections'
-import { signedAsTyped } from '../lib/writeGuards'
+import { signedAsTyped, billKeyOf } from '../lib/writeGuards'
 import {
   paidWithOf, paidWithValue, cardChoices, canGoOnCard, isCard, sinceChoices, lapseText, LAPSE_TAG,
   lastCardMonths, dormantText, dormantCardText, marksOf, onCardIn, sinceReadable, cardPaidIn,
 } from '../lib/paidWith'
-import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from '../components/ui'
+import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor, inputCls } from '../components/ui'
+import { filterWords, billMatches, filterSummary } from '../lib/billFilter'
 import { directionOf, storedTransfer, isMarkedContribution } from '../lib/savings'
+import { newAccountFields } from '../lib/balances'
 import { SavingsDirection } from '../components/SavingsDirection'
+
+// The Category list's last choice: it asks for a name, and the bill is filed
+// under it. Never stored: save() puts the typed name in its place.
+const NEW_CATEGORY = '+ New category…'
+const CATEGORY_PROBLEM = {
+  blank: () => 'Type a name for the new category.',
+  balance: () => 'Balance is kept for bank and savings accounts.',
+  listed: (c) => `“${c.existing}” is already in the list. Pick it there.`,
+}
+
+// The New sheet's Type for a bank or savings account (stored as type Balance).
+const ACCOUNT = 'Account'
 
 // What the sheet says under the current value when the forecast does not use it.
 const VALUE_UNUSED = {
@@ -40,8 +54,13 @@ export function Templates({ editKey, onClearEditKey }) {
   // Each mark read as the money reads it (lib/paidWith.js marksOf), so the tag
   // says what this month counts.
   const marks = useMemo(() => marksOf(templates, instances), [templates, instances])
-  const active = templates.filter((t) => t.active)
-  const dormant = templates.filter((t) => !t.active)
+  // The filter box: what is typed stays on this screen only, never stored.
+  const [query, setQuery] = useState('')
+  const words = filterWords(query)
+  const shown = words.length ? templates.filter((t) => billMatches(t, words)) : templates
+  const active = shown.filter((t) => t.active)
+  const dormant = shown.filter((t) => !t.active)
+  const summary = filterSummary(query, shown.length, templates.length)
 
   const groups = useMemo(() => {
     const map = new Map()
@@ -59,15 +78,17 @@ export function Templates({ editKey, onClearEditKey }) {
     <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-extrabold text-slate-100">🧾 Bills & Income</h1>
-        <Btn onClick={() => setAdding(true)} className="!py-2">+ New</Btn>
+        <Btn onClick={() => setAdding(true)} className="!py-2 min-h-11">+ New</Btn>
       </div>
+      <FilterBox query={query} onChange={setQuery} />
+      {summary && <p role="status" className="mt-1.5 px-1 text-xs font-bold text-slate-400 [overflow-wrap:anywhere]">{summary}</p>}
       <p className="mt-1 text-sm text-slate-500">
         The recurring list. Change something here and every unpaid future month follows.
       </p>
 
       {groups.map(([cat, list]) => (
         <div key={cat} className="mt-5">
-          <div className="mb-2 px-1 text-sm font-black uppercase tracking-wide text-slate-300">
+          <div className="mb-2 px-1 text-sm font-black uppercase tracking-wide text-slate-300 [overflow-wrap:anywhere]">
             {CATEGORY_EMOJI[cat] || '📁'} {cat}
           </div>
           <Card className="divide-y divide-slate-800">
@@ -78,11 +99,16 @@ export function Templates({ editKey, onClearEditKey }) {
 
       {dormant.length > 0 && (
         <div className="mt-6">
-          <button onClick={() => setShowDormant(!showDormant)}
-            className="px-1 text-xs font-black uppercase tracking-widest text-slate-500">
-            😴 Dormant ({dormant.length}) {showDormant ? '▾' : '▸'}
-          </button>
-          {showDormant && (
+          {/* While filtering, the dormant bills that match are shown, not folded away. */}
+          {words.length ? (
+            <div className="px-1 text-xs font-black uppercase tracking-widest text-slate-500">😴 Dormant ({dormant.length})</div>
+          ) : (
+            <button onClick={() => setShowDormant(!showDormant)}
+              className="px-1 text-xs font-black uppercase tracking-widest text-slate-500">
+              😴 Dormant ({dormant.length}) {showDormant ? '▾' : '▸'}
+            </button>
+          )}
+          {(showDormant || words.length > 0) && (
             <Card className="mt-2 divide-y divide-slate-800">
               {dormant.map((t) => <Row key={t.key} t={t} pw={marks.get(t.key)} today={today} onOpen={setEditing} />)}
             </Card>
@@ -92,6 +118,27 @@ export function Templates({ editKey, onClearEditKey }) {
 
       <TemplateSheet t={external || editing} onClose={() => { setEditing(null); onClearEditKey?.() }} />
       <TemplateSheet isNew open={adding} onClose={() => setAdding(false)} />
+    </div>
+  )
+}
+
+// The filter box under the title. A plain text field styled like every other
+// input (so no second clear mark from the browser, and the same focus ring),
+// with the app's own clear button, 44 px square, while anything is typed.
+function FilterBox({ query, onChange }) {
+  return (
+    <div className="relative mt-3">
+      <input type="text" inputMode="search" enterKeyHint="search" value={query}
+        onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
+        placeholder="Filter by name or category" aria-label="Filter bills by name or category"
+        autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+        className={`${inputCls} ${query ? 'pr-12' : ''}`} />
+      {query && (
+        <button type="button" onClick={() => onChange('')} aria-label="Clear the filter"
+          className="absolute right-0 top-0 flex h-full min-h-11 w-12 items-center justify-center text-lg text-slate-400 active:text-slate-200">
+          ✕
+        </button>
+      )}
     </div>
   )
 }
@@ -222,9 +269,25 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
   const isTransfer = form.type === 'Transfer'
   const allowNegative = signedAsTyped(form.type) && !isTransfer
 
+  // A new bank or savings account: only a name and its kind are asked, and it
+  // is written in the one shape every account is made in (newAccountFields).
+  const isAccount = isNew && form.type === ACCOUNT
+
   // Hands the change over and closes; the server's answer is not waited for.
   const save = () => {
+    if (isAccount) {
+      const name = form.name.trim()
+      if (!name) { set('blankName', true); return }
+      if (!billKeyOf(name)) { set('keylessName', true); return }
+      addTemplate(newAccountFields(name, form.accountKind))
+      onClose()
+      return
+    }
     if (twoDayProblem) return
+    // A new bill's key is made from its name (a blank one is "Unnamed").
+    if (isNew && form.name.trim() && !billKeyOf(form.name)) { set('keylessName', true); return }
+    const cat = form.category === NEW_CATEGORY ? newCategory(form.newCategory, categories) : { name: form.category }
+    if (cat.problem) { set('categoryProblem', cat); return }
     // Text an amount field could not read is never saved as 0 or as a shorter
     // number. The field says what is wrong; the sheet stays open.
     if (amountProblem(form.amount, { allowNegative }) || amountProblem(form.currentOverride, { allowNegative: true })) return
@@ -239,7 +302,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
     const valid = (x) => !Number.isNaN(x) && x >= 1 && x <= 31
     const fields = {
       name: form.name.trim() || (t?.name ?? 'Unnamed'),
-      category: form.category,
+      category: cat.name,
       type: form.type,
       amount: amt,
       dueDay: valid(d) ? d : null,
@@ -275,13 +338,67 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
   // schedule, type, usual amount or the One-off toggle before saving.
   const valueUse = currentValueUse({ ...form, amount: parseAmount(String(form.amount)) })
 
+  const nameField = (
+    <Field label="Name">
+      <TextInput value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value, blankName: false, keylessName: false }))}
+        placeholder={isAccount ? 'e.g. SECOND CHECKING' : 'e.g. CAR INSURANCE'}
+        aria-invalid={form.blankName || form.keylessName ? true : undefined} />
+      {form.blankName && <p role="alert" className="mt-1 text-xs font-bold text-red-400">Give the account a name.</p>}
+      {form.keylessName && <p role="alert" className="mt-1 text-xs font-bold text-red-400">Use at least one letter (A to Z) or digit in the name.</p>}
+    </Field>
+  )
+  const typeSelect = (
+    <select value={form.type} onChange={(e) => set('type', e.target.value)}
+      className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
+      {/* An account row stays an account row -- converting one into a bill
+          would orphan every balance ever recorded against it. A new item may
+          be an account, which is asked for apart (isAccount). */}
+      {(isBalance ? ['Balance'] : isNew ? ['Expense', 'Income', 'Transfer', ACCOUNT] : ['Expense', 'Income', 'Transfer'])
+        .map((x) => <option key={x}>{x}</option>)}
+    </select>
+  )
+  const kindField = (
+    <Field label="Account kind" as="div">
+      <div className="flex gap-1 rounded-xl bg-slate-800 p-1">
+        {[['checking', '💳 Checking'], ['savings', '🏦 Savings']].map(([v, label]) => (
+          <button key={v} type="button" onClick={() => set('accountKind', v)}
+            className={`min-h-11 flex-1 rounded-lg py-2.5 text-sm font-bold transition ${
+              form.accountKind === v ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1 text-xs text-slate-500">
+        Projections tracks missions against the savings accounts only.
+      </p>
+    </Field>
+  )
+
+  if (isAccount) {
+    return (
+      <Sheet open={isOpen} onClose={onClose} title="New account">
+        {nameField}
+        <Field label="Type">{typeSelect}</Field>
+        {kindField}
+        <p className="mb-4 text-pretty text-xs text-slate-500">
+          Filed under Balance. Type what it holds each month in Balances on the 1st, on the Month tab;
+          until you do, its first month reads as not recorded.
+        </p>
+        <div className="flex gap-3">
+          <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
+          <Btn className="flex-1" onClick={save}>Create</Btn>
+        </div>
+      </Sheet>
+    )
+  }
+
   return (
     <Sheet open={isOpen} onClose={onClose} title={isNew ? 'New recurring item' : `Edit: ${t.name}`}>
       {!isNew && (
         <div className="mb-4 flex gap-1 rounded-xl bg-slate-800 p-1">
           {[[true, '✅ Live'], [false, '😴 Dormant']].map(([v, label]) => (
             <button key={String(v)} onClick={() => set('active', v)}
-              className={`flex-1 rounded-lg py-2.5 text-sm font-bold transition ${
+              className={`min-h-11 flex-1 rounded-lg py-2.5 text-sm font-bold transition ${
                 form.active === v ? (v ? 'bg-emerald-500 text-slate-950' : 'bg-slate-600 text-slate-100') : 'text-slate-400'}`}>
               {label}
             </button>
@@ -289,26 +406,30 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
         </div>
       )}
 
-      <Field label="Name">
-        <TextInput value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. CAR INSURANCE" />
-      </Field>
+      {nameField}
 
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Type">
-          <select value={form.type} onChange={(e) => set('type', e.target.value)}
-            className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
-            {/* An account row stays an account row -- converting one into a bill
-                would orphan every balance ever recorded against it. */}
-            {(isBalance ? ['Balance'] : ['Expense', 'Income', 'Transfer']).map((x) => <option key={x}>{x}</option>)}
-          </select>
-        </Field>
+        <Field label="Type">{typeSelect}</Field>
         <Field label="Category">
-          <select value={form.category} onChange={(e) => set('category', e.target.value)}
+          <select value={form.category} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value, categoryProblem: null }))}
             className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-3 text-slate-100">
             {categories.map((c) => <option key={c}>{c}</option>)}
+            {/* Once chosen it reads "+ New…": the half-width field cannot show the
+                whole label at 360 px, and the name field below says the rest. */}
+            {!isBalance && <option value={NEW_CATEGORY}>{form.category === NEW_CATEGORY ? '+ New…' : NEW_CATEGORY}</option>}
           </select>
         </Field>
       </div>
+      {form.category === NEW_CATEGORY && (
+        <Field label="New category name">
+          <TextInput value={form.newCategory || ''} autoFocus placeholder="e.g. Kids"
+            onChange={(e) => setForm((f) => ({ ...f, newCategory: e.target.value, categoryProblem: null }))}
+            aria-invalid={form.categoryProblem ? true : undefined} />
+          {form.categoryProblem
+            ? <p role="alert" className="mt-1 text-xs font-bold text-red-400 [overflow-wrap:anywhere]">{CATEGORY_PROBLEM[form.categoryProblem.problem](form.categoryProblem)}</p>
+            : <p className="mt-1 text-xs text-slate-500">The bill is filed under it. It joins the list once saved.</p>}
+        </Field>
+      )}
 
       <Field label="How often">
         <select value={freq} onChange={(e) => set('frequency', e.target.value)}
@@ -393,22 +514,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
         </>
       )}
 
-      {isBalance && (
-        <Field label="Account kind" as="div">
-          <div className="flex gap-1 rounded-xl bg-slate-800 p-1">
-            {[['checking', '💳 Checking'], ['savings', '🏦 Savings']].map(([v, label]) => (
-              <button key={v} type="button" onClick={() => set('accountKind', v)}
-                className={`flex-1 rounded-lg py-2.5 text-sm font-bold transition ${
-                  form.accountKind === v ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
-                {label}
-              </button>
-            ))}
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            Projections tracks missions against the savings accounts only.
-          </p>
-        </Field>
-      )}
+      {isBalance && kindField}
 
       {!isBalance && (
         <>

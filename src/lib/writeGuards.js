@@ -37,6 +37,27 @@ export function storedAmount(type, figure, stored = 0) {
   return (cents(cur) !== 0 ? Math.sign(cur) * Math.abs(n) : signed(type, n)) || 0   // never -0
 }
 
+/**
+ * A new bill's document, as the New sheet writes it (DataContext addTemplate):
+ * the defaults, then the sheet's fields, then the amount by the sign rule. It
+ * sorts after every bill there is.
+ */
+// A bill's key, from its name: lower case, dashes. Empty for a name with no
+// letter (a to z) or digit, which no bill can be stored under: the sheet asks
+// for another name before it closes.
+export const billKeyOf = (name) =>
+  String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '').slice(0, 56)
+
+export function newTemplateDoc(key, fields, templates) {
+  const maxSort = Math.max(0, ...templates.map((t) => t.sortOrder ?? 0))
+  const type = fields.type || 'Expense'
+  return {
+    key, active: true, autopay: false, notes: '', dueLabel: '', dueDay: null,
+    frequency: 'monthly', nextDue: null, anchorDate: null, dueDay2: null,
+    sortOrder: maxSort + 1, ...fields, amount: storedAmount(type, fields.amount ?? 0),
+  }
+}
+
 const FLAGS = ['autopay', 'active', 'episodic']
 
 // Fields an older document may not carry, and the value the app already

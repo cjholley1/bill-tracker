@@ -43,7 +43,11 @@ const referenceRow = (t, y, m, occ, seq, amount, estimated) => ({
 
 // The month-opening code as it stood before this change (DataContext's
 // materializeMonth), with each write recorded instead of sent.
-function referenceMaterialize(y, m, { templates, stored, byId, today, effectiveAmount, paidContribution }) {
+// One change since: a brand-new account's first row (no row of that account in
+// any earlier month) is marked estimated even at $0, so it never reads as a
+// recorded $0 (`newAccountEstimated`; false is the model exactly as it was at
+// 4d89493, which every account with an earlier row still matches).
+function referenceMaterialize(y, m, { templates, stored, byId, today, effectiveAmount, paidContribution }, { newAccountEstimated = true } = {}) {
   const ops = []
   if (cmpMonth(y, m, today.y, today.m) < 0) return ops
   if (y * 12 + m > today.y * 12 + today.m + 18) return ops
@@ -67,6 +71,8 @@ function referenceMaterialize(y, m, { templates, stored, byId, today, effectiveA
             estimated = true
             if (accountKindOf(t) === 'savings') amount += paidContribution(prev.y, prev.m)
           } else if (amount) {
+            estimated = true
+          } else if (newAccountEstimated && !stored.some((r) => r.templateKey === t.key && r.year * 12 + r.month < y * 12 + m)) {
             estimated = true
           }
         }
@@ -523,5 +529,92 @@ describe("opening a month never writes over a document that holds a row's id", (
     const plan = planMonthWrites(2027, 3, ctxOf([moved], [T[0]]))
     expect(plan.ops.filter((o) => o.id === 'elm-street-rent_2027-03')).toEqual([])
     expect(plan.creates).toEqual([])
+  })
+})
+
+describe("a brand-new account's first month reads as not recorded (Q)", () => {
+  const CHECK = T[4], SAVE = T[5]
+  const balanceSet = (ops, key) => ops.find((o) => o.kind === 'set' && o.data.templateKey === key)
+
+  it('its first row is $0 and estimated, checking and savings alike', () => {
+    const { ops } = planMonthWrites(2026, 12, ctxOf([]))
+    for (const t of [CHECK, SAVE]) {
+      const o = balanceSet(ops, t.key)
+      expect(o.data.amount).toBe(0)
+      expect(o.data.estimated).toBe(true)
+    }
+  })
+
+  it('a bill that is not an account is untouched: a $0 expense row is not estimated', () => {
+    const blank = { ...T[0], id: 'blank', key: 'blank', name: 'BLANK', amount: 0 }
+    const { ops } = planMonthWrites(2026, 12, ctxOf([], [blank]))
+    expect(ops[0].data.estimated).toBe(false)
+  })
+
+  it('an account with an earlier row but none last month starts as it did before: a recorded $0', () => {
+    const sept = { id: 'cedar-bank-checking_2026-09', ...newRow(CHECK, 2026, 9, { day: 1 }, 1, 1200, false) }
+    const ctx = ctxOf([sept])
+    const got = balanceSet(planMonthWrites(2026, 12, ctx).ops, CHECK.key)
+    expect(got.data.estimated).toBe(false)
+    expect(strip(planMonthWrites(2026, 12, ctx).ops.filter((o) => o.data?.templateKey === CHECK.key)))
+      .toEqual(referenceMaterialize(2026, 12, ctx, { newAccountEstimated: false }).filter((o) => o.data?.templateKey === CHECK.key))
+  })
+
+  it('a row in a later month does not count as an earlier one', () => {
+    const feb = { id: 'cedar-bank-checking_2027-02', ...newRow(CHECK, 2027, 2, { day: 1 }, 1, 1200, false) }
+    expect(balanceSet(planMonthWrites(2026, 12, ctxOf([feb])).ops, CHECK.key).data.estimated).toBe(true)
+  })
+
+  it('a row of the same month (a second slot) does not count as an earlier one', () => {
+    const same = { id: 'cedar-bank-checking_2026-12_2', templateKey: CHECK.key, year: 2026, month: 12, seq: 2, amount: 5 }
+    expect(balanceSet(planMonthWrites(2026, 12, ctxOf([same])).ops, CHECK.key).data.estimated).toBe(true)
+  })
+
+  it('another account\'s earlier row does not count for this one', () => {
+    const other = { id: 'savings-balance_2026-09', ...newRow(SAVE, 2026, 9, { day: 1 }, 1, 900, false) }
+    expect(balanceSet(planMonthWrites(2026, 12, ctxOf([other])).ops, CHECK.key).data.estimated).toBe(true)
+    expect(balanceSet(planMonthWrites(2026, 12, ctxOf([other])).ops, SAVE.key).data.estimated).toBe(false)
+  })
+
+  it('every account with an earlier row: the same writes as at 4d89493, over mixed states', () => {
+    const months = []
+    for (let k = 0; k <= 19; k++) months.push(addMonths(TODAY.y, TODAY.m, k))
+    const rand = rng(11)
+    let compared = 0
+    for (let round = 0; round < 30; round++) {
+      // Every account has a row in October, so each has an earlier row for every month opened.
+      let stored = [CHECK, SAVE].map((t) => ({ id: instanceId(t.key, 2026, 10), ...newRow(t, 2026, 10, { day: 1 }, 1, round % 3 ? 1500 : 0, false) }))
+      for (const { y, m } of months.slice(0, 6)) stored = apply(stored, planMonthWrites(y, m, ctxOf(stored)).ops)
+      stored = stored.map((r) => {
+        const x = rand()
+        if (x < 0.15) return { ...r, amount: 0 }
+        if (x < 0.25) return { ...r, paid: true, userOverride: true }
+        if (x < 0.35) return null
+        return r
+      }).filter(Boolean)
+      for (const { y, m } of months.slice(0, 8)) {
+        const ctx = ctxOf(stored)
+        expect(strip(planMonthWrites(y, m, ctx).ops)).toEqual(referenceMaterialize(y, m, ctx, { newAccountEstimated: false }))
+        compared++
+      }
+    }
+    expect(compared).toBe(240)
+  })
+
+  it('filling in a partial row of a brand-new account marks it estimated; a typed figure keeps its own mark', () => {
+    const ticked = { id: 'cedar-bank-checking_2026-12', ...rowIdFields({ templateKey: CHECK.key, year: 2026, month: 12, seq: 1 }), notes: 'opened' }
+    expect(fillPartialRows(ctxOf([ticked])).get(ticked.id)).toMatchObject({ amount: 0, estimated: true })
+    const typed = { ...ticked, amount: 400, estimated: false, userOverride: true }
+    const fill = fillPartialRows(ctxOf([typed])).get(typed.id)
+    expect(fill.amount).toBeUndefined()
+    expect(fill.estimated).toBeUndefined()
+  })
+
+  it('its second month is carried and estimated, as it always was', () => {
+    const dec = planMonthWrites(2026, 12, ctxOf([])).ops
+    const stored = apply([], dec)
+    const jan = balanceSet(planMonthWrites(2027, 1, ctxOf(stored)).ops, CHECK.key)
+    expect(jan.data).toMatchObject({ amount: 0, estimated: true })
+    expect(strip(planMonthWrites(2027, 1, ctxOf(stored)).ops)).toEqual(referenceMaterialize(2027, 1, ctxOf(stored), { newAccountEstimated: false }))
   })
 })

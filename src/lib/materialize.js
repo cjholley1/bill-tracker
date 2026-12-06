@@ -48,6 +48,10 @@ export function newSlots(t, y, m, monthRows, hasId, today) {
 // picks up whatever was actually transferred in. Both are presumptions, so they
 // are stamped `estimated` -- a presumed number and a recorded one must never
 // look identical on screen. Typing a real figure clears the stamp.
+// A brand-new account (no row in any earlier month) has no figure anyone typed,
+// so its first row is a presumption even at $0: it reads "not recorded yet"
+// until a balance is typed. An account with any earlier row is judged exactly
+// as before.
 function startingFigure(t, y, m, ctx) {
   const { byId, effectiveAmount, paidContribution } = ctx
   let amount = effectiveAmount(t)
@@ -63,10 +67,16 @@ function startingFigure(t, y, m, ctx) {
       if (accountKindOf(t) === 'savings') amount += paidContribution(prev.y, prev.m)
     } else if (amount) {
       estimated = true   // filled in from the bill's own figure: still a presumption
+    } else if (!hasEarlierRow(ctx.stored, t.key, y, m)) {
+      estimated = true   // a brand-new account: nothing recorded yet
     }
   }
   return { amount, estimated }
 }
+
+// Whether bill `key` has a stored row in any month before y/m.
+export const hasEarlierRow = (stored, key, y, m) =>
+  stored.some((r) => r.templateKey === key && r.year * 12 + r.month < y * 12 + m)
 
 /**
  * Every write opening month y/m calls for, in the order the app has always
@@ -247,9 +257,11 @@ export const isConfirmed = (m) => !!m && m.fromCache === false && m.pending === 
 // What each kind of write is judged from, and so which listeners must be
 // confirmed before it goes: opening a month and the rows a bill edit changes
 // need the rows and the bills; settling missions also needs the missions, and
-// the autopay sweep needs the settings that switch it on.
+// the autopay sweep needs the settings that switch it on. Adding a property
+// picks ids no property, bill or row holds, so it needs all three.
 export const VIEW_FOR = {
   rows: ['instances', 'templates'],
+  newProperty: ['instances', 'templates', 'properties'],
   missions: ['instances', 'templates', 'missions'],
   autoMark: ['instances', 'templates', 'prefs'],
 }

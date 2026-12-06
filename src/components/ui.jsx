@@ -7,14 +7,14 @@ export function Card({ children, className = '' }) {
   return <div className={`rounded-2xl bg-slate-900 border border-slate-800 ${className}`}>{children}</div>
 }
 
-export function Chip({ tone = 'slate', children, onClick }) {
+export function Chip({ tone = 'slate', children, onClick, className = '' }) {
   const tones = {
     red: 'bg-red-500/15 text-red-400', amber: 'bg-amber-400/15 text-amber-300',
     blue: 'bg-sky-400/15 text-sky-300', green: 'bg-emerald-500/15 text-emerald-400',
     slate: 'bg-slate-500/15 text-slate-400',
   }
   return (
-    <span onClick={onClick} className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${tones[tone]}`}>
+    <span onClick={onClick} className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${tones[tone]}${className ? ` ${className}` : ''}`}>
       {children}
     </span>
   )
@@ -64,7 +64,7 @@ export function Sheet({ open, onClose, title, children, dirty = false }) {
         tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && onClose?.()} onInput={() => setTyped(true)}
         className="animate-sheet absolute bottom-0 left-0 right-0 max-h-[88dvh] outline-none overflow-y-auto rounded-t-3xl bg-slate-900 border-t border-slate-700 p-5 pb-[calc(20px+env(safe-area-inset-bottom))]">
         <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-slate-700" />
-        {title && <h2 className="mb-4 text-lg font-bold text-slate-100">{title}</h2>}
+        {title && <h2 className="mb-4 text-lg font-bold text-slate-100 [overflow-wrap:anywhere]">{title}</h2>}
         {children}
       </div>
     </div>
@@ -102,7 +102,7 @@ export function TextInput(props) {
 
 export function Toggle({ checked, onChange, label }) {
   return (
-    <button type="button" role="switch" aria-checked={!!checked} onClick={() => onChange(!checked)} className="flex w-full items-center justify-between py-1">
+    <button type="button" role="switch" aria-checked={!!checked} onClick={() => onChange(!checked)} className="flex min-h-11 w-full items-center justify-between py-1">
       <span className="text-slate-200">{label}</span>
       <span className={`relative h-7 w-12 rounded-full transition ${checked ? 'bg-emerald-500' : 'bg-slate-700'}`}>
         <span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-all ${checked ? 'left-6' : 'left-1'}`} />
@@ -151,8 +151,9 @@ const AMOUNT_PROBLEM = {
 // Amount input that also takes math ("=1200/12", "100+20"). It hands the text
 // to onCommit on blur only when the text was changed, so tapping in and out
 // commits nothing. Text it cannot read stays in the field and is flagged; the
-// worked-out figure of a sum is shown under it.
-export function AmountEditor({ value, onCommit, className = '', allowNegative = false }) {
+// worked-out figure of a sum is shown under it. `onType` hears the text as it
+// is typed (a warning shown before saving); nothing is committed by it.
+export function AmountEditor({ value, onCommit, onType, className = '', allowNegative = false }) {
   const seed = String(value ?? '')
   const [raw, setRaw] = useState(seed)
   useEffect(() => setRaw(seed), [seed])
@@ -165,7 +166,7 @@ export function AmountEditor({ value, onCommit, className = '', allowNegative = 
         value={raw}
         inputMode="decimal"
         aria-invalid={problem ? true : undefined}
-        onChange={(e) => setRaw(e.target.value)}
+        onChange={(e) => { setRaw(e.target.value); onType?.(e.target.value) }}
         onBlur={() => { if (raw !== seed) onCommit(raw) }}
         onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
         className={`${inputCls} text-right font-mono ${problem ? '!border-red-500' : ''} ${className}`}
