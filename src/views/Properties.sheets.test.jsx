@@ -230,3 +230,8 @@ describe('the sheet takes no input of its own when only opened', () => {
     for (const f of ['saveProperty', 'markPropertySold', 'addProperty', 'setDormant']) expect(ctx.current[f]).not.toHaveBeenCalled()
   })
 })
+
+// Sheets keep unsaved typing aside between openings (lib/drafts.js): each test starts with none.
+import { beforeEach as startEach } from 'vitest'
+import { _clearDrafts } from '../lib/drafts.js'
+startEach(() => _clearDrafts())

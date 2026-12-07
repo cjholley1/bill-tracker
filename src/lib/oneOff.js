@@ -46,6 +46,7 @@ export const ONE_OFF_PROBLEMS = {
   amount: 'Type an amount.',
   zero: 'Type an amount above zero.',
   unreadable: 'Not understood. Check the figure.',
+  cents: 'Cents go to two places. Check the figure.',
   day: (max) => `A day from 1 to ${max}, or leave it blank.`,
   group: 'Pick a group.',
 }
@@ -65,7 +66,7 @@ export function planOneOff(form, { y, m }) {
   const bad = amountProblem(raw)     // a minus is refused: the kind says which way it goes
   const amt = bad ? null : parseAmount(raw)
   if (raw.trim() === '') problems.amount = ONE_OFF_PROBLEMS.amount
-  else if (bad) problems.amount = bad === 'negative' ? 'Type it without a minus sign: pick Refund instead.' : ONE_OFF_PROBLEMS.unreadable
+  else if (bad) problems.amount = bad === 'negative' ? 'Type it without a minus sign: pick Refund instead.' : ONE_OFF_PROBLEMS[bad]
   else if (!amt) problems.amount = ONE_OFF_PROBLEMS.zero
 
   const max = daysIn(y, m)

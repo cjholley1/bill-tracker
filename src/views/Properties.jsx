@@ -1,10 +1,13 @@
+import { takeDraft, useKeepDraft } from '../lib/drafts'
+import { DraftBack } from '../components/DraftBack'
 import { useMemo, useRef, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { todayParts } from '../lib/dates'
 import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, propertyStats } from '../lib/calc'
-import { Card, Chip, Sheet, Field, TextInput, Toggle, Btn } from '../components/ui'
+import { Card, Chip, Sheet, SheetFooter, Field, TextInput, Toggle, Btn, SumAnswer } from '../components/ui'
 import { propertyChanges } from '../lib/writeGuards'
+import { formChanged } from '../lib/formChanged'
 import {
   plannedLine, cameInLine, sinceBought, sinceBoughtTile, isSold, soldAtOf, monthName, soldStatsFrom,
   liveBillsOf, saleMonths, NEW_PROPERTY_PROBLEM, negativeCosts, billsFiledUnder, hasRentFigure,
@@ -232,21 +235,29 @@ const saleKey = (s) => `${s.year}-${s.month}`
 function PropertySheet({ p, onClose }) {
   const { saveProperty, markPropertySold } = useData()
   const [form, setForm] = useState(null)
+  const [seedForm, setSeedForm] = useState(null)   // the form as it opened, to tell a change
   const [lastId, setLastId] = useState(null)
+  const [restored, setRestored] = useState(false)
   const done = useRef(false)
   const today = todayParts()
   const id = p?.id || p?.name
   if (p && id !== lastId) {
     setLastId(id)
     done.current = false
-    setForm({
+    const seeded = {
       isRental: !!p.isRental, mortgageHolder: p.mortgageHolder || '', interestRate: p.interestRate ?? '',
       insuranceCarrier: p.insuranceCarrier || '', managementFee: p.managementFee ?? '',
       maintenanceReserve: p.maintenanceReserve ?? '', rentAmount: p.rentAmount ?? '',
       purchasePrice: p.purchasePrice ?? '', estValue: p.estValue ?? '', mortgageBalance: p.mortgageBalance ?? '',
       cashInvested: p.cashInvested ?? '', notes: p.notes || '',
-    })
+    }
+    const { value: d, stale } = takeDraft(`prop:${id}`, seeded)
+    setForm(d ?? seeded)
+    setSeedForm(seeded)
+    setRestored(d ? 'back' : stale ? 'stale' : false)
   }
+  const finish = useKeepDraft(p ? `prop:${id}` : null, !!p && !!form, form, !!form && formChanged(seedForm, form, ['selling', 'sale']), seedForm)
+  const close = () => { finish(); onClose() }
   if (!p && lastId) setLastId(null)
   if (!p || !form) return null
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
@@ -274,7 +285,7 @@ function PropertySheet({ p, onClose }) {
     if (refused) return
     // A property with no record of its own yet is created with its name.
     if (Object.keys(patch).length) saveProperty(id, p.id ? patch : { name: p.name, ...patch })
-    onClose()
+    close()
   }
   // Marking it sold (or not sold) saves the sheet's other changes with it, in
   // one write with one Undo. Once per opening of the sheet.
@@ -284,10 +295,11 @@ function PropertySheet({ p, onClose }) {
     if (refused || done.current) return
     done.current = true
     markPropertySold(p, at, patch)
-    onClose()
+    close()
   }
   return (
-    <Sheet open={!!p} onClose={onClose} title={`Edit ${p.name}`}>
+    <Sheet open={!!p} onClose={onClose} title={`Edit ${p.name}`} dirty={formChanged(seedForm, form, ['selling', 'sale'])}>
+      <DraftBack show={restored} onStartOver={() => { setForm(seedForm); setRestored(false) }} />
       <div className="mb-4 rounded-xl bg-slate-800/60 px-4 py-2">
         <Toggle checked={form.isRental} onChange={(v) => set('isRental', v)} label="Rental property" />
       </div>
@@ -313,10 +325,12 @@ function PropertySheet({ p, onClose }) {
       <Field label="Notes">
         <TextInput value={form.notes} onChange={(e) => set('notes', e.target.value)} />
       </Field>
-      <div className="flex gap-3">
-        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
-        <Btn className="flex-1" onClick={save}>Save</Btn>
-      </div>
+      <SheetFooter more>
+        <div className="flex gap-3">
+          <Btn tone="dark" className="flex-1" onClick={close}>Cancel</Btn>
+          <Btn className="flex-1" onClick={save}>Save</Btn>
+        </div>
+      </SheetFooter>
 
       <div className="mt-6 border-t border-slate-800 pt-4">
         {sold ? (
@@ -359,18 +373,24 @@ function PropertySheet({ p, onClose }) {
 // "+ Add": a name and the rental toggle, and for a rental an optional rent and
 // due day. One write makes the property and, with a rent, its rent bill and this
 // month's row (DataContext addProperty); one Undo removes it all.
+const BLANK_PROPERTY = { name: '', isRental: true, rent: '', dueDay: '' }
 function AddPropertySheet({ open, onClose }) {
   const { addProperty, templates } = useData()
-  const [form, setForm] = useState({ name: '', isRental: true, rent: '', dueDay: '' })
+  const [form, setForm] = useState(BLANK_PROPERTY)
   const [problems, setProblems] = useState({})
   const added = useRef(false)
   const [wasOpen, setWasOpen] = useState(false)
+  const [restored, setRestored] = useState(false)
   if (open && !wasOpen) {
     setWasOpen(true)
-    setForm({ name: '', isRental: true, rent: '', dueDay: '' })
+    const { value: d, stale } = takeDraft('prop:new', null)
+    setForm(d ?? BLANK_PROPERTY)
+    setRestored(d ? 'back' : stale ? 'stale' : false)
     setProblems({})
     added.current = false
   }
+  const finish = useKeepDraft('prop:new', !!open, form, formChanged(BLANK_PROPERTY, form))
+  const close = () => { finish(); onClose() }
   if (!open && wasOpen) setWasOpen(false)
   if (!open) return null
   const set = (k, v) => { setForm((f) => ({ ...f, [k]: v })); setProblems((p) => ({ ...p, [k]: undefined, connection: undefined })) }
@@ -382,13 +402,14 @@ function AddPropertySheet({ open, onClose }) {
     const bad = addProperty(form)
     if (bad) { setProblems(bad); return }
     added.current = true
-    onClose()
+    close()
   }
   const say = (k) => problems[k] && (
     <p role="alert" className="mt-1 text-xs font-bold text-red-400">{NEW_PROPERTY_PROBLEM[k][problems[k]]}</p>
   )
   return (
-    <Sheet open={open} onClose={onClose} title="New property">
+    <Sheet open={open} onClose={onClose} title="New property" dirty={formChanged(BLANK_PROPERTY, form)}>
+      <DraftBack show={restored} onStartOver={() => { setForm(BLANK_PROPERTY); setRestored(false) }} />
       <Field label="Name">
         <TextInput value={form.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. Maple Duplex"
           aria-invalid={problems.name ? true : undefined} />
@@ -402,8 +423,9 @@ function AddPropertySheet({ open, onClose }) {
         <>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Rent /mo (optional)">
-              <TextInput inputMode="decimal" value={form.rent} onChange={(e) => set('rent', e.target.value)} placeholder="—"
+              <TextInput inputMode="decimal" data-sum="" value={form.rent} onChange={(e) => set('rent', e.target.value)} placeholder="—"
                 aria-invalid={problems.rent ? true : undefined} />
+              <SumAnswer text={form.rent} />
               {say('rent')}
             </Field>
             {form.rent.trim() !== '' && (
@@ -421,10 +443,12 @@ function AddPropertySheet({ open, onClose }) {
       )}
       {/* Space under it, as under every field, so it does not sit against the buttons. */}
       {problems.connection && <div className="mb-4">{say('connection')}</div>}
-      <div className="flex gap-3">
-        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
-        <Btn className="flex-1" onClick={create}>Add</Btn>
-      </div>
+      <SheetFooter>
+        <div className="flex gap-3">
+          <Btn tone="dark" className="flex-1" onClick={close}>Cancel</Btn>
+          <Btn className="flex-1" onClick={create}>Add</Btn>
+        </div>
+      </SheetFooter>
     </Sheet>
   )
 }

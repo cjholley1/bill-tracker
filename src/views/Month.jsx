@@ -124,13 +124,13 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
         <AccountsLine accounts={accounts} rel={rel} onOpen={() => setBalancesOpen(true)} />
       </SummaryCard>
       <BalancesSheet open={balancesOpen} onClose={() => setBalancesOpen(false)} accounts={accounts} y={y} m={m}
-        note={<EstimateNote y={y} m={m} fix="Check each against the bank, then Save." />} />
+        note={<EstimateNote y={y} m={m} fix="Check each against the bank: tick the ones that match, type the ones that differ, then Save." />} />
 
       {view === 'sequential'
         ? <MonthTriage list={monthList} y={y} m={m} today={today} isCurrent={isCurrent} rel={rel} contributionKeys={contributionKeys}
             setPaid={setPaid} onOpen={setEditing} />
         : <Grouped list={monthList} y={y} m={m} today={today}
-            setPaid={setPaid} onOpen={setEditing} updateInstance={updateInstance} />}
+            setPaid={setPaid} onOpen={setEditing} updateInstance={updateInstance} onBalances={() => setBalancesOpen(true)} />}
 
       {notDue.length > 0 && (
         <div className="mt-5">
@@ -185,7 +185,7 @@ function EstimateNote({ y, m, fix = 'Type the real figure to fix it.' }) {
 }
 
 // ------------------------------------------------------------------- grouped
-function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
+function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance, onBalances }) {
   const groups = useMemo(() => {
     const map = new Map()
     for (const i of list) {
@@ -232,7 +232,12 @@ function Grouped({ list, y, m, today, setPaid, onOpen, updateInstance }) {
                     </div>
                   </div>
                 ))}
-                {rows.some((i) => i.estimated) && <EstimateNote y={y} m={m} />}
+                {rows.some((i) => i.estimated) && <EstimateNote y={y} m={m} fix="Type the real figure here, or tick the ones that match the bank in the balances sheet." />}
+                {rows.some((i) => i.estimated) && (
+                  <button type="button" onClick={onBalances} className="-mt-1 min-h-11 text-left text-[11px] font-bold text-amber-300">
+                    Open Balances on the 1st ›
+                  </button>
+                )}
                 <div className="flex items-center justify-between border-t border-slate-800 pt-2 text-sm font-bold">
                   <span className="text-slate-400">Total, savings included</span>
                   {(() => {

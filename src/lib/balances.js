@@ -48,14 +48,16 @@ export function carriedFrom(row, rows) {
  *     (planInstanceEdit): the amount, estimated false, and the override flag;
  *   - a figure left as it was, on a row still marked carried forward, is
  *     confirmed: estimated false, and the override flag (a person decided this
- *     figure, so no later bill edit or fill-in may replace it);
+ *     figure, so no later bill edit or fill-in may replace it). With
+ *     `confirmed` (a Set of row ids) only the rows in it are; the rest stay
+ *     carried forward and nothing is written for them;
  *   - a figure left as it was on a recorded row writes nothing;
  *   - a blank field writes nothing: that account is left exactly as it was;
  *   - text the field cannot read is a problem, and then nothing is written.
  * A negative figure is a figure (an overdrawn account).
  * Returns { problems: { id: 'unreadable' }, writes: [{ id, patch }] }.
  */
-export function planBalancesSave(rows, entries) {
+export function planBalancesSave(rows, entries, { confirmed } = {}) {
   const problems = {}
   const writes = []
   for (const i of rows) {
@@ -64,12 +66,47 @@ export function planBalancesSave(rows, entries) {
     const bad = amountProblem(raw, { allowNegative: true })
     if (bad) { problems[i.id] = bad; continue }
     let patch = planInstanceEdit(i, { amount: parseAmount(raw) })
-    if (!Object.keys(patch).length && i.estimated) {
+    if (!Object.keys(patch).length && i.estimated && (!confirmed || confirmed.has(i.id))) {
       patch = { estimated: false, ...(i.userOverride ? {} : { userOverride: true }) }
     }
     if (Object.keys(patch).length) writes.push({ id: i.id, patch })
   }
   return Object.keys(problems).length ? { problems, writes: [] } : { problems, writes }
+}
+
+/**
+ * The figure one row of the balances sheet counts for in its Total: what Save
+ * would store for it. A readable text with nothing flagged (a minus allowed, an
+ * account can be overdrawn) counts as the figure it comes to; a blank, unreadable
+ * or flagged text counts as the row's stored figure, which Save leaves as it is.
+ */
+export function balanceFigure(row, text) {
+  const t = String(text ?? '')
+  if (t.trim() !== '' && !amountProblem(t, { allowNegative: true })) return parseAmount(t)
+  return Number(row.amount) || 0
+}
+
+/**
+ * What Save will do with one row of the balances sheet, from the text in its
+ * field, the text it opened with and whether its tick is set:
+ *   'typed'    Save records the typed figure. For a carried-forward row that is
+ *              any readable figure typed in place of the opening text, the
+ *              carried figure written another way included: that confirms it,
+ *              as a tick does. For a recorded row, only a different figure.
+ *   'ticked'   a carried-forward row left as it opened, ticked: Save records it.
+ *   'carried'  a carried-forward row Save leaves as it is (untouched, put back
+ *              to its opening text, cleared, or text that cannot be read).
+ *   'recorded' a recorded row Save leaves as it is.
+ */
+export function balanceRowState(row, text, openedText, ticked) {
+  const t = String(text ?? '')
+  const readable = t.trim() !== '' && !amountProblem(t, { allowNegative: true })
+  if (readable && t !== openedText) {
+    if (row.estimated) return 'typed'
+    if (Object.keys(planInstanceEdit(row, { amount: parseAmount(t) })).length) return 'typed'
+  }
+  if (!row.estimated) return 'recorded'
+  return ticked && t === openedText ? 'ticked' : 'carried'
 }
 
 /**

@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-html { background: #0b1220; }
+html { background: #0b1220; scroll-padding-bottom: var(--sum-keys, 0px); }
 body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   -webkit-tap-highlight-color: transparent;

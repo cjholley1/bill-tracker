@@ -1,5 +1,7 @@
+import { takeDraft, useKeepDraft } from '../lib/drafts'
+import { DraftBack } from '../components/DraftBack'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Sheet, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
+import { Sheet, SheetFooter, Field, TextInput, Toggle, Btn, AmountEditor } from './ui'
 import { parseAmount, amountProblem, amountText } from '../lib/money'
 import { MONTHS_FULL, MONTHS, cmpMonth, todayParts, addMonths } from '../lib/dates'
 import { cardHoldsRow } from '../lib/paidWith'
@@ -23,6 +25,10 @@ export function cardRowText(inst, rows, card) {
   return `It is not in this month's Out or Left to pay, because it goes on ${name}. But ${name} has no payment in your bills in ${MONTHS[inst.month - 1]} or ${MONTHS[next.m - 1]}, so neither month's figures count this money.`
 }
 
+// What a kept draft of this row was typed over: if any of it has changed since
+// (paid elsewhere, the amount edited), the draft is not put back (lib/drafts).
+const rowBase = (inst) => [inst.amount ?? null, inst.dueDay ?? null, inst.notes || '', !!inst.paid]
+
 // Edit one month's occurrence of a bill. Amount edits here affect THIS month
 // only. A changed amount, day or paid mark is marked as a user override, so a
 // later template edit can't wipe it; a note alone is not.
@@ -33,6 +39,9 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   const [notes, setNotes] = useState('')
   const [paid, setPaid] = useState(false)
   const [adding, setAdding] = useState(false)
+  // An extra entry was added while this sheet held a change not saved yet: the
+  // sheet stays open (closing it would throw that change away) and says so.
+  const [added, setAdded] = useState(false)
   const [direction, setDirection] = useState('to')
   // The figure as it opened, and as it is being typed (for the warning, before saving).
   const [opened, setOpened] = useState('')
@@ -40,19 +49,34 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   // A transfer's figure is a size and a direction said in words (see lib/savings).
   const words = !!inst && inst.type === 'Transfer' && !inst.isCredit
 
-  useEffect(() => {
-    if (!inst) return
-    setDirection(directionOf(inst.amount) || 'to')
+  // Opened on what was typed here last time and not saved, when there is some (lib/drafts).
+  const [restored, setRestored] = useState(false)
+  const seedRow = (d, stale = false) => {
+    setDirection(d ? d.direction : (directionOf(inst.amount) || 'to'))
     const text = words ? amountText(Math.abs(inst.amount ?? 0))
       : amountText(inst.amount ?? 0, { signed: signedAsTyped(inst.type) && !inst.isCredit })
-    setAmount(text)
+    setAmount(d ? d.amount : text)
     setOpened(text)
     setTyping(null)
-    setDueDay(inst.dueDay ?? '')
-    setNotes(inst.notes || '')
-    setPaid(!!inst.paid)
+    setDueDay(d ? d.dueDay : (inst.dueDay ?? ''))
+    setNotes(d ? d.notes : (inst.notes || ''))
+    setPaid(d ? d.paid : !!inst.paid)
     setAdding(false)
-  }, [inst])
+    setAdded(false)
+    setRestored(d ? 'back' : stale ? 'stale' : false)
+  }
+  useEffect(() => {
+    if (!inst) return
+    const { value, stale } = takeDraft(`row:${inst.id}`, rowBase(inst))
+    seedRow(value, stale)
+  }, [inst]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Anything changed in the sheet and not saved yet: the figure as typed (before
+  // it is left too), the day, the note, the paid mark, a transfer's direction.
+  const unsaved = !!inst && ((typing ?? amount) !== opened || String(dueDay) !== String(inst.dueDay ?? '') ||
+    notes !== (inst.notes || '') || paid !== !!inst.paid || (words && direction !== (directionOf(inst.amount) || 'to')))
+  const finish = useKeepDraft(inst ? `row:${inst.id}` : null, !!inst, { amount: typing ?? amount, dueDay, notes, paid, direction }, unsaved,
+    inst ? rowBase(inst) : null)
+  const close = () => { finish(); onClose() }
 
   // The bill's history, drawn from the rows as they read (lib/billHistory).
   const hist = useMemo(() => (inst ? billHistory(inst, instances ?? []) : null), [inst, instances])
@@ -82,11 +106,12 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
     if (!Number.isNaN(d) && d >= 1 && d <= 31) fields.dueDay = d
     else if (dueDay === '') fields.dueDay = null
     updateInstance(inst, fields)
-    onClose()
+    close()
   }
 
   return (
-    <Sheet open={!!inst} onClose={onClose} title={inst.name} dirty={paid !== !!inst.paid}>
+    <Sheet open={!!inst} onClose={onClose} title={inst.name} dirty={unsaved}>
+      <DraftBack show={restored} onStartOver={() => seedRow(null)} />
       {/* A category is a name someone typed (a property, a new category): a long
           unbroken one wraps inside the sheet rather than running off its edge. */}
       <div className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500 [overflow-wrap:anywhere]">
@@ -119,20 +144,27 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
         <Toggle checked={paid} onChange={setPaid} label={inst.type === 'Income' ? 'Received' : 'Paid'} />
       </div>
 
-      <div className="flex gap-3">
-        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
-        <Btn className="flex-1" onClick={save}>Save</Btn>
-      </div>
+      <SheetFooter more>
+        <div className="flex gap-3">
+          <Btn tone="dark" className="flex-1" onClick={close}>Cancel</Btn>
+          <Btn className="flex-1" onClick={save}>Save</Btn>
+        </div>
+      </SheetFooter>
 
+      {added && !adding && (
+        <p role="status" className="mt-3 rounded-xl bg-slate-800/60 px-4 py-2 text-xs text-slate-300">
+          Extra entry added. Your changes above are not saved yet: Save keeps them, Cancel drops them.
+        </p>
+      )}
       {template && !adding && (
-        <button onClick={() => setAdding(true)} className="mt-2 min-h-11 w-full text-center text-sm font-bold text-sky-400">
+        <button onClick={() => { setAdding(true); setAdded(false) }} className="mt-2 min-h-11 w-full text-center text-sm font-bold text-sky-400">
           {template.type === 'Transfer' ? '+ Add a one-off transfer this month →' : '+ Add an extra charge or credit for this bill →'}
         </button>
       )}
       {adding && template && (
         <AdhocForm
           template={template} y={inst.year} m={inst.month}
-          onDone={() => { setAdding(false); onClose() }}
+          onDone={() => { setAdding(false); if (unsaved) setAdded(true); else close() }}
           onCancel={() => setAdding(false)}
           addAdhoc={addAdhoc}
         />
@@ -148,14 +180,14 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
           links, and it has an Undo (deleteInstance keeps the row for it). */}
       {inst.adhoc && (
         <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
-          onClick={() => { deleteInstance(inst); onClose() }}>
+          onClick={() => { deleteInstance(inst); close() }}>
           Delete this one-off entry
         </Btn>
       )}
 
       {removableLeftover && (
         <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
-          onClick={() => { deleteInstance(inst); onClose() }}>
+          onClick={() => { deleteInstance(inst); close() }}>
           This bill is dormant. Remove this month's entry
         </Btn>
       )}

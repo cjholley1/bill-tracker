@@ -1,8 +1,10 @@
+import { takeDraft, useKeepDraft } from '../lib/drafts'
+import { DraftBack } from '../components/DraftBack'
 import { useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { ordinalDay, MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
 import { useToday } from '../lib/useToday'
-import { fmt, parseAmount, amountProblem, amountText } from '../lib/money'
+import { fmt, parseAmount, amountProblem, amountText, storedText } from '../lib/money'
 import { CATEGORY_ORDER, CATEGORY_EMOJI, newCategory } from '../lib/status'
 import { FREQUENCIES, freqLabel, isIntervalFreq, nextDueAfter, toISO, twiceMonthlyProblem } from '../lib/frequency'
 import { accountKindOf, currentValueUse, overrideMonthly } from '../lib/projections'
@@ -11,10 +13,11 @@ import {
   paidWithOf, paidWithValue, cardChoices, canGoOnCard, isCard, sinceChoices, lapseText, LAPSE_TAG,
   lastCardMonths, dormantText, dormantCardText, marksOf, onCardIn, sinceReadable, cardPaidIn,
 } from '../lib/paidWith'
-import { Card, Sheet, Field, TextInput, Toggle, Btn, AmountEditor, inputCls } from '../components/ui'
+import { Card, Sheet, SheetFooter, Field, TextInput, Toggle, Btn, AmountEditor, inputCls } from '../components/ui'
 import { filterWords, billMatches, filterSummary } from '../lib/billFilter'
 import { directionOf, storedTransfer, isMarkedContribution } from '../lib/savings'
 import { newAccountFields } from '../lib/balances'
+import { formChanged } from '../lib/formChanged'
 import { SavingsDirection } from '../components/SavingsDirection'
 
 // The Category list's last choice: it asks for a name, and the bill is filed
@@ -204,7 +207,12 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
   const today = useToday()
   const isOpen = isNew ? open : !!t
   const [form, setForm] = useState(null)
+  const [seedForm, setSeedForm] = useState(null)   // the form as it opened, to tell a change
   const [lastKey, setLastKey] = useState(null)
+  const [restored, setRestored] = useState(false)
+  // A figure being typed and not yet left: kept aside with the rest (lib/drafts).
+  const [typedNow, setTypedNow] = useState({})
+  const typeInto = (k) => (v) => setTypedNow((cur) => ({ ...cur, [k]: v }))
 
   const isBalance = t?.type === 'Balance'
 
@@ -237,7 +245,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
   const key = isNew ? 'new' : t?.key
   if (isOpen && key !== lastKey) {
     setLastKey(key)
-    setForm(isNew
+    const seeded = isNew
       ? { name: '', category: 'Bill', type: 'Expense', dueDay: '', dueDay2: '', amount: '',
           autopay: false, active: true, frequency: 'monthly', anchorDate: '', nextDue: null,
           episodic: false, currentOverride: '', accountKind: 'checking', direction: 'to', savingsContribution: false, paidWithCard: '', paidWithSince: null }
@@ -247,14 +255,27 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
             : amountText(t.amount, { signed: signedAsTyped(t.type) }),
           direction: directionOf(t.amount) || 'to', autopay: !!t.autopay, active: !!t.active,
           frequency: t.frequency || 'monthly', anchorDate: t.anchorDate || '', nextDue: t.nextDue || null,
-          episodic: !!t.episodic, currentOverride: t.currentOverride ?? '',
+          episodic: !!t.episodic, currentOverride: storedText(t.currentOverride, { signed: true }),
           accountKind: accountKindOf(t), savingsContribution: t.savingsContribution === true,
-          paidWithCard: t.paidWith?.card || '', paidWithSince: t.paidWith?.since || null })
+          paidWithCard: t.paidWith?.card || '', paidWithSince: t.paidWith?.since || null }
+    const { value: d, stale } = takeDraft(`tpl:${key}`, isNew ? null : seeded)
+    setForm(d ?? seeded)
+    setSeedForm(seeded)
+    setTypedNow({})
+    setRestored(d ? 'back' : stale ? 'stale' : false)
   }
+  const draft = form && { ...form, ...typedNow }
+  const finish = useKeepDraft(isOpen ? `tpl:${key}` : null, isOpen && !!form, draft,
+    !!form && formChanged(seedForm, draft, ['blankName', 'keylessName', 'categoryProblem', 'blankAmount']), isNew ? null : seedForm)
+  const close = () => { finish(); onClose() }
+  const startOver = () => { setForm(seedForm); setTypedNow({}); setRestored(false) }
   if (!isOpen && lastKey) setLastKey(null)
   if (!isOpen || !form) return null
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
+  // A switch or a choice button changed is a change the sheet cannot see by
+  // itself; a problem said on screen is not one.
+  const changed = formChanged(seedForm, form, ['blankName', 'keylessName', 'categoryProblem', 'blankAmount'])
   const freq = form.frequency
   const needsAnchor = freq === 'biweekly'
   const needsNextDue = isIntervalFreq(freq) || freq === 'manual'
@@ -280,7 +301,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
       if (!name) { set('blankName', true); return }
       if (!billKeyOf(name)) { set('keylessName', true); return }
       addTemplate(newAccountFields(name, form.accountKind))
-      onClose()
+      close()
       return
     }
     if (twoDayProblem) return
@@ -331,7 +352,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
     if (!isNew || paidWith) fields.paidWith = paidWith
     if (isNew) addTemplate(fields)
     else saveTemplate(t, fields)
-    onClose()
+    close()
   }
 
   // Judged on the sheet as it stands now, so the wording follows a change of
@@ -376,7 +397,8 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
 
   if (isAccount) {
     return (
-      <Sheet open={isOpen} onClose={onClose} title="New account">
+      <Sheet open={isOpen} onClose={onClose} title="New account" dirty={changed}>
+        <DraftBack show={restored} onStartOver={startOver} />
         {nameField}
         <Field label="Type">{typeSelect}</Field>
         {kindField}
@@ -384,16 +406,19 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
           Filed under Balance. Type what it holds each month in Balances on the 1st, on the Month tab;
           until you do, its first month reads as not recorded.
         </p>
-        <div className="flex gap-3">
-          <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
-          <Btn className="flex-1" onClick={save}>Create</Btn>
-        </div>
+        <SheetFooter>
+          <div className="flex gap-3">
+            <Btn tone="dark" className="flex-1" onClick={close}>Cancel</Btn>
+            <Btn className="flex-1" onClick={save}>Create</Btn>
+          </div>
+        </SheetFooter>
       </Sheet>
     )
   }
 
   return (
-    <Sheet open={isOpen} onClose={onClose} title={isNew ? 'New recurring item' : `Edit: ${t.name}`}>
+    <Sheet open={isOpen} onClose={onClose} title={isNew ? 'New recurring item' : `Edit: ${t.name}`} dirty={changed}>
+      <DraftBack show={restored} onStartOver={startOver} />
       {!isNew && (
         <div className="mb-4 flex gap-1 rounded-xl bg-slate-800 p-1">
           {[[true, '✅ Live'], [false, '😴 Dormant']].map(([v, label]) => (
@@ -476,7 +501,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
       {isTransfer && <SavingsDirection value={form.direction} onChange={(v) => set('direction', v)} />}
       <div className="grid grid-cols-2 gap-3">
         <Field label={form.type === 'Income' ? 'Usual amount' : 'Usual amount'}>
-          <AmountEditor value={form.amount} allowNegative={allowNegative}
+          <AmountEditor value={form.amount} allowNegative={allowNegative} onType={typeInto('amount')}
             onCommit={(v) => setForm((f) => ({ ...f, amount: v, blankAmount: false }))} />
           {form.blankAmount && (
             <p role="alert" className="mt-1 text-xs font-bold text-red-400">
@@ -520,7 +545,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
         <>
           <Field label={valueUse === 'payment' ? 'Current amount per payment (optional)' : 'Current monthly value (optional)'}>
             {/* Read as a size (projections takes Math.abs), so a stored minus is let be. */}
-            <AmountEditor value={form.currentOverride} onCommit={(v) => set('currentOverride', v)} allowNegative />
+            <AmountEditor value={form.currentOverride} onCommit={(v) => set('currentOverride', v)} onType={typeInto('currentOverride')} allowNegative />
             <p className="mt-1 text-pretty text-xs text-slate-500">
               {VALUE_UNUSED[valueUse] || (isTransfer && form.savingsContribution ? VALUE_AS_CONTRIBUTION : VALUE_OVERRIDES)}
             </p>
@@ -562,10 +587,12 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
         </p>
       )}
 
-      <div className="flex gap-3">
-        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
-        <Btn className="flex-1" disabled={!!twoDayProblem} onClick={save}>{isNew ? 'Create' : 'Save'}</Btn>
-      </div>
+      <SheetFooter>
+        <div className="flex gap-3">
+          <Btn tone="dark" className="flex-1" onClick={close}>Cancel</Btn>
+          <Btn className="flex-1" disabled={!!twoDayProblem} onClick={save}>{isNew ? 'Create' : 'Save'}</Btn>
+        </div>
+      </SheetFooter>
     </Sheet>
   )
 }

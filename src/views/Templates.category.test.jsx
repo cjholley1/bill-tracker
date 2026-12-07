@@ -148,3 +148,8 @@ describe('the Category list in the bill sheet', () => {
     expect(ctx.current.saveTemplate.mock.calls[0][1].category).toBe('Bill')
   })
 })
+
+// Sheets keep unsaved typing aside between openings (lib/drafts.js): each test starts with none.
+import { beforeEach as startEach } from 'vitest'
+import { _clearDrafts } from '../lib/drafts.js'
+startEach(() => _clearDrafts())

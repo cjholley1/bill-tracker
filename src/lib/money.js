@@ -80,16 +80,42 @@ export function parseAmount(raw) {
   } catch { return null }
 }
 
+// Text the parser has read as one figure, not a sum: whatever stands before and
+// after the number is only an =, signs and brackets ("-4.005", "(4.005)",
+// "=4.005"). Called on text parseAmount has read in full, so anything else
+// between them is an operator and the text is a sum.
+const isPlainFigure = (raw) => {
+  const s = String(raw).trim().replace(/^=/, '').replace(/^[\s(+\-−]+/, '').replace(/[\s)]+$/, '')
+  return /^\$?[\d,]*\.?\d*$/.test(s)
+}
+
 // What is wrong with typed amount text, for the field to say so: 'unreadable'
-// when there is text the parser cannot read, 'negative' when a minus is typed
-// where the form stores the size and the type decides the sign. Blank is not a
-// problem (callers treat blank as "nothing entered").
+// when there is text the parser cannot read, 'cents' when a plain figure is
+// typed with more than two places after the point (it would be stored rounded,
+// so not as typed), 'negative' when a minus is typed where the form stores the
+// size and the type decides the sign. A sum's operands may carry any number of
+// places (a price times a tax rate); its answer is worked out to the cent,
+// shown under the field, and is what is stored. Blank is not a problem (callers
+// treat blank as "nothing entered").
 export function amountProblem(raw, { allowNegative = false } = {}) {
   if (raw == null || String(raw).trim() === '') return null
   const v = parseAmount(raw)
   if (v == null) return 'unreadable'
+  if (isPlainFigure(raw) && /\.\d{3}/.test(String(raw))) return 'cents'
   if (!allowNegative && v < 0) return 'negative'
   return null
+}
+
+// What a sum typed in a money field comes to, to the cent: the figure Save
+// stores, for the field to show under itself before it is kept. A sum is text
+// that starts with = or has an operator after its first character (the rule the
+// AmountEditor fields have always used). Null for a plain figure, a blank, or
+// text with a problem (unreadable, flagged, or a minus where none is allowed):
+// the field says what is wrong instead, and there is no answer to show.
+export function sumAnswer(raw, { allowNegative = false } = {}) {
+  const t = String(raw ?? '')
+  if (amountProblem(t, { allowNegative })) return null
+  return /^\s*=|.[-+*/x\u00d7\u00f7]/.test(t.trim()) ? parseAmount(t) : null
 }
 
 // A stored amount as the text a field starts with: its size to the cent, with
@@ -102,6 +128,16 @@ export function amountText(n, { signed = false } = {}) {
   if (!Number.isFinite(c)) return ''
   const s = c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2)
   return signed && Number(n) < 0 && c !== 0 ? `-${s}` : s
+}
+
+// A stored figure as the text a money field opens with, when it may have been
+// stored with more than two places after the point (written outside the app's
+// own fields): to the cent, which is what a Save stores, so the field never
+// flags a figure nobody typed. Nothing stored is blank; stored text that is not
+// a figure is shown as it is, for the field to flag, never blanked.
+export function storedText(v, { signed = false } = {}) {
+  if (v == null || v === '') return ''
+  return Number.isFinite(Number(v)) ? amountText(Number(v), { signed }) : String(v)
 }
 
 // A plain figure for a field that is not money to the cent (a rate, a price):

@@ -174,7 +174,7 @@ export function planNewProperty(form, { properties, templates, stored, today }) 
 
 export const NEW_PROPERTY_PROBLEM = {
   name: { blank: 'Give the property a name.', reserved: 'That name is one of the app\'s own categories. Pick another.', taken: 'A property of that name is already listed.' },
-  rent: { unreadable: 'Not understood. Check the figure.', negative: 'Type it without a minus sign.', zero: 'Leave it blank if there is no rent yet.' },
+  rent: { unreadable: 'Not understood. Check the figure.', cents: 'Cents go to two places. Check the figure.', negative: 'Type it without a minus sign.', zero: 'Leave it blank if there is no rent yet.' },
   dueDay: { range: 'A day from 1 to 31, or blank.' },
   connection: { unconfirmed: 'Adding a property needs a connection: this phone\'s copy of your properties and bills is not confirmed by the server yet. Nothing was added; try again with signal.' },
 }

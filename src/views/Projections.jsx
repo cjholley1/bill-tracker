@@ -1,3 +1,6 @@
+import { takeDraft, useKeepDraft } from '../lib/drafts'
+import { DraftBack } from '../components/DraftBack'
+import { formChanged } from '../lib/formChanged'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ResponsiveContainer, ComposedChart, Area, Line, XAxis, YAxis, Tooltip,
@@ -7,11 +10,11 @@ import { useData } from '../lib/DataContext'
 import { newAccountFields } from '../lib/balances'
 import { useToday } from '../lib/useToday'
 import { MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
-import { fmt, fmtSigned, isNegative, dollars, parseAmount, amountProblem } from '../lib/money'
+import { fmt, fmtSigned, isNegative, dollars, parseAmount, amountProblem, storedText } from '../lib/money'
 import {
   ITEM_NOUN, BASES, HORIZONS, MIN_MONTHS, BASIS_KEY, buildHistory, applyMissions, dotLabels, monthsUntil, midx,
 } from '../lib/projections'
-import { Card, Sheet, Field, TextInput, Btn, AmountEditor, Chip } from '../components/ui'
+import { Card, Sheet, SheetFooter, Field, TextInput, Btn, AmountEditor, Chip } from '../components/ui'
 import { useDropChartMeasure } from '../components/chartMeasure'
 import { planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields } from '../lib/writeGuards'
 
@@ -1019,6 +1022,11 @@ export function MissionSheet({ g, open, onClose, today }) {
   const isOpen = isNew ? !!open : !!g
   const [form, setForm] = useState(null)
   const [lastKey, setLastKey] = useState(null)
+  const [seedForm, setSeedForm] = useState(null)   // the form as it opened, to tell a change
+  const [restored, setRestored] = useState(false)
+  // A figure being typed and not yet left: kept aside with the rest (lib/drafts).
+  const [typedNow, setTypedNow] = useState({})
+  const typeInto = (k) => (v) => setTypedNow((cur) => ({ ...cur, [k]: v }))
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [tried, setTried] = useState(false)   // Save was pressed once: say what is missing
   const handedOver = useRef(false)            // a write has gone to the database from this sheet
@@ -1029,11 +1037,19 @@ export function MissionSheet({ g, open, onClose, today }) {
     setConfirmDelete(false)
     setTried(false)
     handedOver.current = false
-    setForm(isNew
+    const seeded = (isNew
       ? { description: '', targetAmount: '', year: today.y + 1, month: today.m }
-      : { description: g.description || '', targetAmount: g.targetAmount ? Math.abs(g.targetAmount) : '',
+      : { description: g.description || '', targetAmount: g.targetAmount ? storedText(Math.abs(g.targetAmount)) : '',
           year: g.targetDate?.year || today.y + 1, month: g.targetDate?.month || today.m })
+    const { value: d, stale } = takeDraft(`mission:${key}`, isNew ? null : seeded)
+    setForm(d ?? seeded)
+    setSeedForm(seeded)
+    setTypedNow({})
+    setRestored(d ? 'back' : stale ? 'stale' : false)
   }
+  const draft = form && { ...form, ...typedNow }
+  const finish = useKeepDraft(isOpen ? `mission:${key}` : null, isOpen && !!form, draft, !!form && formChanged(seedForm, draft), isNew ? null : seedForm)
+  const close = () => { finish(); onClose() }
   if (!isOpen && lastKey) setLastKey(null)
   if (!isOpen || !form) return null
 
@@ -1053,7 +1069,7 @@ export function MissionSheet({ g, open, onClose, today }) {
     if (handedOver.current) return
     handedOver.current = true
     write()
-    onClose()
+    close()
   }
 
   const save = () => {
@@ -1062,7 +1078,8 @@ export function MissionSheet({ g, open, onClose, today }) {
   }
 
   return (
-    <Sheet open={isOpen} onClose={onClose} title={isNew ? `New ${N.singular}` : `Edit ${N.singular}`}>
+    <Sheet open={isOpen} onClose={onClose} title={isNew ? `New ${N.singular}` : `Edit ${N.singular}`} dirty={formChanged(seedForm, form)}>
+      <DraftBack show={restored} onStartOver={() => { setForm(seedForm); setTypedNow({}); setRestored(false) }} />
       <Field label="What is it">
         <TextInput value={form.description} onChange={(e) => set('description', e.target.value)}
           placeholder="e.g. Family trip abroad" />
@@ -1072,7 +1089,7 @@ export function MissionSheet({ g, open, onClose, today }) {
       </Field>
 
       <Field label="Target amount">
-        <AmountEditor value={form.targetAmount} onCommit={(v) => set('targetAmount', v)} />
+        <AmountEditor value={form.targetAmount} onCommit={(v) => set('targetAmount', v)} onType={typeInto('targetAmount')} />
         {tried && problems.amount === 'blank' && (
           <p role="alert" className="mt-1 text-xs font-bold text-red-400">Enter the amount this {N.singular} needs.</p>
         )}
@@ -1130,10 +1147,12 @@ export function MissionSheet({ g, open, onClose, today }) {
         </p>
       )}
 
-      <div className="flex gap-3">
-        <Btn tone="dark" className="flex-1" onClick={onClose}>Cancel</Btn>
-        <Btn className="flex-1" onClick={save}>{isNew ? 'Add' : 'Save'}</Btn>
-      </div>
+      <SheetFooter more>
+        <div className="flex gap-3">
+          <Btn tone="dark" className="flex-1" onClick={close}>Cancel</Btn>
+          <Btn className="flex-1" onClick={save}>{isNew ? 'Add' : 'Save'}</Btn>
+        </div>
+      </SheetFooter>
 
       {!isNew && (
         <button
@@ -1151,10 +1170,10 @@ export function MissionSheet({ g, open, onClose, today }) {
 
 // ------------------------------------------------------------ assumptions
 
-function Assumptions({ p, prefs, savePrefs }) {
+export function Assumptions({ p, prefs, savePrefs }) {
   const [open, setOpen] = useState(false)
-  const [lean, setLean] = useState(prefs?.minBurnOverride ?? '')
-  useEffect(() => { setLean(prefs?.minBurnOverride ?? '') }, [prefs?.minBurnOverride])
+  const [lean, setLean] = useState(storedText(prefs?.minBurnOverride, { signed: true }))
+  useEffect(() => { setLean(storedText(prefs?.minBurnOverride, { signed: true })) }, [prefs?.minBurnOverride])
 
   const b = p.burn
   return (

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBackLayer } from './useBackLayer'
+import { useKeyboardInset, SUM_ROW_VAR } from '../lib/keyboard'
 import { MONTHS_FULL } from '../lib/dates'
-import { amountProblem, fmtCents, parseAmount } from '../lib/money'
+import { amountProblem, fmtCents, sumAnswer } from '../lib/money'
 
 export function Card({ children, className = '' }) {
   return <div className={`rounded-2xl bg-slate-900 border border-slate-800 ${className}`}>{children}</div>
@@ -41,8 +42,18 @@ export function holdScroll(style) {
 // and the caller reports nothing changed (`dirty`): that tap is how a phone
 // keyboard gets dismissed, and it must not throw the form away. Cancel, Save
 // and the back gesture still close it.
+// It sits above the phone keyboard when the browser lays the keyboard over the
+// page (lib/keyboard; 0 when the page shrinks above it instead) and above the
+// + − × ÷ row while that shows, so its pinned Save stays in sight; the field in
+// use is kept in sight above the pinned row (scroll padding).
 export function Sheet({ open, onClose, title, children, dirty = false }) {
   const panel = useRef(null)
+  const inset = useKeyboardInset(!!open)
+  useEffect(() => {
+    const f = document.activeElement
+    if (!open || !inset || !panel.current?.contains?.(f)) return
+    requestAnimationFrame(() => f.scrollIntoView?.({ block: 'nearest' }))
+  }, [open, inset])
   const [typed, setTyped] = useState(false)
   useEffect(() => { if (open) setTyped(false) }, [open])
   // The page behind stays still while this or any other sheet is open (holdScroll).
@@ -62,7 +73,8 @@ export function Sheet({ open, onClose, title, children, dirty = false }) {
       <div className="absolute inset-0 bg-black/60" onClick={() => { if (!typed && !dirty) onClose?.() }} />
       <div ref={panel} role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}
         tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && onClose?.()} onInput={() => setTyped(true)}
-        className="animate-sheet absolute bottom-0 left-0 right-0 max-h-[88dvh] outline-none overflow-y-auto rounded-t-3xl bg-slate-900 border-t border-slate-700 p-5 pb-[calc(20px+env(safe-area-inset-bottom))]">
+        style={{ bottom: `calc(${inset}px + var(${SUM_ROW_VAR}, 0px))`, maxHeight: `calc(88dvh - ${inset}px - var(${SUM_ROW_VAR}, 0px))` }}
+        className="animate-sheet absolute bottom-0 left-0 right-0 max-h-[88dvh] scroll-pb-28 outline-none overflow-y-auto rounded-t-3xl bg-slate-900 border-t border-slate-700 p-5 pb-[calc(20px+env(safe-area-inset-bottom))]">
         <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-slate-700" />
         {title && <h2 className="mb-4 text-lg font-bold text-slate-100 [overflow-wrap:anywhere]">{title}</h2>}
         {children}
@@ -78,8 +90,12 @@ export function Sheet({ open, onClose, title, children, dirty = false }) {
 // list it sits where it would anyway, so every row can be scrolled clear of it.
 const SHEET_PAD = '(20px + env(safe-area-inset-bottom))'
 export const SHEET_FOOTER_STYLE = { bottom: `calc(-1 * ${SHEET_PAD})`, marginBottom: `calc(-1 * ${SHEET_PAD})`, paddingBottom: `calc${SHEET_PAD}` }
-export function SheetFooter({ children }) {
-  return <div style={SHEET_FOOTER_STYLE} className="sticky -mx-5 border-t border-slate-800 bg-slate-900 px-5 pt-3">{children}</div>
+// `more`: the sheet goes on below the footer (links, a delete button). It sticks
+// the same way, but keeps its own height in the flow so what follows is not
+// pulled up under it.
+const SHEET_FOOTER_MID_STYLE = { bottom: SHEET_FOOTER_STYLE.bottom, paddingBottom: SHEET_FOOTER_STYLE.paddingBottom }
+export function SheetFooter({ children, more = false }) {
+  return <div style={more ? SHEET_FOOTER_MID_STYLE : SHEET_FOOTER_STYLE} className="sticky -mx-5 z-10 border-t border-slate-800 bg-slate-900 px-5 pt-3">{children}</div>
 }
 
 // A caption over one input. A group of buttons passes as="div": inside a
@@ -145,6 +161,7 @@ export function MonthNav({ y, m, onChange, today }) {
 
 const AMOUNT_PROBLEM = {
   unreadable: 'Not understood. Check the figure.',
+  cents: 'Cents go to two places. Check the figure.',
   negative: 'Type it without a minus sign.',
 }
 
@@ -158,13 +175,11 @@ export function AmountEditor({ value, onCommit, onType, className = '', allowNeg
   const [raw, setRaw] = useState(seed)
   useEffect(() => setRaw(seed), [seed])
   const problem = amountProblem(raw, { allowNegative })
-  const isSum = /^\s*=|.[-+*/x\u00d7\u00f7]/.test(raw.trim())
-  const worked = !problem && isSum ? parseAmount(raw) : null
   return (
     <>
       <input
         value={raw}
-        inputMode="decimal"
+        inputMode="decimal" data-sum=""
         aria-invalid={problem ? true : undefined}
         onChange={(e) => { setRaw(e.target.value); onType?.(e.target.value) }}
         onBlur={() => { if (raw !== seed) onCommit(raw) }}
@@ -172,7 +187,16 @@ export function AmountEditor({ value, onCommit, onType, className = '', allowNeg
         className={`${inputCls} text-right font-mono ${problem ? '!border-red-500' : ''} ${className}`}
       />
       {problem && <p role="alert" className="mt-1 text-xs font-bold text-red-400">{AMOUNT_PROBLEM[problem]}</p>}
-      {worked != null && <p className="mt-1 text-right font-mono text-xs text-slate-400">= {worked < 0 ? '-' : ''}{fmtCents(worked)}</p>}
+      <SumAnswer text={raw} allowNegative={allowNegative} />
     </>
   )
+}
+
+// The line under a money field that takes a sum: what the sum typed comes to, to
+// the cent, which is what Save stores (lib/money sumAnswer). Nothing for a plain
+// figure or for text with a problem.
+export function SumAnswer({ text, allowNegative = false }) {
+  const v = sumAnswer(text, { allowNegative })
+  if (v == null) return null
+  return <p className="mt-1 text-right font-mono text-xs text-slate-400">= {v < 0 ? '-' : ''}{fmtCents(v)}</p>
 }

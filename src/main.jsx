@@ -4,6 +4,7 @@ import App from './App'
 import { DataProvider } from './lib/DataContext'
 import { ErrorBoundary, RootFallback } from './components/ErrorBoundary'
 import { UpdatePrompt } from './components/UpdatePrompt'
+import { SumKeys } from './components/SumKeys'
 import './index.css'
 
 // Production only: the dev server has no service worker.
@@ -17,5 +18,6 @@ ReactDOM.createRoot(document.getElementById('root')).render(
       </DataProvider>
     </ErrorBoundary>
     <UpdatePrompt />
+    <SumKeys />
   </React.StrictMode>,
 )
