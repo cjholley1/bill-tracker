@@ -1,5 +1,5 @@
 import { MONTHS_FULL, addMonths } from '../lib/dates'
-import { fmt, fmtExact } from '../lib/money'
+import { fmt, fmtExact, sumCents } from '../lib/money'
 import { Card, Chip } from './ui'
 
 // The top of the Month screen, kept short so the first bill starts about a
@@ -70,16 +70,49 @@ export function AlertPills({ missed, missedTotal, onMissed, review, onReview }) 
   )
 }
 
-// The alert chips, as the full-height card has always shown them.
-export function AlertChips({ alerts }) {
-  const { overdue, dueSoon, bankTotal, confirm } = alerts
-  if (!overdue.length && !dueSoon.length && !(bankTotal > 0) && !confirm.length) return null
+// The alert chips: [key in Month's `alerts`, tone, icon, the figure from the rows it
+// counts, word]. The chip and the title of the sheet it opens both say it from one list.
+const bankTotalOf = (rows) => sumCents(rows.map((i) => Math.abs(i.amount)))
+export const ALERTS = [
+  ['overdue', 'red', '⚠️', (rows) => rows.length, 'OVERDUE'],
+  ['dueSoon', 'amber', '🔔', (rows) => rows.length, 'DUE SOON'],
+  // only debits actually coming up; a date that already passed is not "within 3 days"
+  ['bank', 'blue', '🏦', (rows) => fmt(bankTotalOf(rows)), 'debits ≤3 days'],
+  ['confirm', 'amber', '❓', (rows) => rows.length, 'AUTOPAY TO CONFIRM'],
+]
+// Whether an alert has anything to show: a row, or for the bank, a debit above $0.
+export const alertShown = (kind, rows) => (kind === 'bank' ? bankTotalOf(rows) > 0 : rows.length > 0)
+// What the chip says, as one line of text (the sheet's title).
+export const alertText = (kind, rows) => {
+  const [, , icon, figure, word] = ALERTS.find(([k]) => k === kind)
+  return `${icon} ${figure(rows)} ${word}`
+}
+
+// The alert chips, as the full-height card has always shown them, each a tap that
+// opens the rows it counts (onOpen(key)).
+export function AlertChips({ alerts, onOpen }) {
+  const shown = ALERTS.filter(([k]) => alertShown(k, alerts[k]))
+  if (!shown.length) return null
   return (
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      {overdue.length > 0 && <Chip tone="red">⚠️ {overdue.length} OVERDUE</Chip>}
-      {dueSoon.length > 0 && <Chip tone="amber">🔔 {dueSoon.length} DUE SOON</Chip>}
-      {bankTotal > 0 && <Chip tone="blue">🏦 {fmt(bankTotal)} debits ≤3 days</Chip>}
-      {confirm.length > 0 && <Chip tone="amber">❓ {confirm.length} AUTOPAY TO CONFIRM</Chip>}
+    // Each chip is a 44 px tap that moves nothing: its button reaches 20 px above the
+    // chip drawn in it and 14 px below, and its negative margins keep every chip where
+    // it was drawn. The button is positioned, so its reach lies over the figures line
+    // drawn after it (text only). Where reaches overlap, a drawn chip is always its
+    // own (relative z-[1]), a later chip's reach covers an earlier one's, and the
+    // After bills line's tap, which comes later, covers a chip's reach down.
+    // Chips on one line sit 6 px apart, as they always have. Only when they wrap are
+    // the lines 21 px apart, so each line is 45 px from the next (24 px chip + 21):
+    // a wrapped line's reach up starts at or just under the chip above, and every
+    // chip, first line, middle or last, is at least 44 px at every column. 20 px
+    // would be 44 exactly, and a chip drawn at a half pixel above takes one of them.
+    // The card grows by 15 px for each line added.
+    <div className="mt-2 flex flex-wrap gap-x-1.5 gap-y-[21px]">
+      {shown.map(([k, tone, icon, figure, word]) => (
+        <button key={k} type="button" onClick={() => onOpen(k)} className="relative -mb-3.5 -mt-5 flex pb-3.5 pt-5">
+          {/* drawn as before, as the same three pieces of text: "⚠️ ", 4, " OVERDUE" */}
+          <Chip tone={tone} className="relative z-[1]">{`${icon} `}{figure(alerts[k])}{` ${word}`}</Chip>
+        </button>
+      ))}
     </div>
   )
 }
@@ -109,7 +142,8 @@ export function CardBillsLine({ count, amount, loose = { count: 0, amount: 0 }, 
 // `figures` are [{ label, value, tone }]; `note` is a small line under them;
 // anything else goes in as children at the bottom of the card. `unchecked`:
 // the month's figures are planned on this phone, not yet checked with the server.
-export function SummaryCard({ prog, rel, alerts, figures, note, unchecked, children }) {
+// `onAlert(key)` opens the rows an alert chip counts.
+export function SummaryCard({ prog, rel, alerts, onAlert, figures, note, unchecked, children }) {
   const pct = prog.totalAmt ? Math.round((prog.paidAmt / prog.totalAmt) * 100) : 0
   return (
     <Card className="mt-2 px-4 py-3">
@@ -132,7 +166,7 @@ export function SummaryCard({ prog, rel, alerts, figures, note, unchecked, child
       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
         <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
       </div>
-      <AlertChips alerts={alerts} />
+      <AlertChips alerts={alerts} onOpen={onAlert} />
       <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono text-xs">
         {figures.map(({ label, value, tone }) => (
           <span key={label} className="whitespace-nowrap">

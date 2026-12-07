@@ -49,3 +49,15 @@ describe('what has no amount yet', () => {
     expect(missingShort({ noAmount: 2, noAmountTransfers: 1 })).toBe('3 with no amount')
   })
 })
+
+describe('the "how ›" tap', () => {
+  // Measured at 412 (7edf37a): the line is 15 px tall, the Accounts line's button starts 8 px
+  // under it, and above it only text is drawn. The tap reaches 8 px down and is 44 px tall from
+  // there, over nothing else that is tapped, and the line keeps its height (no padding of its own).
+  it('reaches 44 px around its line without padding the line', () => {
+    const html = renderToStaticMarkup(<AfterBillsNote ab={ab()} m={12} />)
+    const cls = html.match(/<button[^>]*class="([^"]*)"/)[1].split(' ')
+    expect(cls).toEqual(expect.arrayContaining(['relative', 'before:absolute', 'before:inset-x-0', 'before:-bottom-2', 'before:h-11']))
+    expect(cls.filter((c) => /^-?m[ty]-|^-?p[ty]-/.test(c))).toEqual([])
+  })
+})

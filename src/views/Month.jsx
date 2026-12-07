@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { MissedSheet } from '../components/MissedSheet'
+import { AlertSheet } from '../components/AlertSheet'
 import { useData } from '../lib/DataContext'
 import { MonthTriage } from './MonthTriage'
 import { useToday } from '../lib/useToday'
@@ -30,6 +31,7 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
   const [view, setView] = useState(() => localStorage.getItem(VIEW_KEY) || 'sequential')
   const [showNotDue, setShowNotDue] = useState(false)
   const [missedIds, setMissedIds] = useState(null) // the missed-bills sheet, open with these rows
+  const [alertOpen, setAlertOpen] = useState(null)  // an alert chip's sheet: { kind, rows } as the chip counted them
 
   useEffect(() => { localStorage.setItem(VIEW_KEY, view) }, [view])
   const [balancesOpen, setBalancesOpen] = useState(false)
@@ -67,7 +69,7 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
   // On the current month the last days see the first days of the next one: its
   // bills due within 3 days count in the due-soon chip and the bank total, whether
   // or not that month has been opened (see nextMonthRows), the contribution
-  // included. Read-only.
+  // included. Read-only: a row of a month not opened yet is shown, never written.
   const ahead = useMemo(() => {
     if (!isCurrent) return []
     const next = addMonths(today.y, today.m, 1)
@@ -76,13 +78,13 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
       .map((i) => ({ i, s: displayStatus(i, next.y, next.m, today) }))
   }, [isCurrent, instances, templates, today, effectiveAmount, contributionKeys])
 
+  // The rows each alert chip counts; its sheet lists the same rows (components/MonthTop ALERTS).
   const alerts = useMemo(() => {
     const of = (s) => monthList.filter((i) => statuses.get(i.id) === s)
     const aheadOf = (s) => ahead.filter((a) => a.s === s).map((a) => a.i)
     return {
       overdue: of('overdue'), dueSoon: [...of('due-soon'), ...aheadOf('due-soon')],
-      // only debits actually coming up; a date that already passed is not "within 3 days"
-      bankTotal: sumCents([...of('autopay-soon'), ...aheadOf('autopay-soon')].map((i) => Math.abs(i.amount))),
+      bank: [...of('autopay-soon'), ...aheadOf('autopay-soon')],
       confirm: of('autopay-late'),
     }
   }, [monthList, statuses, ahead])
@@ -112,6 +114,7 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
         review={isCurrent ? needsReview : []} onReview={() => onNeedsReview?.()} />
 
       <SummaryCard prog={prog} rel={rel} alerts={alerts} unchecked={unchecked}
+        onAlert={(kind) => setAlertOpen({ kind, rows: alerts[kind] })}
         figures={[
           { label: 'In', value: fmt(totals.income), tone: 'text-emerald-400' },
           { label: 'Out', value: fmt(totals.expense), tone: 'text-red-400' },
@@ -152,7 +155,9 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
 
       <MissedSheet ids={missedIds} today={today} onClose={() => setMissedIds(null)} onEdit={setEditing}
         onOpenMonth={(yy, mm) => { setMissedIds(null); setYm({ y: yy, m: mm }) }} />
-      {/* Opened from the missed-bills sheet too: it comes after, so it stacks on top. */}
+      <AlertSheet open={alertOpen} live={alertOpen ? alerts[alertOpen.kind] : []} today={today}
+        onClose={() => setAlertOpen(null)} onEdit={setEditing} />
+      {/* Opened from the missed-bills and alert sheets too: it comes after, so it stacks on top. */}
       <EditInstanceSheet inst={editing} onClose={() => setEditing(null)} onEditTemplate={onEditTemplate} />
       <AddOneOff y={y} m={m} today={today} isCurrent={isCurrent} />
     </div>

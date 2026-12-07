@@ -49,9 +49,11 @@ export function AfterBillsNote({ ab, m }) {
   }
   return (
     <>
-      {/* The padding widens the tap area without making the line any taller. */}
+      {/* A 44 px tap that leaves the line as tall as it is: it reaches 8 px down,
+          to the Accounts line's tap, and up to 44 px from there (21 px over one
+          line, 6 over two), where only text is drawn. */}
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
-        className="-my-1 py-1 text-left">
+        className="relative text-left before:absolute before:inset-x-0 before:-bottom-2 before:h-11">
         {ab.toCome
           ? <b className="font-bold text-amber-300/90">Counts on {fmt(ab.toCome)} to come</b>
           : 'All the money expected is in'}
