@@ -407,6 +407,22 @@ export function missionRestoreFields(g, today) {
   return { status: 'active', checked: !past, resolvedAt: null }
 }
 
+// Marking a mission achieved by hand ("Mission accomplished"): one finished
+// early, or paid for some way the savings balance does not show. It stores
+// exactly what the app's own settlement below stores for an achieved mission,
+// the same three fields in the same order, so the two cannot be told apart and
+// nothing judges it again (the settlement only looks at ticked, active ones).
+export const canAccomplishMission = (g) => ['active', 'lapsed'].includes(g.status || 'active')
+export const missionAccomplishedFields = (now) => ({ checked: false, status: 'achieved', resolvedAt: now })
+
+// The way back for an achieved mission whose month has not passed (or that has
+// no month), once its Undo has gone. The app only ever settles a mission after
+// its month, so such a mission was marked by hand. It goes back ticked and
+// active (missionRestoreFields). One whose month has passed stays a record; its
+// sheet says to move the date forward, which planMissionSave turns into a return.
+export const canReopenAchievedMission = (g, today) => g.status === 'achieved' &&
+  (!g.targetDate || cmpMonth(g.targetDate.year, g.targetDate.month, today.y, today.m) >= 0)
+
 // What the app does by itself to a mission whose month has passed: a ticked,
 // active one is settled to achieved or lapsed by comparing the savings balance
 // recorded at its month with its target, and unticked. With no balance on record

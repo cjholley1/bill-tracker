@@ -3,7 +3,8 @@ import { parseAmount } from './money'
 import { initializeApp } from 'firebase/app'
 import { initializeFirestore, doc, writeBatch, connectFirestoreEmulator } from 'firebase/firestore'
 import { billKeyOf, signed, storedAmount, templateChanges, billRowPatch, dormantRemovable, amountFollowsTemplate, earlierFigures, autoMarkable, staleScheduleRows, scheduleChanged, planInstanceEdit, withoutId, propertyChanges,
-  planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields, missionSettlement, missionEditUndo } from './writeGuards'
+  planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields, missionSettlement, missionEditUndo,
+  canAccomplishMission, missionAccomplishedFields, canReopenAchievedMission } from './writeGuards'
 
 // Synthetic data only.
 const rent = { id: 'elm-street-rent', key: 'elm-street-rent', type: 'Expense', amount: -120, autopay: false,
@@ -859,5 +860,62 @@ describe('billKeyOf: a bill\'s key from its name', () => {
   })
   it('empty for a name with no letter a to z or digit: no bill can be stored under it', () => {
     for (const n of ['🏦', '!!!', '日本', '  ', '-']) expect(billKeyOf(n)).toBe('')
+  })
+})
+
+describe('Mission accomplished: marking a mission achieved by hand', () => {
+  const today = { y: 2026, m: 12, day: 3 }
+  const m = (status, extra = {}) => ({ id: 'm', description: 'Elm Street fence', targetAmount: 3000,
+    targetDate: { year: 2027, month: 3 }, status, checked: status === 'active', resolvedAt: null, ...extra })
+  const covered = () => 5000, short = () => 10, none = () => null
+
+  it('an active (ticked or not, or with no status stored) or a lapsed mission can be marked; achieved and dropped ones cannot', () => {
+    expect(canAccomplishMission(m('active'))).toBe(true)
+    expect(canAccomplishMission(m('active', { checked: false }))).toBe(true)
+    expect(canAccomplishMission({ ...m('active'), status: undefined })).toBe(true)
+    expect(canAccomplishMission(m('lapsed'))).toBe(true)
+    expect(canAccomplishMission(m('achieved'))).toBe(false)
+    expect(canAccomplishMission(m('abandoned'))).toBe(false)
+  })
+  it('stores exactly what the app\'s own settlement stores for an achieved mission: the same fields, values and order', () => {
+    const settled = missionSettlement(m('active', { targetDate: { year: 2026, month: 11 } }), today, covered, 1234)
+    expect(settled.status).toBe('achieved')
+    expect(missionAccomplishedFields(1234)).toEqual(settled)
+    expect(Object.keys(missionAccomplishedFields(1234))).toEqual(Object.keys(settled))
+    expect(missionAccomplishedFields(1234)).toEqual({ checked: false, status: 'achieved', resolvedAt: 1234 })
+  })
+  it('a mission marked by hand is never judged again, whatever the balance or the date', () => {
+    for (const status of ['active', 'lapsed']) {
+      for (const targetDate of [{ year: 2026, month: 11 }, { year: 2026, month: 12 }, { year: 2027, month: 3 }, null]) {
+        const g = { ...m(status, { targetDate }), ...missionAccomplishedFields(1) }
+        for (const when of [today, { y: 2027, m: 4, day: 1 }, { y: 2030, m: 1, day: 1 }]) {
+          for (const bal of [covered, short, none]) expect(missionSettlement(g, when, bal, 99)).toBe(null)
+        }
+      }
+    }
+  })
+  it('the tap offers Undo, and Undo covers exactly the three fields it writes', () => {
+    for (const g of [m('active'), m('active', { checked: false }), m('lapsed', { targetDate: { year: 2026, month: 9 } }),
+      m('active', { targetDate: { year: 2026, month: 11 } })]) {
+      expect(missionEditUndo(g, missionAccomplishedFields(1), today, covered)).toEqual({ offer: true, keys: ['checked', 'status', 'resolvedAt'] })
+    }
+  })
+  it('an achieved mission whose month has not passed, or that has no month, can be put back in play; one whose month has passed cannot', () => {
+    expect(canReopenAchievedMission(m('achieved'), today)).toBe(true)
+    expect(canReopenAchievedMission(m('achieved', { targetDate: { year: 2026, month: 12 } }), today)).toBe(true)
+    expect(canReopenAchievedMission(m('achieved', { targetDate: null }), today)).toBe(true)
+    expect(canReopenAchievedMission(m('achieved', { targetDate: undefined }), today)).toBe(true)
+    expect(canReopenAchievedMission(m('achieved', { targetDate: { year: 2026, month: 11 } }), today)).toBe(false)
+    expect(canReopenAchievedMission(m('achieved', { targetDate: { year: 2025, month: 12 } }), today)).toBe(false)
+    for (const s of ['active', 'lapsed', 'abandoned', undefined]) expect(canReopenAchievedMission(m(s), today)).toBe(false)
+  })
+  it('putting it back makes it ticked and active again, and the app leaves it so until its month has passed', () => {
+    for (const targetDate of [{ year: 2027, month: 3 }, { year: 2026, month: 12 }, null]) {
+      const g = m('achieved', { targetDate, checked: false, resolvedAt: 7 })
+      const fields = missionRestoreFields(g, today)
+      expect(fields).toEqual({ status: 'active', checked: true, resolvedAt: null })
+      expect(missionSettlement({ ...g, ...fields }, today, covered, 1)).toBe(null)
+      expect(missionEditUndo(g, fields, today, covered)).toEqual({ offer: true, keys: ['status', 'checked', 'resolvedAt'] })
+    }
   })
 })

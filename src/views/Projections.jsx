@@ -16,7 +16,8 @@ import {
 } from '../lib/projections'
 import { Card, Sheet, SheetFooter, Field, TextInput, Btn, AmountEditor, Chip } from '../components/ui'
 import { useDropChartMeasure } from '../components/chartMeasure'
-import { planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields } from '../lib/writeGuards'
+import { planMissionSave, missionDropFields, canDropMission, canRestoreMission, missionRestoreFields,
+  canAccomplishMission, missionAccomplishedFields, canReopenAchievedMission } from '../lib/writeGuards'
 
 const K = { basis: BASIS_KEY, horizon: 'bt.projHorizon', mode: 'bt.projMode' }
 const N = ITEM_NOUN
@@ -1080,6 +1081,16 @@ export function MissionSheet({ g, open, onClose, today }) {
   return (
     <Sheet open={isOpen} onClose={onClose} title={isNew ? `New ${N.singular}` : `Edit ${N.singular}`} dirty={formChanged(seedForm, form)}>
       <DraftBack show={restored} onStartOver={() => { setForm(seedForm); setTypedNow({}); setRestored(false) }} />
+      {/* First in the sheet, where it is found without looking: marks the
+          mission achieved as the app does when the balance covers it, with
+          Undo. Like Drop, it ends the sheet: unsaved typing is not written
+          and not kept, and a draft kept from an earlier visit is dropped. */}
+      {!isNew && canAccomplishMission(g) && (
+        <button type="button" onClick={() => hand(() => saveMission(g, missionAccomplishedFields(Date.now())))}
+          className="mb-4 w-full rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-base font-bold text-emerald-300 transition active:bg-emerald-500/20">
+          {N.Singular} accomplished
+        </button>
+      )}
       <Field label="What is it">
         <TextInput value={form.description} onChange={(e) => set('description', e.target.value)}
           placeholder="e.g. Family trip abroad" />
@@ -1131,7 +1142,7 @@ export function MissionSheet({ g, open, onClose, today }) {
           Drop this {N.singular}
         </Btn>
       )}
-      {!isNew && canRestoreMission(g) && (
+      {!isNew && (canRestoreMission(g) || canReopenAchievedMission(g, today)) && (
         <Btn tone="dark" className="mb-3 w-full"
           onClick={() => hand(() => saveMission(g, missionRestoreFields(g, today)))}>
           Put this {N.singular} back in play
@@ -1140,7 +1151,9 @@ export function MissionSheet({ g, open, onClose, today }) {
       {!isNew && g.status !== 'active' && (
         <p className="mb-3 rounded-xl bg-slate-800/60 px-4 py-3 text-xs text-slate-400">
           {g.status === 'achieved'
-            ? 'Achieved — kept as a record of what actually got done. Move the date forward to run it again.'
+            ? canReopenAchievedMission(g, today)
+              ? 'Achieved — kept as a record of what actually got done. Put it back in play above, or move the date forward to run it again.'
+              : 'Achieved — kept as a record of what actually got done. Move the date forward to run it again.'
             : g.status === 'abandoned'
               ? `Dropped. Put it back in play above, or move the target date into the future.`
               : `Move the target date into the future to put this ${N.singular} back in play, or drop it.`}

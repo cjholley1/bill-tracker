@@ -45,6 +45,7 @@ vi.mock('firebase/firestore', () => ({
 
 const { mount } = await import('../testing/mountForm.js')
 const { DataProvider } = await import('./DataContext.jsx')
+const { missionAccomplishedFields } = await import('./writeGuards.js')
 
 // ---------------------------------------------------------------- the household
 // Synthetic only. Today is 4 December 2026.
@@ -843,5 +844,52 @@ describe('paying ahead', () => {
     expect(n).toBe(1)
     expect(fb.resolvers.length).toBe(1)
     expect(v().undoAction.label).toBe('Paid ahead: GYM')
+  })
+})
+
+// "Mission accomplished" goes through saveMission like Drop: one update of the
+// three fields the app's own settlement writes, an Undo that puts each back as
+// stored (a field the mission never had is removed again), and nothing the app
+// writes afterwards, whatever the balance or the date. Made-up household.
+describe('Mission accomplished', () => {
+  const withSavings = (amount, missions) => {
+    const d = quiet()
+    d.templates.push(SAVINGS)
+    d.instances.push(row(SAVINGS, 2026, 11, { amount }))
+    d.missions = missions
+    return d
+  }
+  it('active, ticked, a future month, no resolvedAt ever stored: one update; Undo restores and removes', () => {
+    const { v } = start()
+    const g = { id: 'm1', description: 'CABIN FUND', targetAmount: 1000, targetDate: { year: 2027, month: 3 }, checked: true, status: 'active' }
+    feed(withSavings(50, [g]))
+    expect(writes()).toEqual([])
+    v().saveMission(g, missionAccomplishedFields(Date.now()))
+    expect(writes()).toEqual([{ kind: 'update', path: 'missions/m1', data: { checked: false, status: 'achieved', resolvedAt: Date.now() } }])
+    expect(v().undoAction.label).toBe('Edited CABIN FUND')
+    v().undoAction.undo()
+    expect(writes()[1]).toEqual({ kind: 'update', path: 'missions/m1', data: { checked: true, status: 'active', resolvedAt: DELETE } })
+    expect(writes()).toHaveLength(2)
+  })
+  it('lapsed: Undo puts lapsed, unticked and its own resolvedAt back', () => {
+    const { v } = start()
+    const g = { id: 'm2', description: 'DECK STAIN', targetAmount: 900, targetDate: { year: 2026, month: 10 }, checked: false, status: 'lapsed', resolvedAt: 111 }
+    feed(withSavings(50, [g]))
+    v().saveMission(g, missionAccomplishedFields(Date.now()))
+    v().undoAction.undo()
+    expect(writes()).toEqual([
+      { kind: 'update', path: 'missions/m2', data: { checked: false, status: 'achieved', resolvedAt: Date.now() } },
+      { kind: 'update', path: 'missions/m2', data: { checked: false, status: 'lapsed', resolvedAt: 111 } },
+    ])
+  })
+  it('once stored, the app never judges it again: past month, balance short or covered, or none', () => {
+    for (const amount of [10, 5000, null]) {
+      const { v } = start()
+      const done = { id: 'm3', description: 'CABIN FUND', targetAmount: 1000, targetDate: { year: 2026, month: 11 }, ...missionAccomplishedFields(5) }
+      const d = amount == null ? { ...quiet(), missions: [done] } : withSavings(amount, [done])
+      feed(d)
+      expect(v().ready).toBe(true)
+      expect(writes()).toEqual([])
+    }
   })
 })
