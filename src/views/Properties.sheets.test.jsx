@@ -39,7 +39,7 @@ describe('the property sheet', () => {
     s.button('Save').props.onClick()
     expect(ctx.current.saveProperty).not.toHaveBeenCalled()
     const t = sheet()
-    field(t, 'Mgmt fee /mo').props.onChange({ target: { value: '0' } })
+    field(t, 'Mgmt fee %').props.onChange({ target: { value: '' } })
     field(t, 'Purchase price').props.onChange({ target: { value: '250,000' } })
     t.button('Save').props.onClick()
     expect(ctx.current.saveProperty).toHaveBeenCalledWith('elm-street', { purchasePrice: 250000 })
@@ -52,11 +52,11 @@ describe('the property sheet', () => {
     expect(ctx.current.saveProperty).toHaveBeenCalledWith('elm-street', { rentAmount: 0 })
   })
 
-  it('a negative fee or reserve is refused under its field: no Save, no Mark sold', () => {
+  it('a negative fee percentage or reserve is refused under its field: no Save, no Mark sold', () => {
     const s = sheet()
-    field(s, 'Mgmt fee /mo').props.onChange({ target: { value: '-50' } })
+    field(s, 'Mgmt fee %').props.onChange({ target: { value: '-50' } })
     expect(textOf(s.tree)).toContain('A cost: type it without a minus sign.')
-    expect(field(s, 'Mgmt fee /mo').props['aria-invalid']).toBe(true)
+    expect(field(s, 'Mgmt fee %').props['aria-invalid']).toBe(true)
     expect(textOf(s.tree)).not.toContain('=')                           // nothing stray beside a field
     s.button('Save').props.onClick()
     s.button('Sold this property?').props.onClick()
@@ -64,10 +64,10 @@ describe('the property sheet', () => {
     expect(ctx.current.saveProperty).not.toHaveBeenCalled()
     expect(ctx.current.markPropertySold).not.toHaveBeenCalled()
     expect(onClose).not.toHaveBeenCalled()
-    field(s, 'Mgmt fee /mo').props.onChange({ target: { value: '50' } })
+    field(s, 'Mgmt fee %').props.onChange({ target: { value: '50' } })
     expect(textOf(s.tree)).not.toContain('without a minus sign')
     s.button('Save').props.onClick()
-    expect(ctx.current.saveProperty).toHaveBeenCalledWith('elm-street', { managementFee: 50 })
+    expect(ctx.current.saveProperty).toHaveBeenCalledWith('elm-street', { managementFeePct: 50 })
     const r = sheet({ ...ELM, id: 'elm-2' })
     field(r, 'Maint. reserve /mo').props.onChange({ target: { value: '-$1' } })
     expect(textOf(r.tree)).toContain('A cost: type it without a minus sign.')

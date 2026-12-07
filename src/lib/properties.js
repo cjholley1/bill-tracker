@@ -2,9 +2,9 @@
 // a new property with its rent bill, and a property that was sold. Pure: the
 // writes are made in DataContext (addProperty, markPropertySold).
 import { MONTHS_FULL, addMonths, cmpMonth, ordinalDay } from './dates'
-import { fmt, fmtExact, sumCents, parseAmount, amountProblem, plainNumber } from './money'
+import { fmt, fmtExact, sumCents, parseAmount, amountProblem } from './money'
 import { reservedCategory } from './status'
-import { newTemplateDoc } from './writeGuards'
+import { newTemplateDoc, propertyFigure } from './writeGuards'
 import { planMonthWrites } from './materialize'
 
 // A figure on the sheet: a number when one is stored (a figure stored as text,
@@ -12,16 +12,28 @@ import { planMonthWrites } from './materialize'
 const figure = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
 
 /**
+ * The management fee a month and how the line names it. Once a percentage of
+ * the rent is set (managementFeePct) it is the fee: rent times the percentage,
+ * to the cent, named with the percentage ("management (10%)"). Until then the
+ * dollar fee entered before it (managementFee), as it always was.
+ */
+function feeOf(p, rent) {
+  const pct = figure(p.managementFeePct)
+  if (pct == null) return [figure(p.managementFee), 'management']
+  return [Math.round(Math.round(rent * 100) * pct / 100) / 100, `management (${pct}%)`]
+}
+
+/**
  * What the sheet's rent, management fee and maintenance reserve come to, as one
- * line: "Planned: $1,800 rent − $150 reserve = $1,650 a month before the
- * mortgage." Needs a rent above 0; only a fee or reserve above 0 is taken off
- * (the sheet refuses a negative one, so one stored before is left out, never
- * added). Null with no rent or a rent of 0.
+ * line: "Planned: $1,800 rent − $180 management (10%) − $150 reserve = $1,470 a
+ * month before the mortgage." Needs a rent above 0; only a fee or reserve above
+ * 0 is taken off (the sheet refuses a negative one, so one stored before is left
+ * out, never added). Null with no rent or a rent of 0.
  */
 export function plannedLine(p) {
   const rent = figure(p.rentAmount)
   if (!(rent > 0)) return null
-  const less = [[figure(p.managementFee), 'management'], [figure(p.maintenanceReserve), 'reserve']]
+  const less = [feeOf(p, rent), [figure(p.maintenanceReserve), 'reserve']]
     .filter(([v]) => v > 0)
   if (!less.length) return `Planned: ${fmtExact(rent)} rent a month before the mortgage.`
   const net = sumCents([rent, ...less.map(([v]) => -v)])
@@ -71,10 +83,23 @@ export const monthName = (s) => `${MONTHS_FULL[s.month - 1]} ${s.year}`
 /** The twelve months before the sale month, as {y, m} (calc.propertyStats takes it as "today"). */
 export const soldStatsFrom = (s) => ({ y: s.year, m: s.month, day: 1 })
 
-// The sheet's fee and reserve are costs: a minus sign there is refused.
-const COSTS = ['managementFee', 'maintenanceReserve']
+// The sheet's fee percentage and reserve are costs: a minus sign there is refused.
+const COSTS = ['managementFeePct', 'maintenanceReserve']
 /** The sheet's cost fields holding a negative figure (`form` holds the text typed). */
-export const negativeCosts = (form) => COSTS.filter((k) => plainNumber(form[k]) < 0)
+export const negativeCosts = (form) => COSTS.filter((k) => propertyFigure(k, form[k]).value < 0)
+
+/**
+ * The line under the sheet's fee percentage while a dollar fee entered before it
+ * is stored: "Earlier entered as $150 a month.", and once a percentage is set
+ * (typed or stored, `pctSet`) also that it is no longer used. Text stored there
+ * that is no figure is shown as it is. Null when none is stored.
+ */
+export function earlierFeeLine(stored, pctSet) {
+  if (stored == null || stored === '') return null
+  const v = figure(stored)
+  const was = v == null ? `Earlier entered as “${stored}”.` : `Earlier entered as ${v < 0 ? '−' : ''}${fmtExact(v)} a month.`
+  return pctSet ? `${was} No longer used: the percentage is.` : was
+}
 
 /** The live bills still filed under a property's name. */
 export const liveBillsOf = (p, templates) => templates.filter((t) => t.active && t.category === p.name)

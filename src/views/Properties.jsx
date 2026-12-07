@@ -6,11 +6,11 @@ import { todayParts } from '../lib/dates'
 import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, propertyStats } from '../lib/calc'
 import { Card, Chip, Sheet, SheetFooter, Field, TextInput, Toggle, Btn, SumAnswer } from '../components/ui'
-import { propertyChanges } from '../lib/writeGuards'
+import { propertyChanges, propertyFigure, PROPERTY_MONEY } from '../lib/writeGuards'
 import { formChanged } from '../lib/formChanged'
 import {
   plannedLine, cameInLine, sinceBought, sinceBoughtTile, isSold, soldAtOf, monthName, soldStatsFrom,
-  liveBillsOf, saleMonths, NEW_PROPERTY_PROBLEM, negativeCosts, billsFiledUnder, hasRentFigure,
+  liveBillsOf, saleMonths, NEW_PROPERTY_PROBLEM, negativeCosts, earlierFeeLine, billsFiledUnder, hasRentFigure,
 } from '../lib/properties'
 
 
@@ -246,7 +246,7 @@ function PropertySheet({ p, onClose }) {
     done.current = false
     const seeded = {
       isRental: !!p.isRental, mortgageHolder: p.mortgageHolder || '', interestRate: p.interestRate ?? '',
-      insuranceCarrier: p.insuranceCarrier || '', managementFee: p.managementFee ?? '',
+      insuranceCarrier: p.insuranceCarrier || '', managementFeePct: p.managementFeePct ?? '',
       maintenanceReserve: p.maintenanceReserve ?? '', rentAmount: p.rentAmount ?? '',
       purchasePrice: p.purchasePrice ?? '', estValue: p.estValue ?? '', mortgageBalance: p.mortgageBalance ?? '',
       cashInvested: p.cashInvested ?? '', notes: p.notes || '',
@@ -263,24 +263,42 @@ function PropertySheet({ p, onClose }) {
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }))
   // Only what differs is written, and a figure the form cannot read is flagged
   // and refused: it is never stored as "not set" or as some other number.
-  const { patch, unreadable } = propertyChanges(p, form)
+  const { patch, unreadable, cents, over } = propertyChanges(p, form)
   // The fee and reserve are costs: a minus sign there is refused, like a figure
   // the form cannot read.
   const negative = negativeCosts(form)
-  const refused = unreadable.length > 0 || negative.length > 0
-  // plain function (not a component) so inputs keep focus across re-renders
-  const numField = (k, label) => (
+  // A dollar fee entered before the percentage stays stored and is said under the
+  // field; once a usable percentage is typed or stored, that it is no longer used
+  // (a figure above 100 or one it cannot read has no value; a minus is refused).
+  const feePctSet = propertyFigure('managementFeePct', form.managementFeePct).value != null
+    && !negative.includes('managementFeePct')
+  const refused = unreadable.length > 0 || cents.length > 0 || over.length > 0 || negative.length > 0
+  // plain function (not a component) so inputs keep focus across re-renders.
+  // A money figure takes a sum (the sum keys show for it, its answer to the cent
+  // is shown under it); the fee percentage and the rate are plain figures.
+  const numField = (k, label, note = null) => {
+    const money = PROPERTY_MONEY.includes(k)
+    return (
     <Field label={label}>
-      <TextInput inputMode="decimal" value={form[k]} onChange={(e) => set(k, e.target.value)} placeholder="—"
-        aria-invalid={unreadable.includes(k) || negative.includes(k) ? true : undefined} />
+      <TextInput inputMode="decimal" {...(money ? { 'data-sum': '' } : {})} value={form[k]} onChange={(e) => set(k, e.target.value)} placeholder="—"
+        aria-invalid={unreadable.includes(k) || cents.includes(k) || over.includes(k) || negative.includes(k) ? true : undefined} />
       {unreadable.includes(k) && (
         <p role="alert" className="mt-1 text-xs font-bold text-red-400">Not understood. Check the figure.</p>
+      )}
+      {cents.includes(k) && (
+        <p role="alert" className="mt-1 text-xs font-bold text-red-400">Cents go to two places. Check the figure.</p>
+      )}
+      {over.includes(k) && (
+        <p role="alert" className="mt-1 text-xs font-bold text-red-400">A percentage of the rent goes up to 100.</p>
       )}
       {negative.includes(k) && (
         <p role="alert" className="mt-1 text-xs font-bold text-red-400">A cost: type it without a minus sign.</p>
       )}
+      {note && <p className="mt-1 text-xs text-slate-400">{note}</p>}
+      {money && <SumAnswer text={form[k]} allowNegative={k !== 'maintenanceReserve'} />}
     </Field>
-  )
+    )
+  }
   const save = () => {
     if (refused) return
     // A property with no record of its own yet is created with its name.
@@ -312,7 +330,7 @@ function PropertySheet({ p, onClose }) {
           <TextInput value={form.insuranceCarrier} onChange={(e) => set('insuranceCarrier', e.target.value)} />
         </Field>
         {numField('rentAmount', 'Rent /mo')}
-        {numField('managementFee', 'Mgmt fee /mo')}
+        {numField('managementFeePct', 'Mgmt fee %', earlierFeeLine(p.managementFee, feePctSet))}
         {numField('maintenanceReserve', 'Maint. reserve /mo')}
       </div>
       <div className="mb-1 mt-2 text-xs font-black uppercase tracking-widest text-sky-400">KPI inputs</div>

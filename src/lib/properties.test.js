@@ -52,6 +52,33 @@ describe('B1: the planned line', () => {
     expect(plannedLine({ rentAmount: 100, managementFee: 99.5 }))
       .toBe('Planned: $100 rent − $99.50 management = $0.50 a month before the mortgage.')
   })
+  it('with no percentage set, an earlier dollar fee gives today\'s line exactly', () => {
+    for (const pct of [undefined, null, '']) {
+      expect(plannedLine({ rentAmount: 1450, managementFee: 116, maintenanceReserve: 72.5, managementFeePct: pct }))
+        .toBe('Planned: $1,450 rent − $116 management − $72.50 reserve = $1,261.50 a month before the mortgage.')
+    }
+  })
+  it('a percentage set is the fee: rent times the percentage, to the cent, shown with the percentage', () => {
+    expect(plannedLine({ rentAmount: 2200, managementFeePct: 10 }))
+      .toBe('Planned: $2,200 rent − $220 management (10%) = $1,980 a month before the mortgage.')
+    expect(plannedLine({ rentAmount: 1650, managementFeePct: 8.125, maintenanceReserve: 120 }))
+      .toBe('Planned: $1,650 rent − $134.06 management (8.125%) − $120 reserve = $1,395.94 a month before the mortgage.')
+    expect(plannedLine({ rentAmount: 1234.56, managementFeePct: '7.5' }))
+      .toBe('Planned: $1,234.56 rent − $92.59 management (7.5%) = $1,141.97 a month before the mortgage.')
+    expect(plannedLine({ rentAmount: 1005, managementFeePct: 0.5 }))
+      .toBe('Planned: $1,005 rent − $5.03 management (0.5%) = $999.97 a month before the mortgage.')
+    // the rent is read to the cent first: 16.15 is held as 16.149999… and half of it is $8.075, so $8.08
+    expect(plannedLine({ rentAmount: 16.15, managementFeePct: 50 }))
+      .toBe('Planned: $16.15 rent − $8.08 management (50%) = $8.07 a month before the mortgage.')
+  })
+  it('a percentage set is the one used, over any earlier dollar fee; 0% takes no fee off', () => {
+    expect(plannedLine({ rentAmount: 2200, managementFee: 150, managementFeePct: 10 }))
+      .toBe('Planned: $2,200 rent − $220 management (10%) = $1,980 a month before the mortgage.')
+    expect(plannedLine({ rentAmount: 1800, managementFee: 150, managementFeePct: 0, maintenanceReserve: 100 }))
+      .toBe('Planned: $1,800 rent − $100 reserve = $1,700 a month before the mortgage.')
+    expect(plannedLine({ rentAmount: 1800, managementFee: 150, managementFeePct: 0 }))
+      .toBe('Planned: $1,800 rent a month before the mortgage.')
+  })
   it('only a rent above 0: none for a rent of 0, with or without a fee', () => {
     expect(plannedLine({ rentAmount: 0 })).toBeNull()
     expect(plannedLine({ rentAmount: 0, managementFee: 5 })).toBeNull()
@@ -63,11 +90,13 @@ describe('B1: the planned line', () => {
     expect(hasRentFigure({ rentAmount: '1200' })).toBe(true)
     for (const v of [undefined, null, '', 'abc']) expect(hasRentFigure({ rentAmount: v })).toBe(false)
   })
-  it('the sheet refuses a negative fee or reserve, as typed', () => {
-    expect(negativeCosts({ managementFee: '-20', maintenanceReserve: '15' })).toEqual(['managementFee'])
-    expect(negativeCosts({ managementFee: '-$1,200', maintenanceReserve: '- 3' })).toEqual(['managementFee', 'maintenanceReserve'])
-    expect(negativeCosts({ managementFee: '0', maintenanceReserve: '' })).toEqual([])
-    expect(negativeCosts({ managementFee: 'abc', maintenanceReserve: -0.01, rentAmount: '-5' })).toEqual(['maintenanceReserve'])
+  it('the sheet refuses a negative fee percentage or reserve, as typed', () => {
+    expect(negativeCosts({ managementFeePct: '-20', maintenanceReserve: '15' })).toEqual(['managementFeePct'])
+    expect(negativeCosts({ managementFeePct: '-1.5%', maintenanceReserve: '- 3' })).toEqual(['managementFeePct', 'maintenanceReserve'])
+    expect(negativeCosts({ managementFeePct: '0', maintenanceReserve: '' })).toEqual([])
+    expect(negativeCosts({ managementFeePct: 'abc', maintenanceReserve: -0.01, rentAmount: '-5' })).toEqual(['maintenanceReserve'])
+    // the dollar fee is no longer a field of the sheet: whatever is stored there is not the sheet's to refuse
+    expect(negativeCosts({ managementFee: '-20' })).toEqual([])
   })
 })
 

@@ -286,26 +286,67 @@ export function withoutId(d) {
   return rest
 }
 
-// What saving the property sheet changes, and which figures it cannot read.
+// What saving the property sheet changes, and which figures it cannot take.
 // Only a field that differs is written: a save with nothing changed writes
-// nothing, a stored 0 stays 0, and a figure the form cannot fully read is
-// reported so the save is refused instead of storing "not set" over it.
-const PROPERTY_NUMBERS = ['interestRate', 'managementFee', 'maintenanceReserve', 'rentAmount',
+// nothing, a stored 0 stays 0, and a figure the form cannot take is reported so
+// the save is refused instead of storing "not set" or another number over it.
+// The management fee is typed as a percentage of the rent (managementFeePct). The
+// dollar fee entered before it (managementFee) is not a field of the sheet: no save
+// ever writes, converts or clears it.
+const PROPERTY_NUMBERS = ['interestRate', 'managementFeePct', 'maintenanceReserve', 'rentAmount',
   'purchasePrice', 'estValue', 'mortgageBalance', 'cashInvested']
 const PROPERTY_TEXT = ['mortgageHolder', 'insuranceCarrier', 'notes']
+// The money figures, read as a money field reads everywhere else (lib/money). The
+// fee percentage and the interest rate are rates: plain figures read exactly as
+// typed, any places, no sums.
+export const PROPERTY_MONEY = ['maintenanceReserve', 'rentAmount', 'purchasePrice', 'estValue', 'mortgageBalance', 'cashInvested']
+
+/**
+ * One figure of the property sheet as typed: { value, problem }. value is the
+ * number to store (null for blank); problem is 'unreadable' or, for a money
+ * figure, 'cents' (a plain figure with more than two places after the point:
+ * it would be stored as typed, not to the cent), or for the fee percentage
+ * 'over' (above 100). The fee percentage takes no dollar sign: a "$" there is
+ * a dollar figure typed in the wrong field. A money figure takes what it
+ * always took (digits, $, thousands commas, a minus, a %), stored as before, and
+ * also a sum, whose answer to the cent is stored. A minus is a matter for the
+ * caller (negativeCosts).
+ */
+export function propertyFigure(k, raw) {
+  const text = String(raw ?? '')
+  const plain = plainNumber(text)
+  if (k === 'managementFeePct') {
+    if (plain === undefined || text.includes('$')) return { value: undefined, problem: 'unreadable' }
+    return plain > 100 ? { value: undefined, problem: 'over' } : { value: plain, problem: null }
+  }
+  if (!PROPERTY_MONEY.includes(k)) return plain === undefined ? { value: undefined, problem: 'unreadable' } : { value: plain, problem: null }
+  if (plain !== undefined) return plain != null && /\.\d{3}/.test(text) ? { value: undefined, problem: 'cents' } : { value: plain, problem: null }
+  const problem = amountProblem(text, { allowNegative: true })
+  return problem ? { value: undefined, problem } : { value: parseAmount(text), problem: null }
+}
+
 export function propertyChanges(p, form) {
   const patch = {}
   const unreadable = []
+  const cents = []
+  const over = []
   for (const k of PROPERTY_NUMBERS) {
-    const v = plainNumber(form[k])
+    // A money figure as it opened, while nobody types in it, is never flagged for
+    // its places or rewritten (whatever was stored); text that is no figure at
+    // all is still flagged, as it always was.
+    const untouched = PROPERTY_MONEY.includes(k) && String(form[k] ?? '') === String(p[k] ?? '')
+    const { value, problem } = propertyFigure(k, form[k])
+    if (untouched) { if (problem === 'unreadable') unreadable.push(k); continue }
     // A figure stored as text ("1200") is the same figure, not an edit.
     const cur = p[k] == null || p[k] === '' ? null : Number(p[k])
-    if (v === undefined) unreadable.push(k)
-    else if (v !== cur) patch[k] = v
+    if (problem === 'cents') cents.push(k)
+    else if (problem === 'over') over.push(k)
+    else if (problem) unreadable.push(k)
+    else if (value !== cur) patch[k] = value
   }
   for (const k of PROPERTY_TEXT) if ((form[k] || '') !== (p[k] || '')) patch[k] = form[k] || ''
   if (!!form.isRental !== !!p.isRental) patch.isRental = !!form.isRental
-  return { patch, unreadable }
+  return { patch, unreadable, cents, over }
 }
 
 // ------------------------------------------------------------------ missions

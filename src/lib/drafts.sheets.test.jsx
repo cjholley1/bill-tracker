@@ -67,6 +67,10 @@ const SHEETS = [
   { name: 'a property', saved: ELM, changed: [{ ...ELM, rentAmount: 1900 }, { ...ELM, notes: 'new roof' }],
     props: (x) => ({ p: x, onClose: vi.fn() }), shut: { p: null },
     type: (s) => textIn(s, (e) => String(e.props.value) === '1800').props.onChange({ target: { value: '1850' } }) },
+  // the fee percentage is kept, put back and dropped as the other figures are (Harbor-style made-up figures)
+  { name: "a property's fee percentage", saved: { ...ELM, managementFeePct: 8 }, changed: [{ ...ELM, managementFeePct: 9 }, { ...ELM, managementFeePct: null }],
+    props: (x) => ({ p: x, onClose: vi.fn() }), shut: { p: null },
+    type: (s) => textIn(s, (e) => String(e.props.value) === '8').props.onChange({ target: { value: '9.5' } }) },
   { name: 'a new property', props: () => ({ open: true, onClose: vi.fn() }), shut: { open: false },
     type: (s) => textIn(s, (e) => e.props.placeholder === 'e.g. Maple Duplex').props.onChange({ target: { value: 'Birch Court' } }) },
   { name: 'a mission', saved: ROOF, changed: [{ ...ROOF, targetAmount: -15000 }, { ...ROOF, targetDate: { year: 2027, month: 9 } }],
@@ -80,7 +84,7 @@ const SHEETS = [
 ]
 const COMPONENT = {
   "a bill's month": EditInstanceSheet, 'a one-off': OneOffSheet, 'a recurring bill': TemplateSheet, 'a new account or bill': TemplateSheet,
-  'a property': PropertySheet, 'a new property': AddPropertySheet, 'a mission': MissionSheet, 'a new mission': MissionSheet, 'balances on the 1st': BalancesSheet,
+  'a property': PropertySheet, "a property's fee percentage": PropertySheet, 'a new property': AddPropertySheet, 'a mission': MissionSheet, 'a new mission': MissionSheet, 'balances on the 1st': BalancesSheet,
 }
 const drive = (sh) => {
   const props = sh.props(sh.saved)

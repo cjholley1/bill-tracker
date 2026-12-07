@@ -374,7 +374,7 @@ describe('what saving the property sheet writes', () => {
     cashInvested: '', notes: '', ...o })
 
   it('a save with nothing changed writes nothing: a stored 0 stays 0 and an unset note stays unset', () => {
-    expect(propertyChanges(p, form())).toEqual({ patch: {}, unreadable: [] })
+    expect(propertyChanges(p, form())).toEqual({ patch: {}, unreadable: [], cents: [], over: [] })
   })
   it('only the field that changed is written, with every decimal kept', () => {
     expect(propertyChanges(p, form({ interestRate: '5.875%' })).patch).toEqual({ interestRate: 5.875 })
@@ -385,7 +385,7 @@ describe('what saving the property sheet writes', () => {
   it('a figure stored as text or with a minus is the same figure, not an edit, and does not block the save', () => {
     const p = { id: 'elm', name: 'Elm Street', rentAmount: '1200', cashInvested: -500, interestRate: 6.125, notes: 'old' }
     const form = { rentAmount: '1200', cashInvested: '-500', interestRate: '6.125', notes: 'new' }
-    expect(propertyChanges(p, form)).toEqual({ patch: { notes: 'new' }, unreadable: [] })
+    expect(propertyChanges(p, form)).toEqual({ patch: { notes: 'new' }, unreadable: [], cents: [], over: [] })
   })
 
   it('an emptied figure becomes not set, and a typed 0 is 0', () => {
@@ -393,11 +393,52 @@ describe('what saving the property sheet writes', () => {
     expect(propertyChanges(p, form({ rentAmount: '0' })).patch).toEqual({ rentAmount: 0 })
   })
   it('a figure it cannot read is reported and never turned into a value', () => {
-    for (const bad of ['12abc', '(500)', '100+20', '5,0000', '12,50']) {
+    for (const bad of ['12abc', '5,0000', '12,50', '1.2.3', '100+']) {
       const r = propertyChanges(p, form({ mortgageBalance: bad }))
       expect(r.unreadable).toEqual(['mortgageBalance'])
       expect('mortgageBalance' in r.patch).toBe(false)
     }
+    // the rate reads a plain figure only, as it always has: no sums, no brackets
+    for (const bad of ['12abc', '(500)', '100+20', '5,0000', '12,50']) {
+      const r = propertyChanges(p, form({ interestRate: bad }))
+      expect(r.unreadable).toEqual(['interestRate'])
+      expect('interestRate' in r.patch).toBe(false)
+    }
+  })
+  it('a money figure reads a sum to the cent, and a plain figure with three places is reported, not rounded', () => {
+    expect(propertyChanges(p, form({ mortgageBalance: '198000-1600.5' })).patch).toEqual({ mortgageBalance: 196399.5 })
+    expect(propertyChanges(p, form({ mortgageBalance: '(500)' })).patch).toEqual({ mortgageBalance: -500 })
+    const r = propertyChanges(p, form({ mortgageBalance: '196400.125' }))
+    expect(r).toEqual({ patch: {}, unreadable: [], cents: ['mortgageBalance'], over: [] })
+    // the fee percentage and the rate keep every place typed
+    expect(propertyChanges(p, form({ managementFeePct: '8.125', interestRate: '5.8755' })))
+      .toEqual({ patch: { managementFeePct: 8.125, interestRate: 5.8755 }, unreadable: [], cents: [], over: [] })
+  })
+  it('the fee is a percentage of the rent in a field of its own: 0 to 100, no sums, no dollar sign', () => {
+    expect(propertyChanges(p, form({ managementFeePct: '10' })).patch).toEqual({ managementFeePct: 10 })
+    expect(propertyChanges(p, form({ managementFeePct: '100%' })).patch).toEqual({ managementFeePct: 100 })
+    expect(propertyChanges(p, form({ managementFeePct: '0' })).patch).toEqual({ managementFeePct: 0 })
+    expect(propertyChanges(p, form({ managementFeePct: '' })).patch).toEqual({})
+    expect(propertyChanges({ ...p, managementFeePct: 9 }, form({ managementFeePct: 9 })).patch).toEqual({})
+    expect(propertyChanges({ ...p, managementFeePct: 9 }, form({ managementFeePct: '' })).patch).toEqual({ managementFeePct: null })
+    for (const v of ['100.5', '250']) expect(propertyChanges(p, form({ managementFeePct: v }))).toEqual({ patch: {}, unreadable: [], cents: [], over: ['managementFeePct'] })
+    for (const v of ['5+5', '$10', '10 dollars', '(5)']) {
+      const r = propertyChanges(p, form({ managementFeePct: v }))
+      expect(r.unreadable, v).toEqual(['managementFeePct'])
+      expect('managementFeePct' in r.patch, v).toBe(false)
+    }
+  })
+  it('the dollar fee entered before the percentage is never written, whatever the form holds', () => {
+    for (const f of [form(), form({ managementFee: 150 }), form({ managementFee: '' }), form({ managementFeePct: '10', managementFee: '1' })]) {
+      expect('managementFee' in propertyChanges({ ...p, managementFee: 150 }, f).patch).toBe(false)
+    }
+  })
+  it('a money figure as stored, left as it opened, is neither reported nor written, whatever its places', () => {
+    const q = { ...p, estValue: 312345.678, rentAmount: '1650.125' }
+    expect(propertyChanges(q, form({ estValue: 312345.678, rentAmount: '1650.125' }))).toEqual({ patch: {}, unreadable: [], cents: [], over: [] })
+    // text that is no figure at all is still reported, as it always was
+    const r = { ...p, purchasePrice: 'about 240k' }
+    expect(propertyChanges(r, form({ purchasePrice: 'about 240k' })).unreadable).toEqual(['purchasePrice'])
   })
 })
 
