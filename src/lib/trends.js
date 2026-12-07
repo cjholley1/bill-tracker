@@ -95,6 +95,18 @@ export function monthsBackToFirst(keys, today, min = 12) {
   return Math.max(min, today.y * 12 + (today.m - 1) - first)
 }
 
+// Which of the four views is showing, remembered the way the range is.
+export const VIEW_STORE_KEY = 'bt.trendsView'
+export function readView(valid, fallback) {
+  try {
+    const v = localStorage.getItem(VIEW_STORE_KEY)
+    return valid.includes(v) ? v : fallback
+  } catch { return fallback }
+}
+export function writeView(v) {
+  try { localStorage.setItem(VIEW_STORE_KEY, v) } catch { /* private mode: the view just resets */ }
+}
+
 export const RANGE_STORE_KEY = 'bt.trendsRange'
 export function readRange(valid, fallback = '12m') {
   try {

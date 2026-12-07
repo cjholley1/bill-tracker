@@ -4,6 +4,10 @@ import {
   Tooltip, CartesianGrid, ReferenceLine, LabelList,
 } from 'recharts'
 import { useData } from '../lib/DataContext'
+import { buildLedger } from '../lib/advisor'
+import { Health } from './trends/Health'
+import { Flow } from './trends/Flow'
+import { LongView } from './trends/LongView'
 import { trailingMonths, monthKey, MONTHS } from '../lib/dates'
 import { useToday } from '../lib/useToday'
 import { fmt, fmtSigned } from '../lib/money'
@@ -13,7 +17,12 @@ import { Card } from '../components/ui'
 import { useDropChartMeasure } from '../components/chartMeasure'
 import {
   categoryTotals, cardSpend, cardShortfall, axisMoney, checkingBalance, monthsBackToFirst, readRange, writeRange,
+  readView, writeView,
 } from '../lib/trends'
+
+// The four views, Health first and the default. All charts is the screen as it was.
+export const VIEWS = [['health', 'Health'], ['flow', 'Flow'], ['long', 'Long view'], ['all', 'All charts']]
+const VIEW_KEYS = VIEWS.map(([k]) => k)
 
 // 'All' has no fixed length: it reaches back to the first month that holds data.
 const RANGES = [['12m', 12], ['24m', 24], ['All', null]]
@@ -58,6 +67,36 @@ function monthCashFlow(map, y, m) {
 
 export function Trends() {
   useDropChartMeasure()
+  const { instances, templates, missions } = useData()
+  const today = useToday()
+  const [view, setView] = useState(() => readView(VIEW_KEYS, 'health'))
+  const pickView = (k) => { setView(k); writeView(k) }
+  const ledger = useMemo(() => (view === 'all' ? null
+    : buildLedger({ instances, templates, rentalGroups: PROPERTY_CATEGORIES, today })), [view, instances, templates, today])
+
+  return (
+    <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-extrabold text-slate-100">📈 Trends</h1>
+      </div>
+      <div className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-slate-800 p-1" role="tablist" aria-label="Trends view">
+        {VIEWS.map(([k, name]) => (
+          <button key={k} role="tab" aria-selected={view === k} onClick={() => pickView(k)}
+            className={`min-h-[44px] rounded-lg px-1 text-xs font-bold leading-tight ${view === k ? 'bg-emerald-500 text-slate-950' : 'text-slate-300'}`}>
+            {name}
+          </button>
+        ))}
+      </div>
+      {view === 'health' && <Health L={ledger} />}
+      {view === 'flow' && <Flow L={ledger} missions={missions} />}
+      {view === 'long' && <LongView L={ledger} />}
+      {view === 'all' && <AllCharts />}
+    </div>
+  )
+}
+
+/** The Trends screen as it was before the four views, unchanged in what it shows. */
+function AllCharts() {
   const { instances, templates } = useData()
   const today = useToday()
   const [rangeKey, setRangeKey] = useState(() => readRange(RANGE_KEYS))
@@ -169,11 +208,7 @@ export function Trends() {
   const lastYear = `${MONTHS[today.m - 1]} ${today.y - 1}`
 
   return (
-    <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-extrabold text-slate-100">📈 Trends</h1>
-      </div>
-
+    <>
       <Card className="mt-4 grid grid-cols-3 divide-x divide-slate-800 text-center">
         <div className="p-3">
           <div className="font-mono font-bold text-emerald-400">{fmt(avgs.income)}</div>
@@ -268,7 +303,7 @@ export function Trends() {
         <div className="flex shrink-0 gap-1 rounded-xl bg-slate-800 p-1">
           {RANGES.map(([k]) => (
             <button key={k} onClick={() => pickRange(k)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold ${rangeKey === k ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
+              className={`min-h-[44px] min-w-[44px] rounded-lg px-3 py-1.5 text-xs font-bold ${rangeKey === k ? 'bg-emerald-500 text-slate-950' : 'text-slate-400'}`}>
               {k}
             </button>
           ))}
@@ -332,7 +367,7 @@ export function Trends() {
           </Bar>
         </BarChart>
       </ChartCard>
-    </div>
+    </>
   )
 }
 

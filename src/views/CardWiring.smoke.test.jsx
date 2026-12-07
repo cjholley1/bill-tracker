@@ -26,6 +26,7 @@ const { configureCategories } = await import('../lib/status.js')
 beforeAll(() => {
   const store = new Map()
   globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
+  store.set('bt.trendsView', 'all') // Trends opens on Health; these pins are on the screen as it was, now All charts
   configureCategories({ config: { groups: [{ name: 'Harbor Flat', rental: true }] } })
 })
 afterAll(() => configureCategories({}))

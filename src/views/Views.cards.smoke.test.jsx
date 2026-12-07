@@ -22,6 +22,7 @@ const { addMonths } = await import('../lib/dates.js')
 beforeAll(() => {
   const store = new Map()
   globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) }
+  store.set('bt.trendsView', 'all') // Trends opens on Health; these pins are on the screen as it was, now All charts
 })
 
 const visa = { id: 'visa', key: 'visa', name: 'Skyline Visa', category: 'Credit Card', type: 'Expense', active: true, amount: -300 }

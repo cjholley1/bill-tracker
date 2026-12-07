@@ -1,0 +1,998 @@
+// The Trends screen's four views: the switcher, Health, Flow and Long view on a
+// made-up household, on one with three months of history and on one with no
+// balance rows. Rendered to markup; each chart shows its data, its yardstick
+// lines and the tooltip of its last point as text. Synthetic data only.
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+const ctx = { current: null }
+const clock = vi.hoisted(() => ({ today: { y: 2027, m: 1, day: 10 } }))
+vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current, DEFAULT_ENVELOPES: [] }))
+vi.mock('../lib/useToday', () => ({ useToday: () => clock.today }))
+vi.mock('recharts', async () => {
+  const React = await import('react')
+  const Tooltip = ({ content, __data }) => (content && __data?.length
+    ? <div data-tip="">{React.cloneElement(content, { active: true, payload: [{ payload: __data[__data.length - 1] }] })}</div> : null)
+  const chart = (name) => ({ data, children }) => (
+    <>
+      <pre data-chart={name}>{JSON.stringify(data)}</pre>
+      {React.Children.map(children, (c) => (c && c.type === Tooltip ? React.cloneElement(c, { __data: data }) : c))}
+    </>
+  )
+  const none = () => null
+  // An axis with a fixed scale prints it, ticks formatted as drawn, so a test can read what the reader would.
+  const YAxis = ({ domain, ticks, tickFormatter, hide }) => (Array.isArray(domain) && domain.every(Number.isFinite)
+    ? <i data-yaxis={JSON.stringify({ domain, ticks: ticks ?? null, labels: (ticks || []).map((t) => (tickFormatter ? tickFormatter(t) : String(t))), hide: !!hide })} />
+    : null)
+  return {
+    ResponsiveContainer: ({ children, height }) => <div data-box-h={height}>{children}</div>, Tooltip,
+    LineChart: chart('line'), BarChart: chart('bar'), ComposedChart: chart('composed'),
+    ReferenceLine: ({ y, label }) => <i data-ref={y} data-label={label?.value ?? ''} data-pos={label?.position ?? ''} />,
+    Line: none, Bar: none, Cell: none, XAxis: none, YAxis, CartesianGrid: none, LabelList: none,
+  }
+})
+const { Trends, VIEWS } = await import('./Trends.jsx')
+const { configureCategories } = await import('../lib/status.js')
+const { addMonths } = await import('../lib/dates.js')
+const A = await import('../lib/advisor.js')
+
+const store = new Map()
+beforeAll(() => {
+  globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
+  configureCategories({ config: { groups: [{ name: 'Harbor Flat', rental: true }, { name: 'Elm Street', rental: true }, { name: 'Home', rental: false }] } })
+})
+afterAll(() => configureCategories({}))
+beforeEach(() => store.clear())
+
+const TEMPLATES = [
+  { id: 'chk', key: 'chk', name: 'Cedar Checking Balance', type: 'Balance', category: 'Balance' },
+  { id: 'sav', key: 'sav', name: 'Larkspur Savings Balance', type: 'Balance', category: 'Balance', accountKind: 'savings' },
+]
+function household({ months = 30, noBalances = false, vacant = 0 } = {}) {
+  const rows = []
+  const T = clock.today
+  for (let k = months; k >= 0; k--) {
+    const { y, m } = addMonths(T.y, T.m, -k)
+    const r = (key, category, type, amount, more = {}) =>
+      rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount, dueDay: 5, paid: true, ...more })
+    r('Paycheck', 'Income', 'Income', y >= 2026 ? 6300 : 6000)
+    r('Home Mortgage', 'Home', 'Expense', -1700)
+    r('Phone', 'Bill', 'Expense', -85)
+    r('Electric', 'Bill', 'Expense', -(120 + (m % 4) * 15))
+    r('Orchard Rewards Card', 'Credit Card', 'Expense', -(700 + (m % 3) * 50) * (y >= 2026 ? 1.12 : 1))
+    r('Groceries', 'Food', 'Expense', -(900 + (m % 2) * 60))
+    if (k > vacant) r('Harbor Rent', 'Harbor Flat', 'Income', 1450)
+    r('Harbor Mortgage', 'Harbor Flat', 'Expense', -980)
+    r('Harbor HOA', 'Harbor Flat', 'Expense', -210)
+    r('Elm Rent', 'Elm Street', 'Income', 1800)
+    r('Elm Mortgage', 'Elm Street', 'Expense', -1150)
+    r('To Larkspur Savings', 'Transfer', 'Transfer', -300)
+    if (!noBalances) {
+      r('chk', 'Balance', 'Balance', 3200 + (m % 5) * 100, { estimated: k === 0 })
+      r('sav', 'Balance', 'Balance', 6000 + (months - k) * 300, { estimated: k === 0 })
+    }
+  }
+  return rows
+}
+const MISSIONS = [
+  { id: 'roof', description: 'New roof', targetAmount: 18000, targetDate: { year: 2028, month: 6 }, checked: true, status: 'active' },
+  { id: 'trip', description: 'Lake trip', targetAmount: 3000, targetDate: { year: 2027, month: 7 }, checked: false, status: 'active' },
+]
+const use = (rows, missions = MISSIONS) => { ctx.current = { instances: rows, templates: TEMPLATES, missions } }
+const html = (view) => { if (view) store.set('bt.trendsView', view); return renderToStaticMarkup(<Trends />) }
+const text = (h) => h.replace(/<pre[^>]*>[^<]*<\/pre>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/<!-- -->/g, '')
+  .replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ')
+const charts = (h) => [...h.matchAll(/data-chart="(\w+)">([^<]*)</g)].map((m) => ({ kind: m[1], data: JSON.parse(m[2].replace(/&quot;/g, '"')) }))
+const refs = (h) => [...h.matchAll(/data-ref="([^"]*)" data-label="([^"]*)"/g)].map((m) => ({ y: Number(m[1]), label: m[2] }))
+const ledger = (rows) => A.buildLedger({ instances: rows, templates: TEMPLATES, rentalGroups: ['Harbor Flat', 'Elm Street'], today: clock.today })
+const BAD_TEXT = /NaN|undefined|Infinity|\$-|null/
+
+describe('the switcher', () => {
+  it('four views under the title, Health first and the default; each a 44 px target', () => {
+    use(household())
+    const h = html()
+    expect(VIEWS.map(([, n]) => n)).toEqual(['Health', 'Flow', 'Long view', 'All charts'])
+    const tabs = [...h.matchAll(/<button[^>]*role="tab"[^>]*aria-selected="(true|false)"[^>]*class="([^"]*)"[^>]*>([^<]*)</g)]
+    expect(tabs.map((t) => t[3])).toEqual(['Health', 'Flow', 'Long view', 'All charts'])
+    expect(tabs.map((t) => t[1])).toEqual(['true', 'false', 'false', 'false'])
+    for (const t of tabs) expect(t[2]).toContain('min-h-[44px]')
+    expect(h.indexOf('📈 Trends')).toBeLessThan(h.indexOf('role="tablist"'))
+  })
+  it('the chosen view is remembered in browser storage, and a stored view that is no view falls back to Health', () => {
+    use(household())
+    for (const [k] of VIEWS) expect(html(k)).toMatch(new RegExp(`aria-selected="true"[^>]*>${VIEWS.find(([x]) => x === k)[1]}<`))
+    store.set('bt.trendsView', 'nonsense')
+    expect(html()).toMatch(/aria-selected="true"[^>]*>Health</)
+  })
+  it('every button on every view is at least 44 px', () => {
+    use(household())
+    for (const [k] of VIEWS) {
+      for (const b of html(k).matchAll(/<button[^>]*class="([^"]*)"/g)) expect(b[1]).toMatch(/min-h-\[44px\]/)
+    }
+  })
+})
+
+describe('Health on the made-up household', () => {
+  const rows = household({ vacant: 4 })
+  const H = A.healthRead(ledger(rows))
+  let h, t
+  beforeAll(() => { use(rows); h = html('health'); t = text(h) })
+  it('opens with the one-sentence verdict on what was kept of each dollar, against the 12 months before', () => {
+    expect(t).toContain(`In the 12 months to December 2026 you kept ${H.kept.cents}¢ of every dollar that came in. In the 12 before, ${H.kept.prior}¢. Kept means moved to savings or left in the account.`)
+  })
+  it('six vital signs, each with a verdict chip that carries an icon and a word', () => {
+    for (const title of ['Share of income kept', 'Cushion', 'Bills that do not move', 'Spending against the year before', 'Rentals after their costs', 'Share of income to debt payments']) {
+      expect(t).toContain(title)
+    }
+    const chips = [...t.matchAll(/(✓ On track|◐ Watch|! Act|– Not set up|– Not enough data|– No balance on record|– No rentals)/g)].map((m) => m[1])
+    expect(chips).toHaveLength(6)
+    expect(chips[5]).toBe('– Not set up')
+  })
+  it('each figure is the library figure, and each card names its yardstick with its values', () => {
+    expect(t).toContain(`${H.kept.cents}¢ of each $1`)
+    expect(t).toContain(`${H.cushion.months} months`)
+    expect(t).toContain(`${H.fixed.share}% of income`)
+    expect(t).toContain('Yardstick: 15¢ or more of each dollar on track, 10 to 15¢ watch, under 10¢ act.')
+    expect(t).toContain('Yardstick: 6 months of spending or more on track, 3 to 6 watch, under 3 act.')
+    expect(t).toContain('Yardstick: 50% of income or less on track, 50 to 65% watch, above 65% act.')
+    expect(t).toContain('Yardstick: Spending growing no faster than income on track, faster watch, more than 5 points faster act.')
+    expect(t).toContain("Yardstick: On track when every rental's 12-month net is zero or better; watch when one is below zero; act when the rentals together are below zero.")
+    expect(t).toContain('Counted as not moving: a bill that came due at least 2 times in the months read (up to 12), not on a card, at one amount each time to within 1%, or repriced now and then with each amount held 3 times or more in a row (the first and last amounts may show fewer times where the months read cut them off, as long as one amount held 3 times or more); it counts at what was paid.')
+  })
+  it('the yardsticks are drawn on the charts', () => {
+    const ys = refs(h).map((r) => r.y)
+    for (const y of [15, 10, 6, 3, 50, 65, 0]) expect(ys).toContain(y)
+    expect(ys).toContain(H.growth.incomePct)
+    expect(ys).toContain(H.growth.incomePct + 5)
+  })
+  it('the charts end on the figures their cards show', () => {
+    const c = charts(h)
+    expect(c[0].data.at(-1).value).toBe(H.kept.cents)
+    expect(c[1].data.at(-1).value).toBe(H.cushion.months)
+    expect(c[2].data.at(-1).value).toBe(H.fixed.share)
+  })
+  it('every chart tooltip names the month in full', () => {
+    const tips = [...h.matchAll(/data-tip=""><div[^>]*><div class="text-slate-400">([^<]*)</g)].map((m) => m[1])
+    expect(tips.length).toBe(charts(h).length)
+    for (const name of tips) expect(name).toMatch(/^(January|February|March|April|May|June|July|August|September|October|November|December) \d{4}$/)
+  })
+  it('"Look here first": up to three findings, each priced a month and a year, with the rule; and the not-advice line', () => {
+    expect(t).toContain('Look here first')
+    const found = [...h.matchAll(/data-finding="([^"]+)"/g)].map((m) => m[1])
+    expect(found).toEqual(H.findings.map((f) => f.key))
+    expect(found.length).toBeGreaterThan(0)
+    expect(found.length).toBeLessThanOrEqual(3)
+    for (const f of H.findings) {
+      expect(t).toContain(`$${f.perMonth.toLocaleString()} a month $${f.perYear.toLocaleString()} a year`)
+      expect(t).toContain(f.rule)
+    }
+    expect(t).toContain('These are rules of thumb, not financial advice.')
+  })
+  it('the debt card says it is not set up, and why', () => {
+    expect(t).toContain('This needs your loan and mortgage bills marked as debt, which comes in a later update.')
+  })
+  it('says nothing that is not a figure', () => { expect(t).not.toMatch(BAD_TEXT) })
+})
+
+describe('Flow on the made-up household', () => {
+  const rows = household()
+  const L = ledger(rows)
+  let h, t
+  beforeAll(() => { use(rows); h = html('flow'); t = text(h) })
+  it('the typical month: every part in the legend, the shown dollars summing to the income shown', () => {
+    const tm = A.typicalMonth(L)
+    const parts = [...h.matchAll(/data-part="([^"]+)"[^>]*>.*?font-mono[^>]*>(?:▼ )?(-?)\$([\d,]+)</g)]
+    expect(parts.map((p) => p[1])).toEqual(tm.parts.map((p) => p.key))
+    const shown = parts.map((p) => (p[2] ? -1 : 1) * Number(p[3].replace(/,/g, '')))
+    expect(shown.reduce((s, v) => s + v, 0)).toBe(Math.round(tm.income / 100))
+    expect(t).toContain(`Income $${Math.round(tm.income / 100).toLocaleString()} 100%`)
+    expect(parts.map((p) => p[1])).toContain('Rentals')
+    expect(parts.map((p) => p[1])).not.toContain('Harbor Flat')
+  })
+  it('kept month by month with the 12-month average drawn over it', () => {
+    const c = charts(h).find((x) => x.kind === 'composed')
+    expect(c.data.map((p) => p.kept)).toEqual(A.lastWindow(L).map((r) => r.kept))
+    expect(c.data.at(-1).avg).toBe(A.keptPace(L))
+  })
+  it('levers either side of zero, each with its year', () => {
+    const lv = A.levers(L)
+    expect(lv.length).toBeGreaterThan(0)
+    const first = lv[0]
+    const perMonth = Math.round(Math.abs(first.delta) / 100)
+    expect(t).toContain(`${first.group} ${first.delta > 0 ? '▲' : '▼'} $${perMonth.toLocaleString()}/mo $${(perMonth * 12).toLocaleString()}/yr`)
+  })
+  it('each active mission against the savings balance now, with the pace it needs and the pace kept', () => {
+    const ms = A.missionsRead(L, MISSIONS)
+    // January's row is the app's estimate, moved from what was typed in December: said so, and not as today's
+    expect(t).toContain(`Savings estimated for January 2027 from the balance last entered (December 2026): $${Math.round(ms.savings.savings / 100).toLocaleString()}. Every mission`)
+    expect(t).not.toContain('Savings now')
+    expect([...h.matchAll(/data-mission="([^"]+)"/g)].map((m) => m[1])).toEqual(['trip', 'roof'])
+    expect(t).toContain('New roof $18,000 by June 2028, 17 months away')
+    const roof = ms.rows.find((r) => r.id === 'roof')
+    expect(t).toContain(`Needs $${Math.round(roof.need / 100).toLocaleString()}/mo`)
+  })
+  it('the months to a three- and a six-month cushion at the pace kept', () => {
+    const r = A.cushionReach(L)
+    for (const c of [r.three, r.six]) {
+      const line = t.match(new RegExp(`${c.months} months \\(\\$[\\d,]+\\): ([^.]*)\\.`))
+      expect(line).not.toBeNull()
+      if (c.monthsToGo === 0) expect(line[1]).toBe('✓ already there')
+      else if (c.monthsToGo != null) expect(line[1]).toContain(`${c.monthsToGo} month`)
+    }
+  })
+  it('says nothing that is not a figure', () => { expect(t).not.toMatch(BAD_TEXT) })
+})
+
+describe('Long view on the made-up household', () => {
+  const rows = household()
+  const L = ledger(rows)
+  let h, t
+  beforeAll(() => { use(rows); h = html('long'); t = text(h) })
+  it("each year's bar, and its squares summing to it", () => {
+    const years = A.yearsRead(L)
+    const bars = charts(h)[0].data
+    expect(bars.map((b) => b.kept)).toEqual(years.map((y) => y.kept))
+    for (const y of years) {
+      const cells = [...h.matchAll(new RegExp(`data-cell="${y.y}-(\\d+)" data-band="(-?\\d)"`, 'g'))]
+      expect(cells).toHaveLength(12)
+      const sum = A.seasonsRead(L).rows.find((r) => r.y === y.y).cells.reduce((s, c) => s + (c.kept || 0), 0)
+      expect(sum).toBe(y.kept)
+    }
+    expect(t).toContain('* Part of a year: 2024 has 6 complete months.')
+  })
+  it('the seasons name each square in full, mark short months, and name the ends of the scale', () => {
+    expect(h).toMatch(/<title>(January|February|March|April|May|June|July|August|September|October|November|December) \d{4}: (kept|short) \$[\d,]+<\/title>/)
+    expect(t).toMatch(/short \$[\d,]+\+ 0 kept \$[\d,]+\+/)
+    expect(t).toContain('Short months carry a − mark.')
+    expect(t).toContain('December 2026: kept $') // the readout starts on the latest month
+  })
+  it('cash over time with the three- and six-month lines; its last point over spending is the cushion', () => {
+    const H = A.healthRead(L)
+    const cash = charts(h).find((c) => c.kind === 'line').data
+    expect(cash.at(-1).cash).toBe(H.cushion.cash.cash)
+    expect(Math.round((cash.at(-1).cash / H.cushion.avgSpend) * 10) / 10).toBe(H.cushion.months)
+    const ys = refs(h).map((r) => r.y)
+    expect(ys).toContain(3 * H.cushion.avgSpend)
+    expect(ys).toContain(6 * H.cushion.avgSpend)
+  })
+  it('each rental as a business: net a month, months rent came in, spending as a share of rent, its own chart, no verdict', () => {
+    for (const r of A.rentalBusiness(L)) {
+      expect(t).toContain(`Rent came in ${r.monthsIn} of 12 months`)
+      expect(t).toContain(`Spending ${r.costShare}% of rent`)
+    }
+    expect([...h.matchAll(/data-rental="([^"]+)"/g)].map((m) => m[1])).toEqual(['Harbor Flat', 'Elm Street'])
+    expect(t).toContain('Spending as a share of rent is shown without a rule of thumb')
+  })
+  it('says nothing that is not a figure', () => { expect(t).not.toMatch(BAD_TEXT) })
+})
+
+describe('three months of history', () => {
+  beforeAll(() => use(household({ months: 3 })))
+  it('Health says how many months it has and that there is no year to compare', () => {
+    const t = text(html('health'))
+    expect(t).toContain('In the 3 complete months on record (October to December 2026) you kept')
+    expect(t).toContain('There is no earlier year on record to set it against.')
+    expect(t).toContain('This needs at least 3 months on record in both this year and the year before; there are 0.')
+    expect(t).not.toMatch(BAD_TEXT)
+  })
+  it('Flow and Long view say what they lack, and nothing reads NaN', () => {
+    const f = text(html('flow'))
+    expect(f).toContain('This needs 3 complete months in each of the last two years')
+    expect(f).not.toMatch(BAD_TEXT)
+    const l = text(html('long'))
+    expect(l).toContain('* Part of a year: 2026 has 3 complete months.')
+    expect(l).toContain('a month (the last 3 complete months).')
+    expect(l).toContain('The last 3 complete months, one bar a month;')
+    expect(l).not.toMatch(/last 12/)
+    expect(l).not.toMatch(BAD_TEXT)
+  })
+})
+
+describe('no balance rows', () => {
+  beforeAll(() => use(household({ noBalances: true })))
+  it('the cushion says what it lacks rather than reading $0 or 0 months', () => {
+    const t = text(html('health'))
+    expect(t).toContain('– No balance on record')
+    expect(t).toContain('No checking or savings balance is on record, so there is no cushion to measure.')
+    expect(t).not.toContain('0 months')
+    expect(t).not.toMatch(BAD_TEXT)
+  })
+  it('Flow cannot price the missions or the cushion, and says so', () => {
+    const t = text(html('flow'))
+    expect(t).toContain('No savings balance is on record, so the pace a mission needs cannot be worked out.')
+    expect(t).toContain('No checking or savings balance is on record, so the months to a cushion cannot be worked out.')
+    expect(t).not.toMatch(BAD_TEXT)
+  })
+  it('Long view has no cash chart and says why', () => {
+    const t = text(html('long'))
+    expect(t).toContain('No checking or savings balance is on record. Type a balance on the Month screen to see this.')
+    expect(t).not.toMatch(BAD_TEXT)
+  })
+})
+
+describe('nothing on record at all', () => {
+  it('every view says so and none reads NaN', () => {
+    use([], [])
+    for (const v of ['health', 'flow', 'long']) {
+      const t = text(html(v))
+      expect(t).not.toMatch(BAD_TEXT)
+    }
+    expect(text(html('health'))).toContain('There is no complete month with income on record yet, so there is nothing to judge.')
+  })
+})
+
+describe('yardstick labels', () => {
+  // Each chart's yardstick lines, as [y, label, position]; a chart is its <pre> and what follows it.
+  const perChart = (h) => h.split('<pre data-chart=').slice(1)
+    .map((c) => [...c.matchAll(/data-ref="([^"]*)" data-label="([^"]*)" data-pos="([^"]*)"/g)].map((m) => [Number(m[1]), m[2], m[3]]))
+    .filter((r) => r.length === 2)
+  it('where a chart has two yardstick lines, the upper label sits above its line and the lower below its own, so they never meet', () => {
+    use(household())
+    const pairs = [...perChart(html('health')), ...perChart(html('long'))]
+    expect(pairs.length).toBe(4) // kept, cushion and fixed bills on Health; cash on Long view
+    for (const pair of pairs) {
+      const [lower, upper] = [...pair].sort((a, b) => a[0] - b[0])
+      expect(upper[2]).toMatch(/^insideBottom/) // Recharts draws "insideBottom" text above a horizontal line
+      expect(lower[2]).toMatch(/^insideTop/) // and "insideTop" text below it
+    }
+  })
+})
+
+describe('the growth chart scale', () => {
+  it('rounds each end outward to a whole percent, so no end tick reads like 30.9%', async () => {
+    const { growthDomain } = await import('./trends/Health.jsx')
+    const [lo, hi] = growthDomain({ incomePct: 1.1 })
+    expect([lo(-1.1), hi(30.9)]).toEqual([-2, 31])
+    expect([lo(2.5), hi(3)]).toEqual([0, 9]) // 0 at least; 1.1 + 5 + 2 = 8.1 rounds up to 9
+    const [lo2] = growthDomain({ incomePct: -3.4 })
+    expect(lo2(1)).toBe(-4) // income's own line below 0 stays on the scale
+  })
+})
+
+describe("Flow's white mark is for spending greater than income, and parts below zero are drawn under the bar (reader S, D2 to D4)", () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 2, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  // December 2025 to February 2027: income 5,000, housing 2,000, food 1,000, checking 3,000, savings 10,000 each month.
+  const base = (extra = () => []) => {
+    const rows = []
+    for (let k = 14; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 2, -k)
+      const r = (key, category, type, amount, more = {}) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount, ...more })
+      r('pay', 'Pay', 'Income', 5000); r('rent', 'Housing', 'Expense', -2000); r('food', 'Food', 'Expense', -1000)
+      r('chk', 'Balance', 'Balance', 3000); r('sav', 'Balance', 'Balance', 10000)
+      extra(r)
+    }
+    return rows
+  }
+  const flow = (rows) => { use(rows, []); const h = html('flow'); return { h, t: text(h) } }
+  const MARK = 'The white mark is where income ran out'
+  it('S, spending 3,000 of 5,000 with 500 moved to savings: no mark, no strip', () => {
+    const { h, t } = flow(base((r) => r('save', 'Transfer', 'Transfer', -500)))
+    expect(t).not.toContain(MARK)
+    expect(h).not.toContain('data-mark')
+    expect(h).not.toContain('data-sources')
+  })
+  it('D2, 400 a month taken out of savings: no mark; the strip shows it in red and says so', () => {
+    const { h, t } = flow(base((r) => r('save', 'Transfer', 'Transfer', 400)))
+    expect(t).not.toContain(MARK)
+    expect(h).not.toContain('data-mark=')
+    expect(h).toContain('data-below="savings"')
+    expect(t).toContain('The striped strip under the bar is what paid for it: income $5,000 + $400 taken out of savings = $5,400, the whole bar.')
+    // without colour: the list's chip for the part below zero carries the strip's stripes, and the strip part has a gap before it
+    expect(h).toMatch(/data-part="savings"(?:(?!<\/li>).)*#7f1d1d 4px 7px/)
+    expect(h).toMatch(/data-below="savings" class="[^"]*border-l-2[^"]*"/)
+    expect(t).toContain('In the list, a part below zero has ▼ and a minus sign, and the strip\'s stripes on its chip.')
+    expect(h).toMatch(/data-part="savings"(?:(?!<\/li>).)*▼ (?:<!-- -->)?-/)
+    // the below-zero stripes lean the other way from Moved to savings' green ones, so they differ without colour
+    expect(h).toMatch(/data-below="savings"[^>]*repeating-linear-gradient\(45deg/)
+  })
+  it('a part above zero keeps its own colour on its chip, not the stripes', () => {
+    const { h } = flow(base((r) => r('save', 'Transfer', 'Transfer', -500)))
+    expect(h).not.toMatch(/data-part="savings"(?:(?!<\/li>).)*#7f1d1d 4px 7px/)
+    expect(h).toMatch(/data-part="savings"(?:(?!<\/li>).)*repeating-linear-gradient\(135deg/)
+  })
+  it('a long group name in the typical month wraps whole instead of being cut', () => {
+    const name = "Children's Activities, Lessons and Summer Camp"
+    const { h, t } = flow(base((r) => r('camp', name, 'Expense', -300)))
+    expect(t).toContain(name)
+    expect(h).not.toMatch(/data-part="[^"]*"(?:(?!<\/li>).)*truncate/)
+  })
+  it('D3, a refund larger than its group: no mark; Other below zero is drawn and named', () => {
+    const { h, t } = flow(base((r) => { r('shop', 'Shopping', 'Expense', -100); r('ref', 'Shopping', 'Expense', 600, { isCredit: true }) }))
+    expect(t).not.toContain(MARK)
+    expect(h).toContain('data-below="Other"')
+    expect(t).toContain('income $5,000 + $500 from Other being below zero (refunds larger than its spending, or bills on cards with no card payment) = $5,500, the whole bar.')
+  })
+  it('D4, card bills with no card payment: no mark; Other below zero is drawn and named', () => {
+    const { h, t } = flow(base((r) => r('sub', 'Subscription', 'Expense', -500, { onCard: true })))
+    expect(t).not.toContain(MARK)
+    expect(h).toContain('data-below="Other"')
+    expect(t).toContain('income $5,000 + $500 from Other being below zero')
+  })
+  it('spending 5,600 of 5,000: the mark and its sentence, and the 600 that came out of the account in red under the bar', () => {
+    const { h, t } = flow(base((r) => r('trip', 'Travel', 'Expense', -2600)))
+    expect(t).toContain(`${MARK}: more went out than came in.`)
+    expect(h).toContain('data-mark')
+    expect(h).toContain('data-below="left"')
+    expect(t).toContain('income $5,000 + $600 out of the account = $5,600, the whole bar.')
+    // the mark sits at income's share of the bar: 5,000 of 5,600
+    expect(h).toMatch(/data-mark="true" class="[^"]*" style="left:89\.28571428571429%"/)
+  })
+})
+
+describe('the reader\'s wording lines', () => {
+  let ht, ft
+  beforeAll(() => { use(household()); ht = text(html('health')); ft = text(html('flow')) })
+  it("Health's cushion card says what each reads when the missions' savings and the cushion's differ, and the same money only when they match", () => {
+    // this month's savings row is the app's estimate, 300 above the last one typed
+    expect(ht).toMatch(/Missions are measured against \$15,000 of savings \([A-Z][a-z]+ \d{4}, as on Projections\); this cushion counts \$14,700 of savings\./)
+    expect(ht).not.toContain('draw on the same money')
+    use(household().map((r) => ({ ...r, estimated: false })))
+    expect(text(html('health'))).toContain('Every mission and this cushion draw on the same money.')
+    use(household())
+  })
+  it("Flow's missions panel says Projections counts only ticked missions", () => {
+    expect(ft).toContain('Every active mission is listed here; the figure to save each month on Projections counts only the missions ticked there.')
+  })
+  it('the bills card says what the rule left out, a month', () => {
+    expect(ht).toMatch(/Left out: \$[\d,]+ a month of steady bills paid by card, \$[\d,]+ a month of bills whose amount changed from one time to the next( \(largest: [^)]+\))?\./)
+  })
+})
+
+describe('a rental on record part of the window says so, and the parts add to the total (reader N1, R1)', () => {
+  it('Elm Street four months: +$400 over 4 months on Health and Long view', () => {
+    const saved = clock.today
+    clock.today = { y: 2027, m: 3, day: 10 }
+    const rows = []
+    for (let k = 24; k >= 1; k--) {
+      const { y, m } = addMonths(2027, 3, -k)
+      const r = (key, category, type, amount) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount })
+      r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -1000)
+      if (k <= 4) { r('Elm Rent', 'Elm Street', 'Income', 1000); r('Elm Costs', 'Elm Street', 'Expense', -600) }
+    }
+    use(rows, [])
+    const ht = text(html('health')), lt = text(html('long'))
+    clock.today = saved
+    expect(ht).toContain('+$400 a month')
+    expect(ht).toContain('Elm Street +$400 over 4 months')
+    expect(lt).toContain('Average over 4 months on record')
+    expect(lt).toContain('Rent came in 4 of 4 months')
+  })
+})
+
+describe('the seasons bands stay apart for red-green colour-blind readers', () => {
+  // Machado 2009 at full severity, CIE76 difference: the reader's own check (cvd.ts).
+  const M = {
+    deuteranopia: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]],
+    protanopia: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  }
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+  const lab = ([r, g, b]) => {
+    const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (24389 / 27 * t + 16) / 116)
+    const X = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047, Y = 0.2126 * r + 0.7152 * g + 0.0722 * b, Z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883
+    return [116 * f(Y) - 16, 500 * (f(X) - f(Y)), 200 * (f(Y) - f(Z))]
+  }
+  const seen = (hex, m) => { const l = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255)); return lab(m.map((row) => Math.min(1, Math.max(0, row[0] * l[0] + row[1] * l[1] + row[2] * l[2])))) }
+  it('every neighbouring pair is at least 15 apart under deuteranopia and protanopia', async () => {
+    const { BAND_COLORS } = await import('./trends/LongView.jsx')
+    const order = [-3, -2, -1, 1, 2, 3]
+    for (const m of Object.values(M)) {
+      for (let i = 1; i < order.length; i++) {
+        const a = seen(BAND_COLORS[order[i - 1]], m), b = seen(BAND_COLORS[order[i]], m)
+        expect(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toBeGreaterThanOrEqual(15)
+      }
+    }
+  })
+})
+
+describe("a lever's group name is never cut short", () => {
+  it('a long name of the owner\'s own is printed whole, on its own line that wraps', () => {
+    const LONG = "Children's Activities, Lessons and Summer Camp"
+    const rows = []
+    for (let k = 24; k >= 1; k--) {
+      const { y, m } = addMonths(2027, 1, -k)
+      const r = (key, category, type, amount) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount })
+      r('pay', 'Pay', 'Income', 6000); r('food', 'Food', 'Expense', -1000)
+      r('kids', LONG, 'Expense', k > 12 ? -200 : -450)
+    }
+    use(rows, [])
+    const h = html('flow')
+    const li = h.match(/<li[^>]*data-lever="Children&#x27;s Activities, Lessons and Summer Camp"[\s\S]*?<\/li>/)
+    expect(li).not.toBeNull()
+    expect(li[0]).toMatch(/<span class="block break-words text-slate-200" data-lever-name="true">Children&#x27;s Activities, Lessons and Summer Camp<\/span>/)
+    // nothing in any lever row may cut text off
+    for (const row of h.match(/<li[^>]*data-lever=[\s\S]*?<\/li>/g)) expect(row).not.toMatch(/truncate|text-ellipsis|overflow-hidden/)
+  })
+  it("a long mission name is printed whole too, and nothing on Flow cuts text off", () => {
+    const LONG = 'Second-hand camper van for the long summer road trip'
+    use(household(), [{ id: 'van', description: LONG, targetAmount: 26000, targetDate: { year: 2029, month: 5 }, checked: true, status: 'active' }])
+    const h = html('flow')
+    const li = h.match(/<li[^>]*data-mission="van"[\s\S]*?<\/li>/)
+    expect(li).not.toBeNull()
+    expect(li[0]).toContain(LONG)
+    expect(h).not.toMatch(/truncate|text-ellipsis/)
+  })
+})
+
+// ------------------------------------------------------------------ second read: axes, zero lines, carried cash, left-out bills, rentals
+const P = await import('./trends/parts.jsx')
+/** Each chart in order, with the fixed scale its axis printed (null when its axis sets none). */
+const chartAxes = (h) => {
+  const out = []
+  for (const m of h.matchAll(/data-chart="(\w+)">([^<]*)<|data-yaxis="([^"]*)"/g)) {
+    if (m[1]) out.push({ kind: m[1], data: JSON.parse(m[2].replace(/&quot;/g, '"')), axis: null })
+    else if (out.length) out[out.length - 1].axis = JSON.parse(m[3].replace(/&quot;/g, '"'))
+  }
+  return out
+}
+/** What a money axis must be: $0 on it and inside the plot (never its top edge), every value in range, ticks round, evenly spaced and distinct as printed. */
+const sound = (axis, values) => {
+  const v = values.filter(Number.isFinite)
+  const [lo, hi] = axis.domain
+  expect(lo).toBeLessThanOrEqual(0)
+  expect(hi).toBeGreaterThan(0)
+  expect(lo).toBeLessThanOrEqual(Math.min(0, ...v))
+  expect(hi).toBeGreaterThanOrEqual(Math.max(0, ...v))
+  // a value below zero never sits on the bottom edge, where the x-axis would hide a line drawn there
+  if (v.some((x) => x < 0)) expect(lo).toBeLessThan(Math.min(...v))
+  if (axis.ticks) {
+    expect(axis.ticks).toContain(0)
+    expect(axis.ticks[0]).toBe(lo)
+    expect(axis.ticks[axis.ticks.length - 1]).toBe(hi)
+    const gaps = new Set(axis.ticks.slice(1).map((t, i) => t - axis.ticks[i]))
+    expect(gaps.size).toBe(1)
+    expect(new Set(axis.labels).size).toBe(axis.labels.length)
+    expect(axis.ticks.length).toBeLessThanOrEqual(9)
+  }
+}
+
+describe("every money chart's scale holds $0, with distinct round ticks (lead, 03:51)", () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 2, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  // Income 5,000, housing 2,000, food 1,000 a month, then whatever each case adds; `months` complete months before February 2027.
+  const rowsOf = (extra = () => {}, months = 14) => {
+    const rows = []
+    for (let k = months; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 2, -k)
+      const r = (key, category, type, amount, more = {}) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount, ...more })
+      r('pay', 'Pay', 'Income', 5000); r('rent', 'Housing', 'Expense', -2000); r('food', 'Food', 'Expense', -1000)
+      extra(r, k)
+    }
+    return rows
+  }
+  const keptAxis = (rows) => { use(rows, []); const h = html('flow'); return { h, c: chartAxes(h).find((x) => x.kind === 'composed') } }
+  const keptValues = (c) => c.data.flatMap((p) => [p.kept, p.avg])
+  it('all months the same, kept: from $0 up', () => {
+    const { c } = keptAxis(rowsOf())
+    sound(c.axis, keptValues(c))
+    expect(c.axis.domain[0]).toBe(0)
+  })
+  it('all months short the same $250 (the over household): distinct ticks, $0 inside the plot, bars hang below it', () => {
+    const { c, h } = keptAxis(rowsOf((r) => r('trip', 'Travel', 'Expense', -2250)))
+    expect(c.data.filter((p) => p.kept != null).every((p) => p.kept === -25000)).toBe(true)
+    sound(c.axis, keptValues(c))
+    // the lowest value, -$250, sits on a step, so one more step goes under it: the average line is not lost in the x-axis
+    expect(c.axis.labels).toEqual(['-$300', '-$250', '-$200', '-$150', '-$100', '-$50', '$0', '$50'])
+    expect(h).not.toContain('data-zero-note')
+  })
+  it('all months zero: $0 to $1, and a line saying so', () => {
+    const { c, h } = keptAxis(rowsOf((r) => r('more', 'Fun', 'Expense', -2000)))
+    sound(c.axis, keptValues(c))
+    expect(c.axis.labels).toEqual(['$0', '$1'])
+    expect(h).toContain('data-zero-note="true">Every month kept exactly $0, so its bars have no height.</p>')
+  })
+  it('zeroScale, pinned: nothing, all zero, one value just under a step boundary', () => {
+    expect(P.zeroScale([])).toEqual({ domain: [0, 100], ticks: [0, 100] })
+    expect(P.zeroScale([0, null, 0])).toEqual({ domain: [0, 100], ticks: [0, 100] })
+    expect(P.zeroScale([-599])).toEqual({ domain: [-600, 100], ticks: [-600, -500, -400, -300, -200, -100, 0, 100] })
+    expect(P.zeroScale([45000, 120000])).toEqual({ domain: [0, 120000], ticks: [0, 20000, 40000, 60000, 80000, 100000, 120000] })
+  })
+  it('allZero: what prints as $0 is zero, what prints as $1 is not; no values is not all zero', () => {
+    expect([[], [null], [0], [40], [-40], [50], [60], [0, 500], [0, 0]].map((v) => P.allZero(v)))
+      .toEqual([false, false, true, true, true, false, false, false, true])
+    expect([[0, 0], [0.1]].map((v) => P.allZero(v, (x) => x))).toEqual([true, false])
+  })
+  it("parts' money words at their edges: a sign only on what prints as a dollar or more, thousands as k", () => {
+    expect([0, null, 40, -40, 0.4, 50, 100, -150, 123456].map(P.usdSigned)).toEqual(['$0', '$0', '$0', '$0', '$0', '+$1', '+$1', '-$2', '+$1,235'])
+    expect([0, null, -123456].map(P.usd)).toEqual(['$0', '$0', '-$1,235'])
+    expect([0, -123456].map(P.usdAbs)).toEqual(['$0', '$1,235'])
+    expect([0, 50, -40, -60, 160, 99900, 100000, 105000, 150000, -150000, 1250000, 2000000].map(P.axisUsd))
+      .toEqual(['$0', '$1', '$0', '-$1', '$2', '$999', '$1k', '$1.1k', '$1.5k', '-$1.5k', '$13k', '$20k'])
+    expect([P.plural(1, 'month'), P.plural(2, 'month'), P.plural(0, 'month')]).toEqual(['1 month', '2 months', '0 months'])
+    // chart text is 11 px: the smallest the screens allow, and what fits a 360 px phone
+    expect([P.tick.fontSize, P.refLabel('x').fontSize]).toEqual([11, 11])
+  })
+  it('carriedWords sums what each account carried, to the cent before rounding', () => {
+    const one = (name, v) => ({ name, v, from: { y: 2027, m: 1 } })
+    expect(P.carriedWords([one('A', 100), one('B', 49)])).toBe(', of which $1 is carried: A $1 from January 2027; B $0 from January 2027')
+  })
+  it('carriedWords and missingWords, one account and two', () => {
+    const a = { name: 'Larkspur Savings Balance', v: 1000000, from: { y: 2027, m: 1 } }, b = { name: 'Wren Savings', v: 50000, from: { y: 2026, m: 12 } }
+    expect(P.carriedWords([])).toBe('')
+    expect(P.carriedWords([a])).toBe(', of which $10,000 is Larkspur Savings Balance carried from January 2027')
+    expect(P.carriedWords([a, b])).toBe(', of which $10,500 is carried: Larkspur Savings Balance $10,000 from January 2027; Wren Savings $500 from December 2026')
+    const two = [{ name: 'Wren Savings', last: { y: 2026, m: 10 }, v: 50000 }, { name: 'Old Checking', last: null, v: 1049 }]
+    expect(P.missingWords([])).toBe('')
+    expect(P.missingWords(two))
+      .toBe(" Wren Savings has no balance entered since October 2026, so it is left out. Old Checking has no balance entered yet, so it is left out. Enter this month's balance to count them again.")
+    expect(P.missingWords(two, { cash: 251049, months: 0.8 })).toMatch(/count them again; at their last figures, \$510 in all, the cushion would be 0.8 months \(\$2,510\)\.$/)
+    expect(P.missingWords([two[0]], { cash: 250000, months: null })).toMatch(/count it again; at its last figure, \$500, the cash would be \$2,500\.$/)
+    expect(P.missingWords([two[0]], { cash: 250000, months: 0 })).toMatch(/the cushion would be 0 months \(\$2,500\)\.$/)
+  })
+  it('gapWords names each long gap with the month it used', () => {
+    const g = (name, a, b, from) => ({ name, first: a, last: b, from })
+    expect(P.gapWords([])).toBe('')
+    expect(P.gapWords([g('Savings', { y: 2026, m: 6, idx: 1 }, { y: 2026, m: 9, idx: 4 }, { y: 2026, m: 5 }), g('Checking', { y: 2025, m: 11, idx: 1 }, { y: 2026, m: 2, idx: 4 }, { y: 2025, m: 10 })]))
+      .toBe(' Savings had no balance entered from June to September 2026; those months use its May 2026 figure, and their dots are hollow. Checking had no balance entered from November 2025 to February 2026; those months use its October 2025 figure, and their dots are hollow.')
+  })
+  it('a single complete month', () => {
+    const { c } = keptAxis(rowsOf(() => {}, 1))
+    expect(c.data.length).toBe(1)
+    sound(c.axis, keptValues(c))
+  })
+  it('a mix of kept and short months: $0 between, bars on both sides', () => {
+    const { c } = keptAxis(rowsOf((r, k) => { if (k % 3 === 0) r('trip', 'Travel', 'Expense', -3100) }))
+    const v = keptValues(c)
+    expect(Math.min(...v.filter(Number.isFinite))).toBeLessThan(0)
+    sound(c.axis, v)
+  })
+  it('every other money chart in the three views takes the same scale, for a household short every month with a rental losing every month', () => {
+    const rows = rowsOf((r) => { r('trip', 'Travel', 'Expense', -2250); r('hr', 'Harbor Flat', 'Income', 900); r('hc', 'Harbor Flat', 'Expense', -1000)
+      r('chk', 'Balance', 'Balance', -300) })
+    use(rows, [])
+    const all = ['health', 'flow', 'long'].flatMap((v) => chartAxes(html(v)))
+    const money = all.filter((c) => c.axis)
+    // kept (Flow), rentals (Health), years, cash and the rental's own bars (Long view)
+    expect(money.length).toBe(5)
+    const valuesOf = (c) => c.data.flatMap((p) => [p.kept, p.avg, p.value, p.income, p.spend, p.cash, p.net].filter((x) => x !== undefined))
+    for (const c of money) sound(c.axis, valuesOf(c))
+  })
+  it('all-zero months under every bar chart say so: growth, rentals, years, cash, and a rental of its own', () => {
+    const rows = []
+    for (let k = 26; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 2, -k)
+      const r = (key, category, type, amount) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount })
+      r('pay', 'Pay', 'Income', 0); r('food', 'Food', 'Expense', 0); r('hr', 'Harbor Flat', 'Income', 0); r('hc', 'Harbor Flat', 'Expense', 0)
+      r('chk', 'Balance', 'Balance', 0)
+    }
+    use(rows, [])
+    const ht = text(html('health')), lt = text(html('long'))
+    expect(lt).toContain('Nothing came in or went out in any year on record, so the bars have no height.')
+    expect(lt).toContain('Every balance on record is $0, so the line runs along the zero line.')
+    expect(lt).toContain('It came to exactly $0 after its costs every month on record, so its bars have no height.')
+    expect(ht).toContain('The rentals came to exactly $0 after their costs every month, so the bars have no height.')
+  })
+  it('the growth chart at exactly 0% every month says so (reader note)', () => {
+    use(rowsOf(() => {}, 26), [])
+    const ht = text(html('health'))
+    expect(ht).toContain('Spending matched the same month a year before in every month: each bar is 0%, so it has no height.')
+  })
+  it('zeroScale on any values: $0 held, values covered, ticks distinct as printed, never more than 9', () => {
+    let seed = 7
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+    for (let n = 0; n < 3000; n++) {
+      const size = 1 + Math.floor(rnd() * 13), mag = 10 ** Math.floor(rnd() * 9)
+      const vals = Array.from({ length: size }, () => (rnd() < 0.1 ? null : Math.round((rnd() - (rnd() < 0.5 ? 0.5 : rnd())) * mag)))
+      const s = P.zeroScale(vals)
+      sound({ ...s, labels: s.ticks.map(P.axisUsd) }, vals)
+    }
+  })
+})
+
+describe("the reader's second read on screen: carried cash, left-out bills and the rentals headline", () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 3, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  const rowsOf = (extra, from = 24) => {
+    const rows = []
+    for (let k = from; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 3, -k)
+      const r = (key, category, type, amount, more = {}) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: more.name || key, category, type, year: y, month: m, amount, ...more })
+      extra(r, k, y, m)
+    }
+    return rows
+  }
+  const cash = (r) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -3000); r('chk', 'Balance', 'Balance', 2000, { name: 'Cedar Checking Balance' }) }
+  const sav = (r, amount) => r('sav', 'Balance', 'Balance', amount, { name: 'Larkspur Savings Balance' })
+  it('B1: the half-entered month states the carried part', () => {
+    use(rowsOf((r, k) => { cash(r); if (k > 0) sav(r, 10000) }), [])
+    expect(text(html('health'))).toContain('Checking and savings: $12,000 in March 2027 (estimated), of which $10,000 is Larkspur Savings Balance carried from February 2027, over spending of $3,000 a month.')
+  })
+  it('C1: savings emptied and $0 entered reads $2,000, act', () => {
+    use(rowsOf((r, k) => { cash(r); sav(r, k > 0 ? 10000 : 0) }), [])
+    const t = text(html('health'))
+    expect(t).toContain('Checking and savings: $2,000 in March 2027, over spending of $3,000 a month.')
+    expect(t).toContain('0.7 months')
+  })
+  it('C3: rows stop in December; by March the account is left out and named missing, and Long view says so too', () => {
+    use(rowsOf((r, k) => { cash(r); if (k >= 3) sav(r, 10000) }), [])
+    const ht = text(html('health')), lt = text(html('long'))
+    const said = 'Larkspur Savings Balance has no balance entered since December 2026, so it is left out.'
+    expect(ht).toContain(`Checking and savings: $2,000 in March 2027, over spending of $3,000 a month. ${said}`)
+    expect(lt).toContain(`The latest, $2,000 in March 2027. ${said}`)
+    expect(ht).toContain("Enter this month's balance to count it again; at its last figure, $10,000, the cushion would be 4 months ($12,000).")
+    expect(ht).toContain('A month whose balance was not typed (one the app filled in, marked estimated, or one with no row) uses the last balance typed, and its dot is hollow. At the end of the record that lasts 2 months past the last one typed; after that the account is left out until a balance is entered, and a month that leaves an account out has a square dot. A balance entered as $0 counts as $0. From March 2027 on, Larkspur Savings Balance is left out: no balance entered since December 2026.')
+  })
+  const van = [{ id: 'van', description: 'Van', targetAmount: 20000, targetDate: { year: 2028, month: 3 }, checked: true, status: 'active' }]
+  it("Flow's missions say when the savings figure is from an older month, in words that are not today's", () => {
+    use(rowsOf((r, k) => { cash(r); if (k >= 2) sav(r, 10000) }), van)
+    expect(text(html('flow'))).toContain('Savings as last entered (January 2027): $10,000. Every mission is measured against this one balance, as on Projections.')
+    use(rowsOf((r) => { cash(r); sav(r, 10000) }), van)
+    expect(text(html('flow'))).toContain('Savings now: $10,000 (March 2027). Every mission')
+  })
+  it('ssr6, on screen: savings typed once, then estimated rows: the cushion leaves it out and says what would count it; missions say so too', () => {
+    // January 2026 is 14 months before March 2027; every later savings row is the app's estimate
+    use(rowsOf((r, k) => { cash(r); r('sav', 'Balance', 'Balance', 10000, { name: 'Larkspur Savings Balance', estimated: k < 14 }) }), van)
+    const ht = text(html('health')), ft = text(html('flow'))
+    expect(ht).toContain("Checking and savings: $2,000 in March 2027, over spending of $3,000 a month. Larkspur Savings Balance has no balance entered since January 2026, so it is left out. Enter this month's balance to count it again; at its last figure, $10,000, the cushion would be 4 months ($12,000).")
+    expect(ht).toContain('0.7 months')
+    expect(ft).toContain('Savings as last entered (January 2026): $10,000. The cushion on Health leaves Larkspur Savings Balance out until a balance is entered.')
+  })
+  it("Long view's cash note: the months behind its lines, hollow dots and the latest figure only when they apply", () => {
+    const note = () => text(html('long')).match(/Every checking and savings balance row, by month\.[^]*?(?=Each rental|No rental)/)[0]
+    use(rowsOf((r) => { cash(r); sav(r, 10000) }), [])
+    expect(note()).toContain('The lines are 3 and 6 times spending of $3,000 a month (the last 12 complete months).')
+    expect(note()).not.toMatch(/hollow|The latest/)
+    use(rowsOf((r, k) => { cash(r); if (k > 0) sav(r, 10000) }), [])
+    expect(note()).toContain('A hollow dot is a month whose balance was not typed, using the last one typed. The latest, $12,000 in March 2027, of which $10,000 is Larkspur Savings Balance carried from February 2027.')
+    use(rowsOf((r) => { cash(r); sav(r, 10000) }, 3), [])
+    expect(note()).toContain('(the last 3 complete months).')
+    use(rowsOf((r) => { cash(r); sav(r, 10000) }, 0), [])
+    expect(note()).toContain('There is no complete month of spending to draw the cushion lines from.')
+  })
+  it('the fixed-bill note names the three largest bills counted, and none when none are', () => {
+    const steady = [['al', 'Alder Loan', 900], ['bi', 'Birch Loan', 800], ['ce', 'Cedar Loan', 700], ['do', 'Dogwood Loan', 600]]
+    use(rowsOf((r) => { r('pay', 'Pay', 'Income', 10000); for (const [k, name, v] of steady) r(k, 'Loans', 'Expense', -v, { name }) }), [])
+    const t = text(html('health'))
+    expect(t).toContain('it counts at what was paid. Of the bills left out')
+    expect(t).toMatch(/is in the left-out total only\. Largest: Alder Loan, Birch Loan, Cedar Loan\./)
+    use(rowsOf((r) => { r('pay', 'Pay', 'Income', 10000) }), [])
+    expect(text(html('health'))).not.toContain('Largest:')
+  })
+  it('M, on screen: a gap in the middle is carried, and both cash notes say which months used an older figure', () => {
+    // June to September 2026 are 9 to 6 months before March 2027
+    use(rowsOf((r, k) => { cash(r); if (k < 6 || k > 9) sav(r, 10000) }), [])
+    const said = 'Larkspur Savings Balance had no balance entered from June to September 2026; those months use its May 2026 figure, and their dots are hollow.'
+    expect(text(html('health'))).toContain(said)
+    expect(text(html('long'))).toContain(said)
+  })
+  it('Q1: the insurance named, and what counting the left-out bills would make the share', () => {
+    use(rowsOf((r, k, y, m) => { r('pay', 'Pay', 'Income', 10000); r('rent', 'Housing', 'Expense', -4900)
+      r('v', 'Food', 'Expense', -(1000 + ((y * 12 + m - 1) % 2) * 300), { name: 'Food' })
+      if ((y * 12 + m - 1) % 3 === 0) r('ins', 'Insurance', 'Expense', -((y * 12 + m - 1) >= 2026 * 12 + 9 ? 1650 : 1500), { name: 'Insurance' }) }), [])
+    const t = text(html('health'))
+    expect(t).toContain('49% of income')
+    expect(t).toContain('Left out: $0 a month of steady bills paid by card, $1,675 a month of bills whose amount changed from one time to the next (largest repriced now and then: Insurance $525). Counted, the share would change band: with Insurance, 54%, watch.')
+    // the food alternates 1,000 and 1,300: it changes every time, so it is not named
+    expect(t).not.toContain('Food $1,150')
+    expect(t).toContain('Of the bills left out, only one repriced now and then (at most 3 runs at one amount) is named or weighed for a change of band; one that changes every time is in the left-out total only.')
+  })
+  it('Q2: the half-yearly premium named; counted, 55% watch', () => {
+    use(rowsOf((r, k, y, m) => { r('pay', 'Pay', 'Income', 10000); r('rent', 'Housing', 'Expense', -4950)
+      if ((y * 12 + m - 1) % 6 === 0) r('ins', 'Insurance', 'Expense', -((y * 12 + m - 1) >= 2026 * 12 + 8 ? 3300 : 3000), { name: 'Insurance' }) }), [])
+    const t = text(html('health'))
+    expect(t).toContain('50% of income')
+    expect(t).toContain('(largest repriced now and then: Insurance $525). Counted, the share would change band: with Insurance, 55%, watch.')
+  })
+  it('Q5: groceries, utilities and fun that change every month stay in the total, unnamed, with no band sentence', () => {
+    use(rowsOf((r, k, y, m) => { const i = y * 12 + m - 1; r('pay', 'Pay', 'Income', 6000); r('rent', 'Housing', 'Expense', -2800)
+      r('food', 'Food', 'Expense', -(700 + ((i * 37) % 9) * 40)); r('util', 'Utilities', 'Expense', -(150 + ((i * 11) % 7) * 12)); r('fun', 'Fun', 'Expense', -(300 + ((i * 17) % 5) * 60)) }), [])
+    const t = text(html('health'))
+    expect(t).toMatch(/Left out: \$0 a month of steady bills paid by card, \$[\d,]+ a month of bills whose amount changed from one time to the next\./)
+    expect(t).not.toContain('largest repriced')
+    expect(t).not.toContain('Counted, the share would change band')
+  })
+  it('V: +$67 a month on Health, each rental at its own months on Health, Long view and the finding', () => {
+    use(rowsOf((r, k) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -1000)
+      if (k >= 1) { r('hr', 'Harbor Flat', 'Income', 900); r('hc', 'Harbor Flat', 'Expense', -1000) }
+      if (k >= 1 && k <= 4) { r('er', 'Elm Street', 'Income', 1500); r('ec', 'Elm Street', 'Expense', -1000) } }, 13), [])
+    const ht = text(html('health')), lt = text(html('long'))
+    expect(ht).toContain('+$67 a month')
+    expect(ht).toContain('Harbor Flat -$100 · Elm Street +$500 over 4 months')
+    expect(ht).toContain('The figure is the rentals together, averaged over the 12 months any rental is on record, as the bars give it; each rental\'s own figure is averaged over its own months.')
+    expect(ht).toContain('Over the last 12 months its bills came to $100 a month more than its rent, $1,200 a year.')
+    expect(lt).toContain('+$500 a month')
+    expect(lt).toContain('-$100 a month')
+  })
+  it('N1: a single rental owned four months still reads +$400, over 4 months', () => {
+    use(rowsOf((r, k) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -1000)
+      if (k >= 1 && k <= 4) { r('er', 'Elm Street', 'Income', 1000); r('ec', 'Elm Street', 'Expense', -600) } }), [])
+    const ht = text(html('health'))
+    expect(ht).toContain('+$400 a month')
+    expect(ht).toContain('Elm Street +$400 over 4 months')
+    expect(ht).toContain('averaged over the 4 months any rental is on record')
+  })
+})
+
+describe("the shared drawing pieces: what the mutants of parts.jsx found", () => {
+  const { renderToStaticMarkup: render } = { renderToStaticMarkup }
+  it('no text on any view starts with a stray "=", on the made-up household and a short one', () => {
+    for (const rows of [household(), household({ months: 3, noBalances: true })]) {
+      use(rows)
+      for (const v of ['health', 'flow', 'long']) expect(html(v)).not.toMatch(/>=/)
+    }
+  })
+  it("a vital sign's sub-line, chart, yardstick and note each sit in their own element", () => {
+    use(household())
+    const h = html('health')
+    expect(h).toMatch(/<p class="mt-1 text-xs text-slate-400">Over [^<]+ kept of [^<]+ that came in\.<\/p>/)
+    expect(h).toMatch(/<div class="mt-3"><div data-box-h="150"><pre data-chart="line">/)
+    expect(h).toMatch(/<p class="mt-1 text-xs text-slate-500">Cash is every checking and savings balance row/)
+    // a card with no sub-line, no chart or no note draws no empty element for it
+    expect(h).not.toMatch(/<p class="mt-1 text-xs text-slate-400"><\/p>|<div class="mt-3"><\/div>|<p class="mt-1 text-xs text-slate-500"><\/p>/)
+  })
+  it('chart heights: 150 on Health, 190 for the kept chart, 200 on Long view, 64 for each rental', () => {
+    use(household())
+    const heights = (v) => [...html(v).matchAll(/data-box-h="(\d+)"/g)].map((m) => Number(m[1]))
+    expect(new Set(heights('health'))).toEqual(new Set([150]))
+    expect(heights('flow')).toEqual([190])
+    expect(new Set(heights('long'))).toEqual(new Set([200, 64]))
+  })
+  it("a legend key is a filled square unless it says hollow or line", () => {
+    expect(render(<P.Key color="#34d399">Kept</P.Key>)).toContain('<span class="inline-block h-3 w-3 rounded-sm" style="background:#34d399"></span>Kept')
+    expect(render(<P.Key color="#34d399" hollow>Left</P.Key>)).toContain('style="border:2px dashed #34d399"')
+    expect(render(<P.Key color="#e2e8f0" line>Avg</P.Key>)).toContain('<span class="inline-block h-0.5 w-4" style="background:#e2e8f0"></span>Avg')
+  })
+  it('a tooltip draws nothing when inactive or with nothing under it', () => {
+    const lines = () => [['Kept', '$1']]
+    const p = [{ payload: { y: 2027, m: 1 } }]
+    expect(render(<P.MonthTip active={false} payload={p} lines={lines} />)).toBe('')
+    expect(render(<P.MonthTip active payload={[]} lines={lines} />)).toBe('')
+    expect(render(<P.MonthTip active payload={p} lines={lines} />)).toContain('January 2027')
+    expect(P.tipBox).toEqual({ background: '#0f172a', border: '1px solid #334155', borderRadius: 12, padding: '8px 10px', fontSize: 12 })
+  })
+  it('a reading dot: none without a place or a value; hollow and larger for an estimate', () => {
+    const dot = (o) => render(<svg><P.ReadingDot dataKey="v" {...o} /></svg>)
+    expect(dot({ cx: null, cy: 5, payload: { v: 1 } })).toBe('<svg></svg>')
+    expect(dot({ cx: 5, cy: null, payload: { v: 1 } })).toBe('<svg></svg>')
+    expect(dot({ cx: 5, cy: 5, payload: { v: null } })).toBe('<svg></svg>')
+    expect(dot({ cx: 5, cy: 5, payload: { v: 1 } })).toContain('r="2"')
+    expect(dot({ cx: 5, cy: 5, payload: { v: 1, estimated: true } })).toMatch(/r="3.5" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/)
+  })
+})
+
+const F = await import('./trends/Flow.jsx')
+const LV = await import('./trends/LongView.jsx')
+describe('a figure stated as the difference or sum of figures printed beside it equals that difference (lead, 06:03)', () => {
+  it("a mission's shortfall is the printed need less the printed pace, where the unrounded difference rounds the other way", () => {
+    // tight household's "Newer car": needs $1,016.40 (prints $1,016), kept $826.60 (prints +$827): $189.80 unrounded reads $190
+    expect(F.paceWords(101640, 82660)).toBe('! Short by $189 a month at the pace kept.')
+    // the pace prints $500 and so does the need, though the pace is 99 cents less: covered, as printed
+    expect(F.paceWords(50049, 49950)).toBe('✓ The pace kept covers it on its own.')
+    expect(F.paceWords(50000, 49949)).toBe('! Short by $1 a month at the pace kept.')
+    // a pace below zero adds its own shortfall; no pace on record covers nothing
+    expect(F.paceWords(10000, -5000)).toBe('! Short by $150 a month at the pace kept.')
+    expect(F.paceWords(10000, null)).toBe('! Short by $100 a month at the pace kept.')
+  })
+  it('on screen, every mission row: Short by = Needs less Being kept, as printed', () => {
+    use(household(), [...MISSIONS, { id: 'big', description: 'Boat', targetAmount: 900000, targetDate: { year: 2027, month: 7 }, status: 'active' }])
+    const rows = [...text(html('flow')).matchAll(/Needs \$([\d,]+)\/mo\s+Being kept ([+-]?)\$([\d,]+)\/mo\s+(?:! Short by \$([\d,]+)|(✓) The pace kept covers it)/g)]
+    expect(rows.length).toBeGreaterThan(1)
+    const n = (s) => Number(s.replace(/,/g, ''))
+    for (const [, need, sign, pace, short, ok] of rows) {
+      const p = sign === '-' ? -n(pace) : n(pace)
+      if (ok) expect(p).toBeGreaterThanOrEqual(n(need))
+      else expect(n(short)).toBe(n(need) - p)
+    }
+    expect(rows.some((r) => r[4] != null)).toBe(true)
+  })
+  it("a year's kept is its printed in less its printed out; the table on screen holds it on every row", () => {
+    expect(LV.keptPrinted({ income: 100060, spend: 40 })).toBe(100100)
+    expect(LV.keptPrinted({ income: 40, spend: 100060 })).toBe(-100100)
+    use(household())
+    const rows = [...html('long').matchAll(/<tr data-year="(\d+)">(?:<td[^>]*>[^<]*<\/td>)((?:<td[^>]*>[^<]*<\/td>){3})<\/tr>/g)]
+    expect(rows.length).toBeGreaterThan(1)
+    const n = (s) => Number(s.replace(/[▼ $,]/g, ''))
+    for (const [, , cells] of rows) {
+      const [i, o, k] = [...cells.matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((m) => m[1])
+      expect(n(k)).toBe(n(i) - n(o))
+    }
+  })
+  it('carried parts add to the total printed before them; the what-if total is the printed cash plus the printed figure', () => {
+    const one = (name, v) => ({ name, v, from: { y: 2027, m: 1 } })
+    expect(P.carriedWords([one('A', 50), one('B', 50)])).toBe(', of which $1 is carried: A $1 from January 2027; B $0 from January 2027')
+    // cash $2,000.60 prints $2,001; the left-out figure $10,000.60 prints $10,001; together they print $12,002, not $12,001
+    expect(P.missingWords([{ name: 'Savings', last: { y: 2026, m: 1 }, v: 1000060 }], { cash: 1200120, months: 4 }))
+      .toMatch(/at its last figure, \$10,001, the cushion would be 4 months \(\$12,002\)\.$/)
+  })
+})
+
+describe("the reader's fourth read on screen: typed zeros, nothing counted, drop-outs, the same money (VERDICT4)", () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 3, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  // Pay 5,000 and food 3,000 a month from March 2025 to March 2027; balances as each case gives them
+  const rowsOf = (bals) => {
+    const rows = []
+    for (let k = 24; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 3, -k)
+      const r = (key, category, type, amount, more = {}) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: more.name || key, category, type, year: y, month: m, amount, ...more })
+      r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -3000)
+      const at = y * 12 + m - 1
+      for (const [key, name, amount, estimated] of bals(at)) r(key, 'Balance', 'Balance', amount, { name, estimated })
+    }
+    return rows
+  }
+  const mo = (y, m) => y * 12 + m - 1
+  const CHK = 'Cedar Checking Balance', SAV = 'Larkspur Savings Balance'
+  const van = [{ id: 'van', description: 'Van', targetAmount: 20000, targetDate: { year: 2028, month: 3 }, checked: true, status: 'active' }]
+  const cushionCard = (h) => text(h).match(/Cushion [^]*?(?=Bills that do not move)/)[0]
+  it('Z: savings typed $0 in November 2026: the card asks for nothing and prints no "$0" figure to restore; missions say what Projections still reads', () => {
+    use(rowsOf((i) => [['chk', CHK, 2000, false], ['sav', SAV, i <= mo(2026, 10) ? 10000 : 0, i > mo(2026, 11)]]), van)
+    const c = cushionCard(html('health'))
+    expect(c).toMatch(/Checking and savings: \$2,000 in March 2027, over spending of \$3,000 a month\. (?![^.]*has no balance)/)
+    expect(c).not.toMatch(/Enter this month|at its last figure|left out:|carried from/)
+    expect(c).toContain('Missions are measured against $10,000 of savings (October 2026, as on Projections); this cushion counts $0 of savings.')
+    expect(text(html('flow'))).toContain('Savings were entered as $0 in November 2026; Projections still measures missions against $10,000 from October 2026. Every mission is measured against this one balance, as on Projections.')
+  })
+  it('Z2: a $0 typed after an estimated chain never prints a "last entered" month later than the month the figure is for', () => {
+    use(rowsOf((i) => [['chk', CHK, 2000, false], ['sav', SAV, i < mo(2027, 2) ? 10000 : 0, i > mo(2026, 10) && i !== mo(2027, 2)]]), van)
+    const f = text(html('flow'))
+    expect(f).toContain('Savings were entered as $0 in February 2027; Projections still measures missions against $10,000 from January 2027.')
+    expect(f).not.toMatch(/last entered \((typed )?February 2027\)/)
+  })
+  it('N: nothing ever typed: "No balance entered" and a neutral chip, not 0 months and Act; which accounts and what entering would show; no line', () => {
+    use(rowsOf(() => [['chk', CHK, 4000, true], ['sav', SAV, 1500, true]]), van)
+    const h = html('health'), c = cushionCard(h)
+    expect(c).toMatch(/^Cushion – Not measured No balance entered No checking or savings balance counts in March 2027\./)
+    expect(c).not.toMatch(/0 months|Act|\$0 in/)
+    expect(c).toContain(`${CHK} has no balance entered yet, so it is left out. ${SAV} has no balance entered yet, so it is left out. Enter this month's balance to count them again; at their last figures, $5,500 in all, the cushion would be 1.8 months ($5,500).`)
+    expect(h).toMatch(/">No balance has been typed for these accounts, so there is no line to draw\./)
+    expect(c).not.toMatch(/From March 2025 on/)
+    expect(html('long')).toMatch(/">No checking or savings balance has been typed, so there is no line to draw\./)
+    expect(html('flow')).toMatch(/">No checking or savings balance counts now \(Health&#x27;s cushion says which accounts need one\)/)
+  })
+  it('N2: every account stale: no headline figure; the chart ends where they dropped out, and the notes say from when', () => {
+    use(rowsOf((i) => [['chk', CHK, 2000, i > mo(2026, 10)], ['sav', SAV, 10000, i > mo(2026, 10)]]), van)
+    const h = html('health'), c = cushionCard(h)
+    expect(c).toMatch(/^Cushion – Not measured No balance entered /)
+    const line = charts(h).filter((x) => x.kind === 'line').map((x) => x.data).find((d) => d.some((p) => p.value === 4))
+    expect(line.slice(-1)[0]).toMatchObject({ y: 2026, m: 12, value: 4, estimated: true })
+    expect(c).toContain(`From January 2027 on, ${CHK} is left out: no balance entered since October 2026. From January 2027 on, ${SAV} is left out: no balance entered since October 2026.`)
+    expect(text(html('long'))).toContain("Nothing counts in March 2027, so the line stops before it.")
+  })
+  it('E: savings typed once in January 2026: the points from April 2026 on are marked, and the note names the month', () => {
+    use(rowsOf((i) => [['chk', CHK, 2000, false], ['sav', SAV, i <= mo(2026, 1) ? 10000 : 10000 + 500 * (i - mo(2026, 1)), i > mo(2026, 1)]]), van)
+    const h = html('health')
+    const line = charts(h).filter((x) => x.kind === 'line').map((x) => x.data).find((d) => d.some((p) => p.value === 0.7))
+    expect(line.filter((p) => p.partial).map((p) => `${p.y}-${p.m}`)).toEqual(line.filter((p) => p.y * 12 + p.m - 1 >= mo(2026, 4)).map((p) => `${p.y}-${p.m}`))
+    expect(line.filter((p) => p.partial).length).toBeGreaterThan(0)
+    expect(line.find((p) => p.y === 2026 && p.m === 3)).toMatchObject({ estimated: true, partial: false })
+    const c = cushionCard(h)
+    expect(c).toContain('and a month that leaves an account out has a square dot.')
+    expect(c).toContain(`From April 2026 on, ${SAV} is left out: no balance entered since January 2026.`)
+    expect(c).toContain(`Missions are measured against $17,000 of savings (March 2027, as on Projections); this cushion counts $0 of savings and leaves ${SAV} out.`)
+    const lv = text(html('long'))
+    expect(lv).toContain(`A square dot is a month that leaves an account out. From April 2026 on, ${SAV} is left out: no balance entered since January 2026.`)
+  })
+  it('a square dot is drawn for a month that leaves an account out, hollow when part of it is carried', () => {
+    const at = { cx: 10, cy: 20, dataKey: 'v' }
+    const sq = renderToStaticMarkup(<svg><P.ReadingDot {...at} payload={{ v: 1, partial: true }} /></svg>)
+    expect(sq).toMatch(/<rect x="6.5" y="16.5" width="7" height="7" fill="(?!#0f172a)[^"]+" data-dot="left-out"/)
+    const hollow = renderToStaticMarkup(<svg><P.ReadingDot {...at} payload={{ v: 1, partial: true, estimated: true }} /></svg>)
+    expect(hollow).toMatch(/<rect x="6.5" y="16.5" width="7" height="7" fill="#0f172a" stroke="[^"]+" stroke-width="2" data-dot="left-out"/)
+    expect(renderToStaticMarkup(<svg><P.ReadingDot {...at} payload={{ v: 1, estimated: true }} /></svg>)).toMatch(/<circle [^>]*r="3.5"/)
+    expect(renderToStaticMarkup(<svg><P.ReadingDot {...at} payload={{ v: 1 }} /></svg>)).toMatch(/<circle [^>]*r="2"/)
+  })
+  it('a left-out checking account is never named in the missions line (reader mutant)', () => {
+    use(rowsOf((i) => [['chk', CHK, 2000, i > mo(2026, 10)], ['sav', SAV, 10000, false]]), van)
+    const f = text(html('flow'))
+    expect(f).toContain('Savings now: $10,000 (March 2027). Every mission is measured against this one balance, as on Projections.')
+    expect(f).not.toContain(`leaves ${CHK}`)
+    expect(text(html('health'))).toContain('Every mission and this cushion draw on the same money.')
+  })
+  it('the missions line for savings with no balance ever typed (reader mutant)', () => {
+    use(rowsOf(() => [['chk', CHK, 2000, false], ['sav', SAV, 1500, true]]), van)
+    expect(text(html('flow'))).toContain(`Savings as the app filled it in for March 2027, with no balance typed yet: $1,500. The cushion on Health leaves ${SAV} out until a balance is entered. Every mission is measured against this one balance, as on Projections.`)
+  })
+  it('the same-money sentence in words: what differs, or nothing with no savings figure', () => {
+    expect(P.sameMoneyWords(null)).toBe('')
+    expect(P.sameMoneyWords({ same: true, missions: 100, cushion: 100, at: { y: 2027, m: 3 } })).toBe(' Every mission and this cushion draw on the same money.')
+    expect(P.sameMoneyWords({ same: false, missions: 1100000, cushion: 1000000, at: { y: 2027, m: 2 } }, []))
+      .toBe(' Missions are measured against $11,000 of savings (February 2027, as on Projections); this cushion counts $10,000 of savings.')
+    expect(P.dropWords([{ name: 'Savings', from: { y: 2026, m: 4 }, last: { y: 2026, m: 1 } }, { name: 'Pine', from: { y: 2026, m: 5 }, last: null }]))
+      .toBe(' From April 2026 on, Savings is left out: no balance entered since January 2026. From May 2026 on, Pine is left out: no balance entered yet.')
+  })
+})
