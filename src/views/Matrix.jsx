@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useData } from '../lib/DataContext'
+import { useTapPaid } from '../lib/tapPaid'
+import { EditInstanceSheet } from '../components/EditInstanceSheet'
 import { todayParts, MONTHS, addMonths } from '../lib/dates'
 import { Card } from '../components/ui'
 import { asBill } from '../lib/savings'
@@ -117,11 +119,13 @@ function yearsOf(instances, today, ahead) {
 // cell: every row it holds with its own tick, and paying ahead a month nobody
 // has opened.
 export function Matrix() {
-  const { instances, templates, setPaid, payAhead, effectiveAmount, contributionKeys } = useData()
+  const { instances, templates, payAhead, effectiveAmount, contributionKeys } = useData()
   const today = todayParts()
   const [year, setYear] = useState(today.y)
   const [showIncome, setShowIncome] = useState(false)
   const [panel, setPanel] = useState(null)     // { key, m }: the cell whose panel is open
+  const [editing, setEditing] = useState(null) // a row whose Mark paid opened its sheet (lib/tapPaid)
+  const tap = useTapPaid(setEditing)
   const scroller = useRef(null)
   const key = useRef(null)
 
@@ -212,9 +216,10 @@ export function Matrix() {
       </p>
 
       <MatrixPanel open={!!openRow} row={openRow} m={panel?.m} year={year}
-        onTick={(e) => setPaid(e.row, !e.bill.paid)}
+        onTick={(e) => tap(e.row, !e.bill.paid)}
         onPayAhead={(t, months) => payAhead(t, months).then(() => setPanel(null))}
         onClose={() => setPanel(null)} />
+      <EditInstanceSheet inst={editing} onClose={() => setEditing(null)} />
     </div>
   )
 }

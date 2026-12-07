@@ -9,6 +9,7 @@ import { addOneOffWith } from './oneOff'
 import { contributionKeys as contributionKeysOf, savingsCarry } from './savings'
 import { configureCategories } from './status'
 import { withCards } from './paidWith'
+import { withSchedule } from './offSchedule'
 import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
 import { writeSlots, refusedByServer } from './offerWrite'
 import { saveBalancesWith } from './balances'
@@ -281,8 +282,12 @@ export function DataProvider({ children }) {
   // A row of a bill paid with a card carries onCard (lib/paidWith.js), which is
   // never stored: every write starts from `stored`. Everything that works out
   // figures from history reads these.
-  const baseInstances = useMemo(
+  // A row off its bill's schedule that nobody recorded anything on (lib/offSchedule)
+  // is set aside: nothing is owed on it, so no list that counts reads it.
+  const readStored = useMemo(
     () => (stored && templates ? withCards(withReadDays(stored, templates), templates) : stored), [stored, templates])
+  const baseInstances = useMemo(
+    () => (readStored && templates ? withSchedule(readStored, templates).rows : readStored), [readStored, templates])
 
   const ready = !!(user && templates && stored && properties && missions && plan && prefs && categoriesLoaded)
 
@@ -300,12 +305,14 @@ export function DataProvider({ children }) {
 
   // Most recent real amount per bill, plus how many of the last 4 months it
   // actually appeared in -- the signal for "is this genuinely recurring?".
+  // Read from every stored row, set-aside ones included: the figure a new row
+  // starts with is the same as before rows were set aside.
   const history = useMemo(() => {
     const m = new Map()
-    if (!baseInstances) return m
+    if (!readStored) return m
     const t = todayParts()
     const nowYm = t.y * 12 + t.m
-    for (const i of baseInstances) {
+    for (const i of readStored) {
       if (!i.amount || i.isCredit) continue
       const ym = i.year * 12 + i.month
       if (ym > nowYm) continue // future rows are forecasts, not evidence
@@ -315,7 +322,7 @@ export function DataProvider({ children }) {
       m.set(i.templateKey, prev)
     }
     return m
-  }, [baseInstances])
+  }, [readStored])
 
   // What a new month's row should cost. Falls back to history ONLY when the bill
   // looks genuinely recurring -- many templates were imported at $0 from blank
@@ -447,12 +454,15 @@ export function DataProvider({ children }) {
 
   // What the screens read: the stored rows (partial ones filled in) and the
   // viewed month's new rows that are not written yet.
-  const instances = useMemo(() => {
-    if (!stored) return stored
+  const shown = useMemo(() => {
+    if (!stored) return { rows: stored, aside: [] }
     const rows = overlayRows(stored, fills, monthPlan?.creates || [])
-    // Read through the card marks like the stored rows (never stored either).
-    return templates ? withCards(withReadDays(rows, templates), templates) : rows
+    // Read through the card marks like the stored rows (never stored either),
+    // then through the schedule: set-aside rows are kept apart (offSchedule).
+    return templates ? withSchedule(withCards(withReadDays(rows, templates), templates), templates) : { rows, aside: [] }
   }, [stored, fills, monthPlan, templates])
+  const instances = shown.rows
+  const offSchedule = shown.aside
 
   // Rows on screen that hold planned figures, not the server's (the month view
   // says so while there are any).
@@ -1096,7 +1106,7 @@ export function DataProvider({ children }) {
   const value = useMemo(() => ({
     addOneOff,
     user, ready, error,
-    templates: templates || [], instances: instances || [], properties: properties || [],
+    templates: templates || [], instances: instances || [], offSchedule, properties: properties || [],
     missions: missions || [], plan, prefs, templateFor, needsReview, categorySignature,
     notice, dismissNotice, retireUndo: retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
@@ -1104,7 +1114,7 @@ export function DataProvider({ children }) {
     addMission, saveMission, deleteMission, effectiveAmount, contributionKeys,
     undoAction, clearUndo, unsent, planned, viewConfirmed: synced,
     saveBalances, payAhead,
-  }), [effectiveAmount, contributionKeys, user, ready, error, templates, instances, properties, missions, plan, prefs, categorySignature,
+  }), [effectiveAmount, contributionKeys, user, ready, error, templates, instances, offSchedule, properties, missions, plan, prefs, categorySignature,
     notice, dismissNotice, retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     addOneOff,

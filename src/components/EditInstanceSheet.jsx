@@ -12,6 +12,7 @@ import { directionOf, storedTransfer } from '../lib/savings'
 import { SavingsDirection } from './SavingsDirection'
 import { BillHistory, AmountWarning } from './BillHistory'
 import { billHistory, amountWarning } from '../lib/billHistory'
+import { offScheduleText, removableOffSchedule, sidesOnPaid, sidesText } from '../lib/offSchedule'
 
 // What the sheet of a row on a card says: that its money is counted in the
 // card's payments, never in which month. When the card has no payment to be
@@ -33,7 +34,7 @@ const rowBase = (inst) => [inst.amount ?? null, inst.dueDay ?? null, inst.notes 
 // only. A changed amount, day or paid mark is marked as a user override, so a
 // later template edit can't wipe it; a note alone is not.
 export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
-  const { updateInstance, deleteInstance, addAdhoc, templateFor, instances } = useData()
+  const { updateInstance, deleteInstance, addAdhoc, templateFor, instances, offSchedule } = useData()
   const [amount, setAmount] = useState('')
   const [dueDay, setDueDay] = useState('')
   const [notes, setNotes] = useState('')
@@ -88,6 +89,14 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
   const now = todayParts()
   const removableLeftover = !inst.adhoc && !inst.paid && template && template.active === false &&
     cmpMonth(inst.year, inst.month, now.y, now.m) >= 0
+  // So can an unpaid row in a month its bill's schedule does not name, in any
+  // month (lib/offSchedule).
+  const removableOff = !removableLeftover && removableOffSchedule(inst)
+  // Paying a row moves its bill's next due month, and with it which of the
+  // bill's other unpaid rows its schedule names. Said before Paid is pressed: on
+  // a row off schedule always, on any other row when something would change.
+  const sides = !inst.paid && template ? sidesOnPaid(inst, template, [...(instances ?? []), ...(offSchedule ?? [])]) : null
+  const sidesLine = sides && (inst.offSchedule || sides.stop.length > 0 || sides.start.length > 0) ? sidesText(sides) : null
   // The form shows a size and the type sets the sign, except for a balance: it
   // can go either way, so the field shows the sign and takes a typed minus. A
   // transfer's way is chosen in words. A credit is stored positive.
@@ -120,6 +129,9 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
         {inst.isCredit && <span className="ml-2 text-emerald-400">· credit</span>}
         {inst.onCard && <span className="ml-2 text-violet-300">· 💳 on {inst.onCard.name}</span>}
       </div>
+      {inst.offSchedule && template && (
+        <p className="-mt-1 mb-3 text-xs text-slate-300">{offScheduleText(inst, template, now)}</p>
+      )}
       {inst.onCard && (
         <p className="-mt-1 mb-3 text-xs text-slate-400">
           {cardRowText(inst, instances, templateFor(inst.onCard.key))}
@@ -142,6 +154,7 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
       </Field>
       <div className="mb-4 rounded-xl bg-slate-800/60 px-4 py-2">
         <Toggle checked={paid} onChange={setPaid} label={inst.type === 'Income' ? 'Received' : 'Paid'} />
+        {sidesLine && <p className="pb-1 text-xs text-slate-300">{sidesLine}</p>}
       </div>
 
       <SheetFooter more>
@@ -189,6 +202,12 @@ export function EditInstanceSheet({ inst, onClose, onEditTemplate }) {
         <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
           onClick={() => { deleteInstance(inst); close() }}>
           This bill is dormant. Remove this month's entry
+        </Btn>
+      )}
+      {removableOff && (
+        <Btn tone="danger" className="mt-6 w-full text-sm font-bold"
+          onClick={() => { deleteInstance(inst); close() }}>
+          Not on this bill's schedule. Remove this entry
         </Btn>
       )}
     </Sheet>

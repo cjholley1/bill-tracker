@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
+import { useTapPaid } from '../lib/tapPaid'
 import { todayParts, cmpMonth } from '../lib/dates'
 import { fmt } from '../lib/money'
 import { forMonth, billProgress } from '../lib/calc'
@@ -9,10 +10,11 @@ import { EditInstanceSheet } from '../components/EditInstanceSheet'
 import { Card, Chip, MonthNav } from '../components/ui'
 
 export function Today({ ym, setYm, onEditTemplate }) {
-  const { instances, setPaid } = useData()
+  const { instances } = useData()
   const today = todayParts()
   const { y, m } = ym
   const [editing, setEditing] = useState(null)
+  const tap = useTapPaid(setEditing)
   const [showPaid, setShowPaid] = useState(false)
 
   const monthList = useMemo(() => forMonth(instances, y, m), [instances, y, m])
@@ -77,7 +79,7 @@ export function Today({ ym, setYm, onEditTemplate }) {
           <>
             <div className="pt-1 text-xs font-black uppercase tracking-widest text-red-400">Needs attention</div>
             {overdue.map((i) => (
-              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={setEditing} />
+              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={tap} onOpen={setEditing} />
             ))}
           </>
         )}
@@ -86,7 +88,7 @@ export function Today({ ym, setYm, onEditTemplate }) {
           <>
             <div className="pt-2 text-xs font-black uppercase tracking-widest text-slate-500">Earlier this month</div>
             {before.filter((i) => statuses.get(i.id) !== 'overdue').map((i) => (
-              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={setEditing} />
+              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={tap} onOpen={setEditing} />
             ))}
           </>
         )}
@@ -103,7 +105,7 @@ export function Today({ ym, setYm, onEditTemplate }) {
 
         {after.length > 0 ? (
           after.map((i) => (
-            <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={setEditing} />
+            <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={tap} onOpen={setEditing} />
           ))
         ) : unpaid.length === 0 && bills.length > 0 ? (
           <Card className="p-6 text-center">
@@ -116,7 +118,7 @@ export function Today({ ym, setYm, onEditTemplate }) {
           <>
             <div className="pt-3 text-xs font-black uppercase tracking-widest text-emerald-500">💰 Income</div>
             {income.map((i) => (
-              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={setEditing} compact />
+              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={tap} onOpen={setEditing} compact />
             ))}
           </>
         )}
@@ -127,7 +129,7 @@ export function Today({ ym, setYm, onEditTemplate }) {
               ✅ Paid ({paidBills.length}) {showPaid ? '▾' : '▸'}
             </button>
             {showPaid && paidBills.map((i) => (
-              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={setPaid} onOpen={setEditing} compact />
+              <BillCard key={i.id} inst={i} y={y} m={m} today={today} onTogglePaid={tap} onOpen={setEditing} compact />
             ))}
           </>
         )}

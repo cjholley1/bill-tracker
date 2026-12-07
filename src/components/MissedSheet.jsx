@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
+import { useTapPaid } from '../lib/tapPaid'
 import { MONTHS_FULL } from '../lib/dates'
 import { fmtExact } from '../lib/money'
 import { missedGroups, unpaidCount } from '../lib/missed'
@@ -14,7 +15,8 @@ import { Sheet, SheetFooter, Btn } from './ui'
 // The app's Undo bar sits under any open sheet, so this sheet offers the same
 // Undo itself, in its footer, for whatever was changed since it opened.
 export function MissedSheet({ ids, today, onClose, onEdit, onOpenMonth }) {
-  const { instances, setPaid, undoAction, retireUndo } = useData()
+  const { instances, undoAction, retireUndo } = useData()
+  const tap = useTapPaid(onEdit)
   // When this opening began: only a change made since then is offered for Undo.
   const openedAt = useMemo(() => (ids ? Date.now() : Infinity), [ids])
   const groups = useMemo(() => missedGroups(ids, instances), [ids, instances])
@@ -35,7 +37,7 @@ export function MissedSheet({ ids, today, onClose, onEdit, onOpenMonth }) {
           </div>
           <div className="space-y-2">
             {g.rows.map((i) => (
-              <BillCard key={i.id} inst={i} y={i.year} m={i.month} today={today} onTogglePaid={setPaid} onOpen={onEdit} />
+              <BillCard key={i.id} inst={i} y={i.year} m={i.month} today={today} onTogglePaid={tap} onOpen={onEdit} />
             ))}
           </div>
         </div>

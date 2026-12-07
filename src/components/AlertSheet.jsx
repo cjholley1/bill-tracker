@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { useData } from '../lib/DataContext'
+import { useTapPaid } from '../lib/tapPaid'
 import { opensMonth } from '../lib/calc'
 import { unpaidCount } from '../lib/missed'
 import { asBill } from '../lib/savings'
@@ -29,7 +30,8 @@ import { Sheet, SheetFooter, Btn } from './ui'
 // sheet lists what the chip counts, and a row that comes back (Undo) is listed
 // again in its place. A month with nothing listed has no heading.
 export function AlertSheet({ open, live, today, onClose, onEdit }) {
-  const { instances, contributionKeys, setPaid, undoAction, retireUndo } = useData()
+  const { instances, contributionKeys, undoAction, retireUndo } = useData()
+  const tap = useTapPaid(onEdit)
   // When this opening began: only a change made since then is offered for Undo.
   const openedAt = useMemo(() => (open ? Date.now() : Infinity), [open])
   const byId = useMemo(() => new Map(instances.map((i) => [i.id, i])), [instances])
@@ -72,7 +74,7 @@ export function AlertSheet({ open, live, today, onClose, onEdit }) {
           <div className="mb-2 px-1 text-xs font-black uppercase tracking-widest text-slate-400">{MONTHS_FULL[g.m - 1]} {g.y}</div>
           <div className="space-y-2">
             {g.rows.map(({ row, stand, monthOpen }) => (row
-              ? <BillCard key={row.id} inst={row} y={row.year} m={row.month} today={today} onTogglePaid={setPaid} onOpen={onEdit} />
+              ? <BillCard key={row.id} inst={row} y={row.year} m={row.month} today={today} onTogglePaid={tap} onOpen={onEdit} />
               : <StandIn key={stand.id} row={stand} monthOpen={monthOpen} />))}
           </div>
         </div>

@@ -29,13 +29,14 @@ export function MonthTriage({ list, y, m, today, isCurrent, rel, setPaid, onOpen
 
   const toggle = (inst, paid) => {
     const where = pinned.get(inst.id) || sectionOf(inst, y, m, today, contributionKeys)
+    // A tap that opened the row's sheet instead (lib/tapPaid) changed nothing to hold.
+    if (setPaid(inst, paid) === false) return
     setPinned((p) => new Map(p).set(inst.id, where))
     clearTimeout(timers.current.get(inst.id))
     timers.current.set(inst.id, setTimeout(() => {
       timers.current.delete(inst.id)
       setPinned((p) => { const n = new Map(p); n.delete(inst.id); return n })
     }, PIN_MS))
-    setPaid(inst, paid)
   }
   const flipFold = () => { writeFold(!foldOpen); setFoldOpen(!foldOpen) }
 

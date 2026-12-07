@@ -147,7 +147,9 @@ describe('on 30 December, January opened', () => {
     const sh = mount(AS.AlertSheet, { open, live: open.rows, today: clock.today, onClose: vi.fn(), onEdit: vi.fn() })
     const cards = sh.all((e) => e.type === BillCard)
     expect(cards.map((b) => b.props.inst)).toEqual([c.instances.find((i) => i.id === 'orchard-card_2026-12')])
-    expect(cards[0].props.onTogglePaid).toBe(c.setPaid)
+    // A monthly bill: its tick pays at once, as every tick did (lib/tapPaid).
+    cards[0].props.onTogglePaid(cards[0].props.inst, true)
+    expect(c.setPaid.mock.calls).toEqual([[cards[0].props.inst, true]])
     expect(text(renderToStaticMarkup(sh.tree))).toContain('December 2026')
   })
 })

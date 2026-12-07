@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { MissedSheet } from '../components/MissedSheet'
 import { AlertSheet } from '../components/AlertSheet'
 import { useData } from '../lib/DataContext'
+import { useTapPaid } from '../lib/tapPaid'
 import { MonthTriage } from './MonthTriage'
 import { useToday } from '../lib/useToday'
 import { cmpMonth, addMonths, MONTHS } from '../lib/dates'
@@ -13,7 +14,7 @@ import { afterBills, rowKind } from '../lib/afterBills'
 import { AfterBillsNote, afterBillsFigure } from '../components/AfterBills'
 import { occurrencesIn, nextDueAfter } from '../lib/frequency'
 import { AddOneOff } from '../components/AddOneOff'
-import { BillCard, NotDueCard } from '../components/BillCard'
+import { BillCard, NotDueCard, OffScheduleCard } from '../components/BillCard'
 import { AccountsLine, BalancesSheet } from '../components/Balances'
 import { accountsOf } from '../lib/balances'
 import { EditInstanceSheet } from '../components/EditInstanceSheet'
@@ -24,10 +25,11 @@ import { withCards, cardBillsOf, cardHoldsRow } from '../lib/paidWith'
 const VIEW_KEY = 'bt.monthView'
 
 export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
-  const { instances, templates, setPaid, updateInstance, needsReview, effectiveAmount, contributionKeys, planned } = useData()
+  const { instances, offSchedule, templates, updateInstance, needsReview, effectiveAmount, contributionKeys, planned } = useData()
   const today = useToday()
   const { y, m } = ym
   const [editing, setEditing] = useState(null)
+  const tap = useTapPaid(setEditing)
   const [view, setView] = useState(() => localStorage.getItem(VIEW_KEY) || 'sequential')
   const [showNotDue, setShowNotDue] = useState(false)
   const [missedIds, setMissedIds] = useState(null) // the missed-bills sheet, open with these rows
@@ -96,13 +98,21 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
 
   // Bills the schedule says aren't due this month -- the old spreadsheet's
   // green $0 fill-forward cells, kept visible so nothing feels lost.
+  // A bill with a set-aside row this month is named in its own section, not
+  // here again (as before rows were set aside, when the row was in the list).
   const notDue = useMemo(() => {
-    const present = new Set(monthList.map((i) => i.templateKey))
+    const present = new Set([...monthList, ...(offSchedule || []).filter((i) => i.year === y && i.month === m)].map((i) => i.templateKey))
     return templates
       .filter((t) => t.active && t.type !== 'Balance' && t.frequency && t.frequency !== 'monthly')
       .filter((t) => !present.has(t.key) && occurrencesIn(t, y, m).length === 0)
       .map((t) => ({ t, next: nextDueAfter(t, y, m) }))
-  }, [templates, monthList, y, m])
+  }, [templates, monthList, offSchedule, y, m])
+
+  // Rows in a month their bill's schedule does not name that nobody recorded
+  // anything on: set aside from every count (lib/offSchedule), listed on their own.
+  // A $0 one is not listed, as a $0 row is in no list (lib/triage).
+  const aside = useMemo(() => (offSchedule || []).filter((i) => i.year === y && i.month === m && i.amount !== 0)
+    .sort((a, b) => a.name.localeCompare(b.name)), [offSchedule, y, m])
 
   return (
     <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
@@ -131,9 +141,24 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
 
       {view === 'sequential'
         ? <MonthTriage list={monthList} y={y} m={m} today={today} isCurrent={isCurrent} rel={rel} contributionKeys={contributionKeys}
-            setPaid={setPaid} onOpen={setEditing} />
+            setPaid={tap} onOpen={setEditing} />
         : <Grouped list={monthList} y={y} m={m} today={today}
-            setPaid={setPaid} onOpen={setEditing} updateInstance={updateInstance} onBalances={() => setBalancesOpen(true)} />}
+            setPaid={tap} onOpen={setEditing} updateInstance={updateInstance} onBalances={() => setBalancesOpen(true)} />}
+
+      {aside.length > 0 && (
+        <section className="mt-5" aria-label="Not on the bill's schedule">
+          <h2 className="px-1 text-xs font-black uppercase tracking-widest text-slate-400">
+            Not on the bill's schedule ({aside.length})
+          </h2>
+          <p className="mt-1 px-1 text-xs text-slate-400">
+            {aside.length === 1 ? 'This bill is' : 'These bills are'} not due this month, so {aside.length === 1 ? 'this entry is' : 'these entries are'} not
+            counted: not due, late or missed, and not in Out or Left to pay. Open one to remove it, or to mark it paid if you did pay it.
+          </p>
+          <div className="mt-2 space-y-2">
+            {aside.map((i) => <OffScheduleCard key={i.id} inst={i} onOpen={setEditing} />)}
+          </div>
+        </section>
+      )}
 
       {notDue.length > 0 && (
         <div className="mt-5">

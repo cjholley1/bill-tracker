@@ -279,10 +279,11 @@ export function planInstanceEdit(inst, fields) {
 
 // The payload that puts a deleted document back: exactly its stored fields, no
 // id (the id is the path, and Firestore rejects an undefined field). A row as
-// the screens read it may carry onCard (lib/paidWith.js), which is never stored,
-// so it is dropped too: a row written back from a read copy stays as stored.
+// the screens read it may carry onCard (lib/paidWith.js) or offSchedule
+// (lib/offSchedule.js), which are never stored, so they are dropped too: a row
+// written back from a read copy stays as stored.
 export function withoutId(d) {
-  const { id, onCard, ...rest } = d
+  const { id, onCard, offSchedule, ...rest } = d
   return rest
 }
 
