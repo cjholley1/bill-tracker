@@ -411,9 +411,10 @@ describe('the last edges', () => {
     expect(cashSeries(led([inc(1, 5), bal(1, 3)]))[0].avgSpend).toBeNull()
     expect(cushionReach(led([...steady(3, 1000.01, 1000), bal(0, 100)])).three.monthsToGo).toBe(290000)
   })
-  it('a cent short of a cushion prints the same and is there; a dollar short, as printed, is a month away', () => {
-    expect(cushionReach(led([...steady(3, 2000, 1000), bal(0, 2999.99)])).three).toMatchObject({ gap: 1, monthsToGo: 0 })
-    expect(cushionReach(led([...steady(3, 2000, 1000), bal(0, 2999.49)])).three).toMatchObject({ gap: 51, monthsToGo: 1 })
+  it('already there follows the months Health prints: 2.9995 prints 3 and is there (within a rounding when the dollars fall short); 2.9499 prints 2.9 and is a month away', () => {
+    expect(cushionReach(led([...steady(3, 2000, 1000), bal(0, 2999.99)])).three).toMatchObject({ gap: 1, monthsToGo: 0, within: false })
+    expect(cushionReach(led([...steady(3, 2000, 1000), bal(0, 2999.49)])).three).toMatchObject({ gap: 51, monthsToGo: 0, within: true })
+    expect(cushionReach(led([...steady(3, 2000, 1000), bal(0, 2949.99)])).three).toMatchObject({ gap: 5001, monthsToGo: 1 })
   })
   it('the savings balance may be on record only in the first month', () => {
     const ms = missionsRead(led([bal(3, 400, { templateKey: 'sav', name: 'Larkspur Savings Balance' }), inc(3, 1), inc(2, 1), inc(1, 1)]), [])

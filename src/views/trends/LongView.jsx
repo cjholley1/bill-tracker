@@ -3,12 +3,14 @@
 // lib/advisor. Display-only.
 import { useMemo, useState } from 'react'
 import { BarChart, Bar, LineChart, Line, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from 'recharts'
-import { yearsRead, seasonsRead, cashSeries, healthRead, rentalBusiness, dollars, YARDSTICKS, MONTH_LETTERS } from '../../lib/advisor'
+import { yearsRead, seasonsRead, cashSeries, healthRead, rentalBusiness, dollars, YARDSTICKS, MONTH_LETTERS, CARRY_MONTHS } from '../../lib/advisor'
 import {
-  Panel, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, refLabel, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, plural,
+  Panel, Fold, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, refLabel, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, axisWidthFor, plural,
   monthName, monthShort, zeroScale, allZero, ZeroNote, carriedWords, missingWords, gapWords, dropWords, GOOD, BAD, LINE, GRID, MUTED,
 } from './parts'
 
+// A money axis here sits at the chart's left edge (no margin): its label needs the tick and gap, 8 px, past itself.
+const MONEY_ROOM = 8
 // Three series that are not groups: drawn from the validated set, in order.
 const C_IN = '#338ced', C_OUT = '#e76624', C_KEPT = '#00a888'
 // The seasons' diverging scale, short to kept. Short months also carry a "−" mark.
@@ -67,7 +69,7 @@ function Years({ years }) {
           <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} barGap={2}>
             <CartesianGrid stroke={GRID} vertical={false} />
             <XAxis dataKey="label" tick={tick} />
-            <YAxis tick={tick} width={44} tickFormatter={axisUsd} domain={scale.domain} ticks={scale.ticks} interval={0} />
+            <YAxis tick={tick} width={axisWidthFor(scale.ticks.map(axisUsd), MONEY_ROOM)} tickFormatter={axisUsd} domain={scale.domain} ticks={scale.ticks} interval={0} />
             <Tooltip cursor={{ fill: GRID, opacity: 0.5 }}
               content={<MonthTip lines={(d) => [['Came in', usd(d.income)], ['Went out', usd(d.spend)], ['Kept', usdSigned(keptPrinted(d))]]} />} />
             <ReferenceLine y={0} stroke={MUTED} />
@@ -182,7 +184,7 @@ function Cash({ cash, avgSpend, n, latest, gaps, dropped, ifEntered }) {
           <LineChart data={cash} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
             <CartesianGrid stroke={GRID} vertical={false} />
             <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-            <YAxis tick={tick} width={44} tickFormatter={axisUsd} domain={scale.domain} ticks={scale.ticks} interval={0} />
+            <YAxis tick={tick} width={axisWidthFor(scale.ticks.map(axisUsd), MONEY_ROOM)} tickFormatter={axisUsd} domain={scale.domain} ticks={scale.ticks} interval={0} />
             <Tooltip content={<MonthTip lines={(d) => [['Checking and savings', `${usd(d.cash)}${d.estimated ? ' (estimated)' : ''}${d.partial ? ' (an account left out)' : ''}`],
               ...(d.months == null ? [] : [['Months of spending', String(d.months)]])]} />} />
             {lines.map(({ k, v }) => (
@@ -195,9 +197,10 @@ function Cash({ cash, avgSpend, n, latest, gaps, dropped, ifEntered }) {
         </ChartBox>
       </div>
       {allZero(cash.map((p) => p.cash)) && <ZeroNote>Every balance on record is $0, so the line runs along the zero line.</ZeroNote>}
-      <p className="mt-2 text-xs text-slate-500">
-        {`Every checking and savings balance row, by month.${lines.length ? ` The lines are ${YARDSTICKS.cushion.watch} and ${YARDSTICKS.cushion.onTrack} times spending of ${usd(avgSpend)} a month (the last ${n === 12 ? '12 complete months' : plural(n, 'complete month')}).` : ' There is no complete month of spending to draw the cushion lines from.'}${est ? ' A hollow dot is a month whose balance was not typed, using the last one typed.' : ''}${part ? ' A square dot is a month that leaves an account out.' : ''}${gapWords(gaps)}${dropWords(dropped)}${!latest ? '' : latest.cash == null ? ` Nothing counts in ${monthName(latest)}, so the line stops before it.${missingWords(latest.missing, ifEntered)}` : latest.carried.length || latest.missing.length ? ` The latest, ${usd(latest.cash)} in ${monthName(latest)}${carriedWords(latest.carried)}.${missingWords(latest.missing, ifEntered)}` : ''}`}
+      <p className="mt-2 text-xs text-slate-400" data-facts>
+        {`${lines.length ? ` The lines are ${YARDSTICKS.cushion.watch} and ${YARDSTICKS.cushion.onTrack} times spending of ${usd(avgSpend)} a month (the last ${n === 12 ? '12 complete months' : plural(n, 'complete month')}).` : ' There is no complete month of spending to draw the cushion lines from.'}${est ? ' A hollow dot is a month whose balance was not typed, using the last one typed.' : ''}${part ? ' A square dot is a month that leaves an account out.' : ''}${gapWords(gaps)}${dropWords(dropped, latest)}${!latest ? '' : latest.cash == null ? ` Nothing counts in ${monthName(latest)}, so the line stops before it.${missingWords(latest.missing, ifEntered)}` : latest.carried.length || latest.missing.length ? ` The latest, ${usd(latest.cash)} in ${monthName(latest)}${carriedWords(latest.carried)}.${missingWords(latest.missing, ifEntered)}` : ''}`.trim()}
       </p>
+      <Fold>{`Cash is every checking and savings balance row, by month. A month whose balance was not typed uses the last one typed; at the end of the record that lasts ${plural(CARRY_MONTHS, 'month')} past the last one typed, and after that the account is left out until a balance is entered.`}</Fold>
     </>
   )
 }
@@ -234,9 +237,10 @@ function Rentals({ rows }) {
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-slate-500">
-        {`The last ${plural(rows[0].n, 'complete month')}, one bar a month; bars below the line are months it cost more than it brought in. Spending as a share of rent is shown without a rule of thumb: the usual one leaves the mortgage out, and nothing stored says which bill is the mortgage.`}
-      </p>
+      <p className="mt-2 text-xs text-slate-400" data-facts>{`The last ${plural(rows[0].n, 'complete month')}, one bar a month.`}</p>
+      <Fold>
+        {`Bars below the line are months it cost more than it brought in. Spending as a share of rent is shown without a rule of thumb: the usual one leaves the mortgage out, and nothing stored says which bill is the mortgage.`}
+      </Fold>
     </>
   )
 }

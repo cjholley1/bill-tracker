@@ -36,6 +36,31 @@ export const axisUsd = (c) => {
   if (a < 1000) return `${sign}$${Math.round(a)}`
   return `${sign}$${(a / 1000).toFixed(a < 10000 ? 1 : 0).replace(/\.0$/, '')}k`
 }
+/**
+ * How wide a line of axis text draws at `px`: measured with the page's own font where a canvas can,
+ * else estimated on the wide side, so a label is taken for too wide whenever it might be.
+ */
+let measureCtx
+export function textWidth(s, px = 11) {
+  if (measureCtx === undefined) {
+    try {
+      measureCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null
+      if (measureCtx) measureCtx.font = `${px}px ${getComputedStyle(document.body).fontFamily}`
+    } catch { measureCtx = null }
+  }
+  if (measureCtx) return measureCtx.measureText(s).width
+  let em = 0
+  for (const ch of s) em += /[iljtfrI.,;:!|' ()]/.test(ch) ? 0.32 : /[mwMW@%]/.test(ch) ? 0.9 : /[A-Z]/.test(ch) ? 0.7 : /[0-9]/.test(ch) ? 0.58 : 0.56
+  return em * px
+}
+/**
+ * The width a y axis needs so its widest label (11 px) is drawn whole: 44 px, as these axes always
+ * were, unless a label needs more. `room` is the space the label needs past its own width inside the
+ * axis: the tick and its gap (8 px) less any chart margin left of the axis.
+ */
+export function axisWidthFor(labels, room) {
+  return Math.max(44, Math.ceil(Math.max(0, ...labels.map((s) => textWidth(s)))) + room)
+}
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
@@ -104,11 +129,13 @@ export function gapWords(gaps = []) {
 
 /**
  * Where each account the latest cash leaves out dropped out of the cash history, in words, or "":
- * "From April 2026 on, Savings is left out: no balance entered since January 2026." (or "no balance
- * entered yet" for one never typed).
+ * "From April 2026 on, Savings is left out." Why it is left out ("no balance entered since …") is said
+ * once, by missingWords beside it; an account that drops out in the latest month itself (`latest`,
+ * { y, m }) is said there only.
  */
-export function dropWords(dropped = []) {
-  return dropped.filter((d) => d.from).map((d) => ` From ${monthName(d.from)} on, ${d.name} is left out: ${d.last ? `no balance entered since ${monthName(d.last)}` : 'no balance entered yet'}.`).join('')
+export function dropWords(dropped = [], latest = null) {
+  return dropped.filter((d) => d.from && !(latest && d.from.y === latest.y && d.from.m === latest.m))
+    .map((d) => ` From ${monthName(d.from)} on, ${d.name} is left out.`).join('')
 }
 
 /**
@@ -162,15 +189,37 @@ export function Panel({ title, chip, children, className = '' }) {
 }
 
 /** One vital sign: its figure, its verdict, a chart of its history with the yardstick drawn on it, and the yardstick in words. */
-export function Vital({ title, figure, sub, verdict, missing, chart, yardstick, note }) {
+/**
+ * A vital sign: its figure and verdict, the words about this household's own figures (`sub` above the
+ * chart, `facts` under the yardstick), and the general rule (`note`) folded under "How this is counted".
+ */
+export function Vital({ title, figure, sub, verdict, missing, chart, yardstick, facts, note }) {
   return (
     <Panel title={title} chip={<VerdictChip verdict={verdict} missing={missing} />}>
       <div className="mt-2 font-mono text-2xl font-extrabold text-slate-100">{figure}</div>
       {sub && <p className="mt-1 text-xs text-slate-400">{sub}</p>}
       {chart && <div className="mt-3">{chart}</div>}
       {yardstick && <p className="mt-2 text-xs text-slate-400"><span className="font-bold text-slate-300">Yardstick: </span>{yardstick}</p>}
-      {note && <p className="mt-1 text-xs text-slate-500">{note}</p>}
+      {facts && <p className="mt-1 text-xs text-slate-400" data-facts>{facts}</p>}
+      <Fold>{note}</Fold>
     </Panel>
+  )
+}
+
+/**
+ * The general rule behind a card, closed until asked for: a native disclosure (a button to keyboards
+ * and screen readers, with its open state announced), at least 44 px tall, its state kept nowhere.
+ * Nothing when there is no rule to show.
+ */
+export function Fold({ children }) {
+  if (!children) return null
+  return (
+    <details className="group mt-1" data-fold>
+      <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-1.5 rounded-lg text-xs font-bold text-slate-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400 [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="inline-block w-3 transition-transform group-open:rotate-90">›</span>How this is counted
+      </summary>
+      <p className="pb-1 text-xs text-slate-500">{children}</p>
+    </details>
   )
 }
 

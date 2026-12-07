@@ -4,7 +4,7 @@ import { useMemo } from 'react'
 import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from 'recharts'
 import { healthRead, spanName, YARDSTICKS, WINDOW, MIN_MONTHS, FIXED_TOLERANCE, FIXED_MIN_TIMES, FIXED_MIN_STRETCH, CARRY_MONTHS, LEFT_OUT_NAMED, REPRICED_MAX_RUNS } from '../../lib/advisor'
 import {
-  Vital, Panel, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, refLabel, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, plural,
+  Vital, Fold, Panel, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, refLabel, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, plural,
   monthName, monthShort, zeroScale, allZero, ZeroNote, carriedWords, missingWords, gapWords, dropWords, sameMoneyWords, GOOD, BAD, LINE, GRID, MUTED,
 } from './parts'
 
@@ -92,7 +92,7 @@ export function Health({ L }) {
         yardstick={`${Y.kept.onTrack}¢ or more of each dollar on track, ${Y.kept.watch} to ${Y.kept.onTrack}¢ watch, under ${Y.kept.watch}¢ act. Each point covers the 12 months up to it, or as many as are on record.`} />
 
       <Vital title="Cushion"
-        figure={cushion.months != null ? `${cushion.months} months` : noneCounts ? 'No balance entered' : '—'}
+        figure={cushion.months != null ? `${cushion.months} months` : noneCounts ? 'No balance counts now' : '—'}
         sub={cushion.cash == null
           ? null
           : noneCounts
@@ -121,7 +121,8 @@ export function Health({ L }) {
             </ChartBox>
           ) : null}
         yardstick={`${Y.cushion.onTrack} months of spending or more on track, ${Y.cushion.watch} to ${Y.cushion.onTrack} watch, under ${Y.cushion.watch} act.`}
-        note={cushion.cash ? `Cash is every checking and savings balance row; spending is the average of up to 12 complete months to each point. A month whose balance was not typed (one the app filled in, marked estimated, or one with no row) uses the last balance typed, and its dot is hollow. At the end of the record that lasts ${plural(CARRY_MONTHS, 'month')} past the last one typed; after that the account is left out until a balance is entered${recent(cushion.history).some((p) => p.partial) ? ', and a month that leaves an account out has a square dot' : ''}. A balance entered as $0 counts as $0.${gapWords(cushion.gaps)}${cushion.history.length ? dropWords(cushion.dropped) : ''}${sameMoneyWords(cushion.sameMoney, cushion.cash.missing.filter((x) => x.savings).map((x) => x.name))}` : null} />
+        facts={cushion.cash ? `${recent(cushion.history).some((p) => p.estimated) ? ' A hollow dot is a month whose balance was not typed, using the last one typed.' : ''}${recent(cushion.history).some((p) => p.partial) ? ' A square dot is a month that leaves an account out.' : ''}${gapWords(cushion.gaps)}${cushion.history.length ? dropWords(cushion.dropped, cushion.cash) : ''}${sameMoneyWords(cushion.sameMoney, cushion.cash.missing.filter((x) => x.savings).map((x) => x.name))}`.trim() : null}
+        note={cushion.cash ? `Cash is every checking and savings balance row; spending is the average of up to 12 complete months to each point. A month whose balance was not typed (one the app filled in, marked estimated, or one with no row) uses the last balance typed. At the end of the record that lasts ${plural(CARRY_MONTHS, 'month')} past the last one typed; after that the account is left out until a balance is entered. A balance entered as $0 counts as $0.` : null} />
 
       <Vital title="Bills that do not move"
         figure={fixed.share == null ? '—' : `${fixed.share}% of income`}
@@ -141,7 +142,8 @@ export function Health({ L }) {
           </ChartBox>
         ) : <Lacks>{`The chart needs ${MIN_MONTHS} complete months on record.`}</Lacks>}
         yardstick={`${Y.fixed.onTrack}% of income or less on track, ${Y.fixed.onTrack} to ${Y.fixed.watch}% watch, above ${Y.fixed.watch}% act.`}
-        note={`Counted as not moving: a bill that came due at least ${FIXED_MIN_TIMES} times in the months read (up to 12), not on a card, at one amount each time to within ${FIXED_TOLERANCE * 100}%, or repriced now and then with each amount held ${FIXED_MIN_STRETCH} times or more in a row (the first and last amounts may show fewer times where the months read cut them off, as long as one amount held ${FIXED_MIN_STRETCH} times or more); it counts at what was paid. Of the bills left out, only one repriced now and then (at most ${REPRICED_MAX_RUNS} runs at one amount) is named or weighed for a change of band; one that changes every time is in the left-out total only.${fixed.bills.length ? ` Largest: ${fixed.bills.slice(0, 3).map((b) => b.name).join(', ')}.` : ''}`} />
+        note={`Counted as not moving: a bill that came due at least ${FIXED_MIN_TIMES} times in the months read (up to 12), not on a card, at one amount each time to within ${FIXED_TOLERANCE * 100}%, or repriced now and then with each amount held ${FIXED_MIN_STRETCH} times or more in a row (the first and last amounts may show fewer times where the months read cut them off, as long as one amount held ${FIXED_MIN_STRETCH} times or more); it counts at what was paid. Of the bills left out, only one repriced now and then (at most ${REPRICED_MAX_RUNS} runs at one amount) is named or weighed for a change of band; one that changes every time is in the left-out total only.`}
+        facts={fixed.bills.length ? `Largest: ${fixed.bills.slice(0, 3).map((b) => b.name).join(', ')}.` : null} />
 
       <Vital title="Spending against the year before"
         figure={growth.spendPct == null ? '—' : `${pct(growth.spendPct)} spending`}
@@ -195,7 +197,8 @@ export function Health({ L }) {
           </>
         ) : <Lacks>No rental group has rows in the last 12 months. Rental groups are set in Settings.</Lacks>}
         yardstick="On track when every rental's 12-month net is zero or better; watch when one is below zero; act when the rentals together are below zero."
-        note={rentals.each.length ? `Each rental's rent less its own bills, cards included. Bars below the line are months the rentals cost more than they brought in. The figure is the rentals together, averaged over the ${plural(rentals.months, 'month')} any rental is on record, as the bars give it; each rental's own figure is averaged over its own months.` : null} />
+        facts={rentals.each.length ? `The figure is the rentals together, averaged over the ${plural(rentals.months, 'month')} any rental is on record, as the bars give it.` : null}
+        note={rentals.each.length ? "Each rental's rent less its own bills, cards included. Bars below the line are months the rentals cost more than they brought in. Each rental's own figure is averaged over its own months." : null} />
 
       <Vital title="Share of income to debt payments"
         figure="Not set up yet"
@@ -225,13 +228,12 @@ function Findings({ list }) {
                 <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-xs text-slate-200">
                   <span>{f.about ? 'about ' : ''}{usdAbs(f.perMonth * 100)} a month</span><span>{usdAbs(f.perYear * 100)} a year</span>
                 </div>
-                <p className="text-xs text-slate-500">{f.rule}</p>
               </div>
             </li>
           ))}
         </ol>
       )}
-      <p className="mt-3 text-xs text-slate-500">Each is priced at its gap a month, and a year. A year is twelve of the months, or the gap its sentence prints; where those differ, the month says about. The rule that raised it is under it.</p>
+      {list.length > 0 && <Fold>{`Each is priced at its gap a month, and a year. A year is twelve of the months, or the gap its sentence prints; where those differ, the month says about.${list.map((f, i) => ` ${i + 1}. ${f.rule}`).join('')}`}</Fold>}
     </Panel>
   )
 }

@@ -21,8 +21,8 @@ vi.mock('recharts', async () => {
   )
   const none = () => null
   // An axis with a fixed scale prints it, ticks formatted as drawn, so a test can read what the reader would.
-  const YAxis = ({ domain, ticks, tickFormatter, hide }) => (Array.isArray(domain) && domain.every(Number.isFinite)
-    ? <i data-yaxis={JSON.stringify({ domain, ticks: ticks ?? null, labels: (ticks || []).map((t) => (tickFormatter ? tickFormatter(t) : String(t))), hide: !!hide })} />
+  const YAxis = ({ domain, ticks, tickFormatter, hide, width }) => (Array.isArray(domain) && domain.every(Number.isFinite)
+    ? <i data-yaxis={JSON.stringify({ domain, ticks: ticks ?? null, labels: (ticks || []).map((t) => (tickFormatter ? tickFormatter(t) : String(t))), hide: !!hide, width: width ?? null })} />
     : null)
   return {
     ResponsiveContainer: ({ children, height }) => <div data-box-h={height}>{children}</div>, Tooltip,
@@ -31,7 +31,7 @@ vi.mock('recharts', async () => {
     Line: none, Bar: none, Cell: none, XAxis: none, YAxis, CartesianGrid: none, LabelList: none,
   }
 })
-const { Trends, VIEWS } = await import('./Trends.jsx')
+const { Trends, VIEWS, textWidth } = await import('./Trends.jsx')
 const { configureCategories } = await import('../lib/status.js')
 const { addMonths } = await import('../lib/dates.js')
 const A = await import('../lib/advisor.js')
@@ -216,7 +216,11 @@ describe('Flow on the made-up household', () => {
     for (const c of [r.three, r.six]) {
       const line = t.match(new RegExp(`${c.months} months \\(\\$[\\d,]+\\): ([^.]*)\\.`))
       expect(line).not.toBeNull()
-      if (c.monthsToGo === 0) expect(line[1]).toBe('✓ already there')
+      // already there follows the months Health prints; within a rounding, the dollars short are named
+      if (c.monthsToGo === 0) {
+        expect(A.healthRead(L).cushion.months).toBeGreaterThanOrEqual(c.months)
+        expect(line[1]).toBe(c.within ? `✓ already there as Health rounds it; the cash is $${(A.dollars(c.target) - A.dollars(r.cash.cash)).toLocaleString('en-US')} short of it in dollars` : '✓ already there')
+      }
       else if (c.monthsToGo != null) expect(line[1]).toContain(`${c.monthsToGo} month`)
     }
   })
@@ -282,7 +286,7 @@ describe('three months of history', () => {
     const l = text(html('long'))
     expect(l).toContain('* Part of a year: 2026 has 3 complete months.')
     expect(l).toContain('a month (the last 3 complete months).')
-    expect(l).toContain('The last 3 complete months, one bar a month;')
+    expect(l).toContain('The last 3 complete months, one bar a month.')
     expect(l).not.toMatch(/last 12/)
     expect(l).not.toMatch(BAD_TEXT)
   })
@@ -713,7 +717,9 @@ describe("the reader's second read on screen: carried cash, left-out bills and t
     expect(ht).toContain(`Checking and savings: $2,000 in March 2027, over spending of $3,000 a month. ${said}`)
     expect(lt).toContain(`The latest, $2,000 in March 2027. ${said}`)
     expect(ht).toContain("Enter this month's balance to count it again; at its last figure, $10,000, the cushion would be 4 months ($12,000).")
-    expect(ht).toContain('A month whose balance was not typed (one the app filled in, marked estimated, or one with no row) uses the last balance typed, and its dot is hollow. At the end of the record that lasts 2 months past the last one typed; after that the account is left out until a balance is entered, and a month that leaves an account out has a square dot. A balance entered as $0 counts as $0. From March 2027 on, Larkspur Savings Balance is left out: no balance entered since December 2026.')
+    expect(ht).toContain('A month whose balance was not typed (one the app filled in, marked estimated, or one with no row) uses the last balance typed. At the end of the record that lasts 2 months past the last one typed; after that the account is left out until a balance is entered. A balance entered as $0 counts as $0.')
+    // the account drops out in the latest month itself: the words above the chart say so once, the facts do not repeat it
+    expect(ht).not.toContain('From March 2027 on')
   })
   const van = [{ id: 'van', description: 'Van', targetAmount: 20000, targetDate: { year: 2028, month: 3 }, checked: true, status: 'active' }]
   it("Flow's missions say when the savings figure is from an older month, in words that are not today's", () => {
@@ -731,7 +737,7 @@ describe("the reader's second read on screen: carried cash, left-out bills and t
     expect(ft).toContain('Savings as last entered (January 2026): $10,000. The cushion on Health leaves Larkspur Savings Balance out until a balance is entered.')
   })
   it("Long view's cash note: the months behind its lines, hollow dots and the latest figure only when they apply", () => {
-    const note = () => text(html('long')).match(/Every checking and savings balance row, by month\.[^]*?(?=Each rental|No rental)/)[0]
+    const note = () => text(html('long')).match(/(?:The lines are|There is no complete month of spending)[^]*?(?=How this is counted)/)[0]
     use(rowsOf((r) => { cash(r); sav(r, 10000) }), [])
     expect(note()).toContain('The lines are 3 and 6 times spending of $3,000 a month (the last 12 complete months).')
     expect(note()).not.toMatch(/hollow|The latest/)
@@ -747,7 +753,8 @@ describe("the reader's second read on screen: carried cash, left-out bills and t
     use(rowsOf((r) => { r('pay', 'Pay', 'Income', 10000); for (const [k, name, v] of steady) r(k, 'Loans', 'Expense', -v, { name }) }), [])
     const t = text(html('health'))
     expect(t).toContain('it counts at what was paid. Of the bills left out')
-    expect(t).toMatch(/is in the left-out total only\. Largest: Alder Loan, Birch Loan, Cedar Loan\./)
+    // the three largest are this household's own: outside the fold, which holds the rule
+    expect(html('health')).toMatch(/<p class="mt-1 text-xs text-slate-400" data-facts="true">Largest: Alder Loan, Birch Loan, Cedar Loan\.<\/p><details/)
     use(rowsOf((r) => { r('pay', 'Pay', 'Income', 10000) }), [])
     expect(text(html('health'))).not.toContain('Largest:')
   })
@@ -791,7 +798,8 @@ describe("the reader's second read on screen: carried cash, left-out bills and t
     const ht = text(html('health')), lt = text(html('long'))
     expect(ht).toContain('+$67 a month')
     expect(ht).toContain('Harbor Flat -$100 · Elm Street +$500 over 4 months')
-    expect(ht).toContain('The figure is the rentals together, averaged over the 12 months any rental is on record, as the bars give it; each rental\'s own figure is averaged over its own months.')
+    expect(ht).toContain('The figure is the rentals together, averaged over the 12 months any rental is on record, as the bars give it.')
+    expect(ht).toContain('Each rental\'s own figure is averaged over its own months.')
     expect(ht).toContain('Over the last 12 months its bills came to $100 a month more than its rent, $1,200 a year.')
     expect(lt).toContain('+$500 a month')
     expect(lt).toContain('-$100 a month')
@@ -819,9 +827,9 @@ describe("the shared drawing pieces: what the mutants of parts.jsx found", () =>
     const h = html('health')
     expect(h).toMatch(/<p class="mt-1 text-xs text-slate-400">Over [^<]+ kept of [^<]+ that came in\.<\/p>/)
     expect(h).toMatch(/<div class="mt-3"><div data-box-h="150"><pre data-chart="line">/)
-    expect(h).toMatch(/<p class="mt-1 text-xs text-slate-500">Cash is every checking and savings balance row/)
-    // a card with no sub-line, no chart or no note draws no empty element for it
-    expect(h).not.toMatch(/<p class="mt-1 text-xs text-slate-400"><\/p>|<div class="mt-3"><\/div>|<p class="mt-1 text-xs text-slate-500"><\/p>/)
+    expect(h).toMatch(/<details class="group mt-1" data-fold="true"><summary [^>]*>.*?How this is counted<\/summary><p class="pb-1 text-xs text-slate-500">Cash is every checking and savings balance row/)
+    // a card with no sub-line, no chart, no facts or no rule draws no empty element for it
+    expect(h).not.toMatch(/<p class="mt-1 text-xs text-slate-400"><\/p>|<div class="mt-3"><\/div>|<p class="mt-1 text-xs text-slate-400" data-facts="true"><\/p>|<p class="pb-1 text-xs text-slate-500"><\/p>/)
   })
   it('chart heights: 150 on Health, 190 for the kept chart, 200 on Long view, 64 for each rental', () => {
     use(household())
@@ -864,7 +872,7 @@ describe('a figure stated as the difference or sum of figures printed beside it 
     expect(F.paceWords(50000, 49949)).toBe('! Short by $1 a month at the pace kept.')
     // a pace below zero adds its own shortfall; no pace on record covers nothing
     expect(F.paceWords(10000, -5000)).toBe('! Short by $150 a month at the pace kept.')
-    expect(F.paceWords(10000, null)).toBe('! Short by $100 a month at the pace kept.')
+    expect(F.paceWords(10000, null)).toBe('! There is no complete month on record yet, so no pace kept to set against it.')
   })
   it('on screen, every mission row: Short by = Needs less Being kept, as printed', () => {
     use(household(), [...MISSIONS, { id: 'big', description: 'Boat', targetAmount: 900000, targetDate: { year: 2027, month: 7 }, status: 'active' }])
@@ -933,10 +941,10 @@ describe("the reader's fourth read on screen: typed zeros, nothing counted, drop
     expect(f).toContain('Savings were entered as $0 in February 2027; Projections still measures missions against $10,000 from January 2027.')
     expect(f).not.toMatch(/last entered \((typed )?February 2027\)/)
   })
-  it('N: nothing ever typed: "No balance entered" and a neutral chip, not 0 months and Act; which accounts and what entering would show; no line', () => {
+  it('N: nothing ever typed: "No balance counts now" and a neutral chip, not 0 months and Act; which accounts and what entering would show; no line', () => {
     use(rowsOf(() => [['chk', CHK, 4000, true], ['sav', SAV, 1500, true]]), van)
     const h = html('health'), c = cushionCard(h)
-    expect(c).toMatch(/^Cushion – Not measured No balance entered No checking or savings balance counts in March 2027\./)
+    expect(c).toMatch(/^Cushion – Not measured No balance counts now No checking or savings balance counts in March 2027\./)
     expect(c).not.toMatch(/0 months|Act|\$0 in/)
     expect(c).toContain(`${CHK} has no balance entered yet, so it is left out. ${SAV} has no balance entered yet, so it is left out. Enter this month's balance to count them again; at their last figures, $5,500 in all, the cushion would be 1.8 months ($5,500).`)
     expect(h).toMatch(/">No balance has been typed for these accounts, so there is no line to draw\./)
@@ -947,10 +955,10 @@ describe("the reader's fourth read on screen: typed zeros, nothing counted, drop
   it('N2: every account stale: no headline figure; the chart ends where they dropped out, and the notes say from when', () => {
     use(rowsOf((i) => [['chk', CHK, 2000, i > mo(2026, 10)], ['sav', SAV, 10000, i > mo(2026, 10)]]), van)
     const h = html('health'), c = cushionCard(h)
-    expect(c).toMatch(/^Cushion – Not measured No balance entered /)
+    expect(c).toMatch(/^Cushion – Not measured No balance counts now /)
     const line = charts(h).filter((x) => x.kind === 'line').map((x) => x.data).find((d) => d.some((p) => p.value === 4))
     expect(line.slice(-1)[0]).toMatchObject({ y: 2026, m: 12, value: 4, estimated: true })
-    expect(c).toContain(`From January 2027 on, ${CHK} is left out: no balance entered since October 2026. From January 2027 on, ${SAV} is left out: no balance entered since October 2026.`)
+    expect(c).toContain(`From January 2027 on, ${CHK} is left out. From January 2027 on, ${SAV} is left out.`)
     expect(text(html('long'))).toContain("Nothing counts in March 2027, so the line stops before it.")
   })
   it('E: savings typed once in January 2026: the points from April 2026 on are marked, and the note names the month', () => {
@@ -961,11 +969,12 @@ describe("the reader's fourth read on screen: typed zeros, nothing counted, drop
     expect(line.filter((p) => p.partial).length).toBeGreaterThan(0)
     expect(line.find((p) => p.y === 2026 && p.m === 3)).toMatchObject({ estimated: true, partial: false })
     const c = cushionCard(h)
-    expect(c).toContain('and a month that leaves an account out has a square dot.')
-    expect(c).toContain(`From April 2026 on, ${SAV} is left out: no balance entered since January 2026.`)
+    expect(c).toContain('A square dot is a month that leaves an account out.')
+    expect(c).toContain(`From April 2026 on, ${SAV} is left out.`)
+    expect(c).toContain(`${SAV} has no balance entered since January 2026, so it is left out.`)
     expect(c).toContain(`Missions are measured against $17,000 of savings (March 2027, as on Projections); this cushion counts $0 of savings and leaves ${SAV} out.`)
     const lv = text(html('long'))
-    expect(lv).toContain(`A square dot is a month that leaves an account out. From April 2026 on, ${SAV} is left out: no balance entered since January 2026.`)
+    expect(lv).toContain(`A square dot is a month that leaves an account out. From April 2026 on, ${SAV} is left out. The latest, $2,000 in March 2027. ${SAV} has no balance entered since January 2026, so it is left out.`)
   })
   it('a square dot is drawn for a month that leaves an account out, hollow when part of it is carried', () => {
     const at = { cx: 10, cy: 20, dataKey: 'v' }
@@ -993,6 +1002,244 @@ describe("the reader's fourth read on screen: typed zeros, nothing counted, drop
     expect(P.sameMoneyWords({ same: false, missions: 1100000, cushion: 1000000, at: { y: 2027, m: 2 } }, []))
       .toBe(' Missions are measured against $11,000 of savings (February 2027, as on Projections); this cushion counts $10,000 of savings.')
     expect(P.dropWords([{ name: 'Savings', from: { y: 2026, m: 4 }, last: { y: 2026, m: 1 } }, { name: 'Pine', from: { y: 2026, m: 5 }, last: null }]))
-      .toBe(' From April 2026 on, Savings is left out: no balance entered since January 2026. From May 2026 on, Pine is left out: no balance entered yet.')
+      .toBe(' From April 2026 on, Savings is left out. From May 2026 on, Pine is left out.')
+    // one that drops out in the latest month is said by the missing words alone
+    expect(P.dropWords([{ name: 'Savings', from: { y: 2027, m: 3 }, last: { y: 2026, m: 12 } }, { name: 'Pine', from: { y: 2026, m: 5 }, last: null }], { y: 2027, m: 3 }))
+      .toBe(' From May 2026 on, Pine is left out.')
+  })
+})
+
+describe('the follow-up batch: the small print folds, and four edges the reader found (VERDICT5)', () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 3, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  // Pay 5,000 and food 3,000 a month for `from`+1 months to March 2027; balances as each case gives them
+  const rowsOf = (bals, from = 24) => {
+    const rows = []
+    for (let k = from; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 3, -k)
+      const r = (key, category, type, amount, more = {}) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: more.name || key, category, type, year: y, month: m, amount, ...more })
+      r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -3000)
+      for (const [key, name, amount, estimated] of bals(y * 12 + m - 1)) r(key, 'Balance', 'Balance', amount, { name, estimated })
+    }
+    return rows
+  }
+  const mo = (y, m) => y * 12 + m - 1
+  const CHK = 'Cedar Checking Balance', SAV = 'Larkspur Savings Balance'
+  // every grey paragraph on a tab that is not inside a fold, by its first words
+  const loose = (h) => [...h.replace(/<details[^]*?<\/details>/g, '').matchAll(/<p class="[^"]*text-slate-500[^"]*"[^>]*>([^<]{0,40})/g)].map((m) => m[1])
+  it('each card\'s rule sits behind a closed "How this is counted" control, 44 px tall; no grey rule paragraph is left outside one', () => {
+    use(household())
+    for (const v of ['health', 'flow', 'long']) {
+      const h = html(v)
+      const folds = [...h.matchAll(/<details class="group mt-1" data-fold="true">(<summary class="([^"]*)">.*?How this is counted<\/summary>)/g)]
+      expect(folds.length).toBeGreaterThan(1)
+      for (const f of folds) expect(f[2]).toContain('min-h-[44px]')
+      expect(h).not.toMatch(/<details[^>]* open/)
+      // what stays out: the disclaimer under Health, the part-year line and the seasons legend on Long view
+      for (const p of loose(h)) expect(p).toMatch(/^(These are rules of thumb|\* Part of a year|Each step is )/)
+    }
+    // opening a fold stores nothing: the only key is the view chosen
+    expect([...store.keys()]).toEqual(['bt.trendsView'])
+  })
+  it('the words about this household\'s own figures stay outside the fold; the general rule goes inside', () => {
+    // savings typed once in January 2026: carried, then left out, with square and hollow dots drawn
+    use(rowsOf((i) => [['chk', CHK, 2000, i === mo(2027, 3)], ['sav', SAV, i <= mo(2026, 1) ? 10000 : 10500, i > mo(2026, 1)]]))
+    const h = html('health')
+    const cushion = h.match(/data-panel="Cushion"[^]*?(?=data-panel="Bills that do not move")/)[0]
+    const outside = text(cushion.replace(/<details[^]*?<\/details>/g, ''))
+    const inside = text(cushion.match(/<details[^]*?<\/details>/)[0])
+    expect(outside).toContain(`${SAV} has no balance entered since January 2026, so it is left out. Enter this month's balance to count it again`)
+    expect(outside).toContain('A hollow dot is a month whose balance was not typed, using the last one typed. A square dot is a month that leaves an account out.')
+    expect(outside).toContain(`From April 2026 on, ${SAV} is left out.`)
+    expect(outside).toMatch(/Missions are measured against \$[\d,]+ of savings/)
+    expect(outside).toContain('Yardstick:')
+    // the visible facts start with their first word, not a space left by the sentence joins
+    expect(h).toMatch(/data-facts="true">A hollow dot/)
+    expect(html('long')).toMatch(/data-facts="true">The lines are/)
+    expect(inside).toMatch(/^ ?› How this is counted Cash is every checking and savings balance row/)
+    expect(inside).not.toMatch(/Larkspur|hollow dot|square dot|Missions are/)
+  })
+  it('no dot legend for dots that are not drawn', () => {
+    use(rowsOf(() => [['chk', CHK, 2000, false], ['sav', SAV, 10000, false]]))
+    const t = text(html('health'))
+    expect(t).not.toMatch(/hollow dot|square dot/)
+  })
+  it('reader 1: 5.95 months prints "6 months, on track" on Health, and Flow\'s reach card agrees, naming the dollars short', () => {
+    use(rowsOf(() => [['chk', CHK, 17850, false]]), [])
+    const ht = text(html('health'))
+    expect(ht).toMatch(/Cushion ✓ On track 6 months Checking and savings: \$17,850 in March 2027/)
+    expect(text(html('flow'))).toContain('6 months ($18,000): ✓ already there as Health rounds it; the cash is $150 short of it in dollars.')
+    // a whole $1 under, printed months 5.9: a month to go on both
+    use(rowsOf(() => [['chk', CHK, 17700, false]]), [])
+    expect(text(html('health'))).toMatch(/Cushion ◐ Watch 5\.9 months/)
+    expect(text(html('flow'))).toMatch(/6 months \(\$18,000\): 1 month at the pace kept/)
+  })
+  it('reader 2: the no-count headline is true both for accounts never typed and for accounts typed but past the limit', () => {
+    use(rowsOf(() => [['chk', CHK, 4000, true]]), [])
+    expect(text(html('health'))).toMatch(/Cushion – Not measured No balance counts now/)
+    use(rowsOf((i) => [['chk', CHK, 2000, i > mo(2026, 12)]]), [])
+    expect(text(html('health'))).toMatch(/Cushion – Not measured No balance counts now No checking or savings balance counts in March 2027\. Cedar Checking Balance has no balance entered since December 2026/)
+    expect(text(html('health'))).not.toContain('No balance entered ')
+  })
+  it('reader 3: a mission never reads "Needs $0/mo … Short by $0"; with no complete month it says there is no pace yet', () => {
+    expect(F.paceWords(40, null)).toBe('✓ Under $1 a month is still needed.')
+    expect(F.paceWords(40, 0)).toBe('✓ Under $1 a month is still needed.')
+    expect(F.paceWords(49, -100000)).toBe('! Short by $1,000 a month at the pace kept.')
+    expect(F.paceWords(50, null)).toBe('! There is no complete month on record yet, so no pace kept to set against it.')
+    // the current month only: no complete month, no pace; savings $9,999 against a $10,000 van two years out
+    const van = [{ id: 'van', description: 'Van', targetAmount: 10000, targetDate: { year: 2029, month: 3 }, checked: true, status: 'active' }]
+    use(rowsOf(() => [['sav', SAV, 9999, false]], 0), van)
+    const ft = text(html('flow'))
+    expect(ft).toMatch(/Needs \$0\/mo/)
+    expect(ft).toContain('✓ Under $1 a month is still needed.')
+    expect(ft).not.toMatch(/Short by \$0\b/)
+  })
+  it('reader 4: Long view says an account is left out once (T: both typed to December 2026, the app\'s rows since)', () => {
+    use(rowsOf((i) => [['chk', CHK, 2000, i > mo(2026, 12)], ['sav', SAV, 10000, i > mo(2026, 12)]]), [])
+    const lv = text(html('long'))
+    expect(lv.split(`${CHK} has no balance entered since December 2026`).length).toBe(2)
+    expect(lv.split(`${SAV} has no balance entered since December 2026`).length).toBe(2)
+    expect(lv).not.toContain('From March 2027 on')
+    expect(lv).toContain('Nothing counts in March 2027, so the line stops before it.')
+  })
+})
+
+describe('the sixth read (VERDICT6): what a fold may hold, a losing pace, and the gaps it found', () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 3, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  // `back` complete months to March 2027 and the current month; each month's rows from `make(r, k)`, k months back
+  const rowsBack = (back, make) => {
+    const rows = []
+    for (let k = back; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 3, -k)
+      make((key, category, type, amount, more = {}) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: more.name || key, category, type, year: y, month: m, amount, ...more }), k)
+    }
+    return rows
+  }
+  const closed = (h) => text(h.replace(/<details[^]*?<\/details>/g, ''))
+  const panel = (h, title) => h.match(new RegExp(`data-panel="${title}"[^]*?(?=data-panel=|$)`))[0]
+  it('M1: Levers states the months it compares outside the fold, and says "the months before" when a side is short of a year', () => {
+    use(rowsBack(18, (r, k) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', k > 12 ? -600 : -800) }), [])
+    const h = html('flow')
+    const out = closed(h)
+    expect(out).toContain('Levers: what moved against the months before')
+    expect(out).not.toContain('against the year before')
+    expect(out).toContain('The last 12 complete months against the 6 months before them: not a full year on both sides.')
+    expect(out).toMatch(/Food ▲ \$200\/mo \$2,400\/yr/)
+    // the fold keeps only the general rule
+    const fold = text(panel(h, 'Levers: what moved against the months before').match(/<details[^]*?<\/details>/)[0])
+    expect(fold).not.toMatch(/\d/)
+    // a full year on both sides: the title says so, and the line says twelve against twelve
+    use(rowsBack(26, (r, k) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', k > 12 ? -600 : -800) }), [])
+    const full = closed(html('flow'))
+    expect(full).toContain('Levers: what moved against the year before')
+    expect(full).toContain('The last 12 complete months against the 12 months before them.')
+    expect(F.leverWindowWords({ n: 12, priorN: 12 })).toBe('The last 12 complete months against the 12 months before them.')
+    expect(F.leverWindowWords({ n: 11, priorN: 12 })).toBe('The last 11 complete months against the 12 months before them: not a full year on both sides.')
+    expect(F.leverWindowWords({ n: 12, priorN: 11 })).toBe('The last 12 complete months against the 11 months before them: not a full year on both sides.')
+  })
+  it('the pass over every fold: no folded text holds a figure, a count or a name from this household', () => {
+    use(rowsBack(18, (r, k) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', k > 12 ? -600 : -800)
+      if (k >= 1 && k <= 4) { r('er', 'Elm Street', 'Income', 1000); r('ec', 'Elm Street', 'Expense', -600) }
+      r('chk', 'Balance', 'Balance', 4000, { name: 'Cedar Checking Balance' }) }), MISSIONS)
+    for (const v of ['health', 'flow', 'long']) {
+      const h = html(v)
+      for (const d of h.match(/<details[^]*?<\/details>/g)) {
+        // the one dollar figure a fold holds is the rule for a typed $0, the same for every household
+        const t = text(d).replace('A balance entered as $0 counts as $0.', '')
+        expect(t).not.toMatch(/\$|Cedar|Elm Street|Food|New roof|Lake trip/)
+        // numbers left are the rules' own constants: 12, 2, 1%, 3, 15¢ and the like, never a count of this household's months
+        expect(t).not.toMatch(/\b(4|6|18) (complete )?months?\b/)
+      }
+    }
+    // the months the rentals figure covers, and the months Long view's rental bars cover, are outside
+    expect(closed(html('health'))).toContain('The figure is the rentals together, averaged over the 4 months any rental is on record, as the bars give it.')
+    expect(closed(html('long'))).toMatch(/The last 12 complete months, one bar a month\./)
+  })
+  it('S1: a need that prints $0 beside a pace kept below zero is short by the pace, as 422d74f said', () => {
+    expect(F.paceWords(40, -200000)).toBe('! Short by $2,000 a month at the pace kept.')
+    expect(F.paceWords(0, -200000)).toBe('! Short by $2,000 a month at the pace kept.')
+    expect(F.paceWords(40, -49)).toBe('✓ Under $1 a month is still needed.') // -$0.49 prints $0: not below the need
+    expect(F.paceWords(40, -50)).toBe('! Short by $1 a month at the pace kept.')
+    // the three the reader found right stay right
+    expect(F.paceWords(100, null)).toBe('! There is no complete month on record yet, so no pace kept to set against it.')
+    expect(F.paceWords(40, null)).toBe('✓ Under $1 a month is still needed.')
+    expect(F.paceWords(40, 0)).toBe('✓ Under $1 a month is still needed.')
+    expect(F.paceWords(40, 500000)).toBe('✓ Under $1 a month is still needed.')
+    expect(F.paceWords(100, 100)).toBe('✓ The pace kept covers it on its own.')
+    expect(F.paceWords(100, null)).not.toContain('Under $1')
+    // on screen: $7,000 spent on $5,000, a $10,000 mission with $9,999 saved
+    const canoe = [{ id: 'canoe', description: 'Cedar strip canoe', targetAmount: 10000, targetDate: { year: 2029, month: 3 }, checked: true, status: 'active' }]
+    use(rowsBack(14, (r) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -7000); r('sav', 'Balance', 'Balance', 9999, { name: 'Larkspur Savings Balance' }) }), canoe)
+    const ft = text(html('flow'))
+    expect(ft).toMatch(/Needs \$0\/mo/)
+    expect(ft).toContain('! Short by $2,000 a month at the pace kept.')
+    expect(ft).not.toContain('Under $1 a month is still needed')
+  })
+  it('S3: the findings fold numbers each rule as the list numbers its finding, and is not drawn when nothing stands out', () => {
+    use(household())
+    const h = html('health')
+    const look = panel(h, 'Look here first')
+    const n = (look.match(/data-finding=/g) || []).length
+    expect(n).toBeGreaterThan(1)
+    const fold = text(look.match(/<details[^]*?<\/details>/)[0])
+    const nums = [...fold.matchAll(/ (\d)\. Shown /g)].map((m) => Number(m[1]))
+    expect(nums).toEqual(Array.from({ length: n }, (_, i) => i + 1))
+    // kept 40¢, 20 months of cushion, nothing growing, no rentals: nothing stands out, and no fold explains nothing
+    use(rowsBack(25, (r) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -3000); r('chk', 'Balance', 'Balance', 60000, { name: 'Cedar Checking Balance' }) }), [])
+    const quiet = panel(html('health'), 'Look here first')
+    expect(text(quiet)).toContain('Nothing stands out by these rules right now.')
+    expect(quiet).not.toContain('<details')
+    // one finding (the cushion at 4 months): its rule is in the fold, numbered 1
+    use(rowsBack(25, (r) => { r('pay', 'Pay', 'Income', 5000); r('food', 'Food', 'Expense', -3000); r('chk', 'Balance', 'Balance', 12000, { name: 'Cedar Checking Balance' }) }), [])
+    const one = panel(html('health'), 'Look here first')
+    expect((one.match(/data-finding=/g) || []).length).toBe(1)
+    expect(text(one.match(/<details[^]*?<\/details>/)[0])).toContain(' 1. Shown when the cushion is under 6 months')
+  })
+})
+
+// ------------------------------------------------------------------ the seventh read (VERDICT7)
+describe('the seventh read: Long view money axes as wide as their widest label (S1)', () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 2, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  // income 5,000, housing 2,000, food 1,000 a month for 26 months, then whatever a case adds
+  const rowsOf = (extra = () => {}) => {
+    const rows = []
+    for (let k = 26; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 2, -k)
+      const r = (key, category, type, amount) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount })
+      r('pay', 'Pay', 'Income', 5000); r('rent', 'Housing', 'Expense', -2000); r('food', 'Food', 'Expense', -1000)
+      extra(r, k)
+    }
+    return rows
+  }
+  const longAxes = (rows) => { use(rows, []); return chartAxes(html('long')).filter((c) => c.axis && !c.axis.hide) }
+  const need = (labels) => Math.ceil(Math.max(...labels.map((s) => textWidth(s)))) + 8
+  it('balances of $20 million and a year keeping $24 million: both axes widen to the widest label, past the 8 px of tick and gap', () => {
+    const axes = longAxes(rowsOf((r) => { r('big', 'Pay', 'Income', 2000000); r('chk', 'Balance', 'Balance', 20000000) }))
+    expect(axes.length).toBe(2) // what each year kept; cash you could reach
+    for (const c of axes) {
+      expect(c.axis.labels.some((s) => s.length >= 7)).toBe(true) // "$20000k" and the like
+      expect(c.axis.width).toBe(need(c.axis.labels))
+      expect(c.axis.width).toBeGreaterThan(44)
+    }
+  })
+  it('where every label already fits, both axes stay 44 px, as before', () => {
+    const axes = longAxes(rowsOf((r) => r('chk', 'Balance', 'Balance', 12000)))
+    expect(axes.length).toBe(2)
+    for (const c of axes) {
+      expect(need(c.axis.labels)).toBeLessThanOrEqual(44)
+      expect(c.axis.width).toBe(44)
+    }
+  })
+  it('axisWidthFor: 44 at the least, else the widest label and the room asked for', () => {
+    expect(P.axisWidthFor([], 8)).toBe(44)
+    expect(P.axisWidthFor(['$0', '$5k'], 8)).toBe(44)
+    const wide = '$20000k'
+    expect(P.axisWidthFor(['$0', wide], 8)).toBe(Math.ceil(P.textWidth(wide)) + 8)
+    expect(P.axisWidthFor(['$0', wide], 4)).toBe(Math.ceil(P.textWidth(wide)) + 4)
   })
 })

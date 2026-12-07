@@ -7,7 +7,7 @@ import {
   typicalMonth, keptByMonth, keptPace, levers, missionsRead, cushionReach, spanName, dollars, MIN_MONTHS, YARDSTICKS,
 } from '../../lib/advisor'
 import {
-  Panel, ChartBox, MonthTip, Lacks, Key, ZeroNote, tick, usd, usdAbs, usdSigned, axisUsd, plural, monthName, monthShort,
+  Panel, Fold, ChartBox, MonthTip, Lacks, Key, ZeroNote, tick, usd, usdAbs, usdSigned, axisUsd, plural, monthName, monthShort,
   zeroScale, allZero, GOOD, BAD, LINE, GRID, MUTED,
 } from './parts'
 
@@ -57,7 +57,7 @@ export function Flow({ L, missions }) {
         )}
       </Panel>
 
-      <Panel title="Levers: what moved against the year before">
+      <Panel title={lv.length && !fullYears(lv[0]) ? 'Levers: what moved against the months before' : 'Levers: what moved against the year before'}>
         {!lv.length ? (
           <Lacks>{`This needs ${MIN_MONTHS} complete months in each of the last two years, and a group whose spending moved by $5 a month or more.`}</Lacks>
         ) : <Levers rows={lv} />}
@@ -154,9 +154,9 @@ function TypicalMonth({ tm }) {
           <span className="w-11 text-right font-mono text-xs text-slate-400">100%</span>
         </li>
       </ul>
-      <p className="mt-2 text-xs text-slate-500">
+      <Fold>
         Your own groups, largest first, with every rental folded into Rentals and past six into Other. Bills on cards sit in their own group and come off Credit Card. Moved to savings is transfers into savings less any taken out.
-      </p>
+      </Fold>
     </>
   )
 }
@@ -169,6 +169,7 @@ function Levers({ rows }) {
         <Key color={BAD}>▲ spending more</Key>
         <Key color={GOOD}>▼ spending less</Key>
       </div>
+      <p className="mt-2 text-xs text-slate-400" data-facts>{leverWindowWords(rows[0])}</p>
       <ul className="mt-2 space-y-1.5">
         {rows.map((r) => {
           const up = r.delta > 0
@@ -192,22 +193,32 @@ function Levers({ rows }) {
           )
         })}
       </ul>
-      <p className="mt-2 text-xs text-slate-500">
-        {`Average spending a month in the last ${plural(rows[0].n, 'complete month')} against the ${rows[0].priorN} before, rentals folded into one. A year is twelve times the month.`}
-      </p>
+      <Fold>Each group's average spending a month in the one span against the other, rentals folded into one. A year is twelve times the month.</Fold>
     </>
   )
+}
+
+/** Both spans of complete months Levers compares are a full year. */
+export const fullYears = (r) => r.n >= 12 && r.priorN >= 12
+
+/** The months Levers compares, always stated: a span shorter than a year is said to be one. */
+export function leverWindowWords(r) {
+  const words = `The last ${plural(r.n, 'complete month')} against the ${plural(r.priorN, 'month')} before them`
+  return fullYears(r) ? `${words}.` : `${words}: not a full year on both sides.`
 }
 
 /**
  * Whether the pace kept covers a mission, and by how much it falls short, from the two figures
  * printed beside it (whole dollars a month): the shortfall is the printed need less the printed
- * pace, so the sentence never disagrees with the bars' own figures. A pace at or below zero is
- * short by the need and the shortfall in the pace together. No pace on record covers nothing.
+ * pace, so the sentence never disagrees with the bars' own figures. A pace below the need is short
+ * by the difference, even when the need prints as $0 (a pace below zero is short by itself). With
+ * no complete month there is no pace: a need of $1 or more says so, and one under $1 is still met.
  */
 export function paceWords(need, pace) {
   const n = dollars(need), p = pace == null ? 0 : dollars(pace)
-  return pace != null && p >= n ? '✓ The pace kept covers it on its own.' : `! Short by ${usdAbs((n - p) * 100)} a month at the pace kept.`
+  const met = n <= 0 ? '✓ Under $1 a month is still needed.' : '✓ The pace kept covers it on its own.'
+  if (pace == null) return n <= 0 ? met : '! There is no complete month on record yet, so no pace kept to set against it.'
+  return p >= n ? met : `! Short by ${usdAbs((n - p) * 100)} a month at the pace kept.`
 }
 
 function PaceBars({ need, pace }) {
@@ -270,7 +281,7 @@ function Missions({ ms }) {
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-slate-500">The pace kept is the average of the last complete months, up to 12, and it is shared: every mission and the cushion draw on the same money. Every active mission is listed here; the figure to save each month on Projections counts only the missions ticked there.</p>
+      <Fold>The pace kept is the average of the last complete months, up to 12, and it is shared: every mission and the cushion draw on the same money. Every active mission is listed here; the figure to save each month on Projections counts only the missions ticked there.</Fold>
     </>
   )
 }
@@ -303,13 +314,13 @@ function CushionReach({ reach }) {
         {targets.map((t) => (
           <li key={t.months} data-reach={t.months}>
             <span className="font-bold">{`${t.months} months (${usdAbs(t.target)}): `}</span>
-            {t.monthsToGo === 0 ? '✓ already there.'
+            {t.monthsToGo === 0 ? (t.within ? `✓ already there as Health rounds it; the cash is ${usdAbs((dollars(t.target) - dollars(reach.cash.cash)) * 100)} short of it in dollars.` : '✓ already there.')
               : t.monthsToGo == null ? `not at the pace kept: ${reach.pace == null || reach.pace <= 0 ? 'nothing is being kept' : 'too slow'}.`
                 : `${plural(t.monthsToGo, 'month')} at the pace kept, by ${monthName(t.at)}.`}
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-slate-500">
+      <p className="mt-1 text-xs text-slate-400" data-facts>
         {`Spending of ${usd(reach.avgSpend)} a month; the pace kept is ${usdSigned(reach.pace)} a month, as if all of it went to the cushion.`}
       </p>
     </div>

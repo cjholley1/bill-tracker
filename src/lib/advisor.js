@@ -696,7 +696,7 @@ export function findings(L, { T, kept, cushion, growth, rentals }) {
     out.push({ key: `lever:${l.group}`, ...p,
       title: `${l.group} is up ${money(p.perMonth)} a month`,
       text: `${money(dollars(l.now))} a month over the last ${l.n} months against ${money(dollars(l.then))} in the ${l.priorN} before: ${money(p.perYear)} a year more.`,
-      rule: 'Shown for the groups whose monthly spending rose most on the 12 months before.' })
+      rule: 'Shown for the groups whose monthly spending rose most on the months before, as Levers on Flow compares them.' })
   }
   return out.filter((f) => f.perMonth * 100 >= FINDING_MIN_CENTS)
     .sort((a, b) => b.perYear - a.perYear || a.key.localeCompare(b.key)).slice(0, 3)
@@ -817,8 +817,9 @@ export function cushionReach(L) {
   const one = (k) => {
     if (cash?.cash == null || avg == null) return { months: k, target: null, gap: null, monthsToGo: null, at: null }
     const target = k * avg, gap = target - cash.cash
-    // already there when the cash printed is at least the target printed beside it
-    if (dollars(target) <= dollars(cash.cash)) return { months: k, target, gap, monthsToGo: 0, at: null }
+    // already there when the cushion Health prints (months, to the tenth) is at least k, so the two never
+    // disagree; `within` when that is so only by rounding and the cash printed is short of the target printed
+    if (cushionOf(cash.cash, avg) >= k) return { months: k, target, gap, monthsToGo: 0, at: null, within: dollars(target) > dollars(cash.cash) }
     if (!(pace > 0)) return { months: k, target, gap, monthsToGo: null, at: null }
     const go = Math.ceil(gap / pace)
     return { months: k, target, gap, monthsToGo: go, at: monthsAhead(L.today, go) }

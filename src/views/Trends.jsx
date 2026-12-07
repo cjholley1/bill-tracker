@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react'
 import {
-  ResponsiveContainer, LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis,
+  ResponsiveContainer, LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Text,
   Tooltip, CartesianGrid, ReferenceLine, LabelList,
 } from 'recharts'
 import { useData } from '../lib/DataContext'
 import { buildLedger } from '../lib/advisor'
+import { accountKindOf } from '../lib/projections'
+import { getNiceTickValues } from 'recharts-scale' // recharts' own tick choice (a dependency of recharts)
 import { Health } from './trends/Health'
 import { Flow } from './trends/Flow'
 import { LongView } from './trends/LongView'
+import { textWidth, axisWidthFor } from './trends/parts'
 import { trailingMonths, monthKey, MONTHS } from '../lib/dates'
 import { useToday } from '../lib/useToday'
 import { fmt, fmtSigned } from '../lib/money'
@@ -28,7 +31,97 @@ const VIEW_KEYS = VIEWS.map(([k]) => k)
 const RANGES = [['12m', 12], ['24m', 24], ['All', null]]
 const RANGE_KEYS = RANGES.map(([k]) => k)
 
-const tickStyle = { fill: '#64748b', fontSize: 10 }
+const tickStyle = { fill: '#64748b', fontSize: 11 } // axis text no smaller than 11 px
+// Twelve month names at 11 px do not fit side by side on a phone: every month keeps its tick, and
+// every other one is named, counting back from the latest so the newest month always is.
+export const everyOtherMonth = (count) => (value, i) => ((count - 1 - i) % 2 === 0 ? value : '')
+
+// The category chart's names are the owner's own and may be long. Each sits on one line, cut to the
+// room the axis has with an ellipsis, and the chart lists every cut name in full under it (a phone
+// has no hover). Widths are measured as textWidth does (parts.jsx), so a name is cut whenever it
+// might not fit.
+const CAT_AXIS = 92 // the axis's width
+const CAT_ROOM = 90 // the widest a name may draw, left of the tick
+export { textWidth }
+/** The name as the axis shows it: whole when it fits on one line, else cut with an ellipsis. */
+export function fitName(name, room = CAT_ROOM) {
+  if (textWidth(name) <= room) return name
+  let cut = [...name]
+  while (cut.length > 1 && textWidth(`${cut.join('').trimEnd()}…`) > room) cut = cut.slice(0, -1)
+  return `${cut.join('').trimEnd()}…`
+}
+/**
+ * A cut name that keeps its end after the ellipsis, in each of END_KINDS ways, best first: its last
+ * word ("Ente…family"), its last two words, then its last 12 letters down to 3; null where a way does not
+ * work. Each keeps at least three letters of the start, leaves something out, and fits the room.
+ */
+const END_KINDS = 12
+export function endCuts(name, room) {
+  const text = name.trim(), words = text.split(/\s+/)
+  const ends = [words.length > 1 && words.at(-1), words.length > 2 && words.slice(-2).join(' ')]
+  for (let k = 12; k >= 3; k--) ends.push([...text].slice(-k).join('').trimStart())
+  return ends.map((end) => {
+    if (!end || end.length >= text.length) return null
+    const before = text.slice(0, text.length - end.length).trimEnd()
+    let head = [...before]
+    while (head.length > 3 && textWidth(`${head.join('').trimEnd()}…${end}`) > room) head = head.slice(0, -1)
+    const start = head.join('').trimEnd()
+    return [...start].length >= 3 && start !== before && textWidth(`${start}…${end}`) <= room ? `${start}…${end}` : null
+  })
+}
+/**
+ * The label each category name gets on the axis: no two the same, so each cut label stands for one
+ * name. A name is whole when it fits, else cut (fitName). Cut names that come out the same, or as
+ * another group's whole name, are told apart by their ends: each, in turn through the ways endCuts
+ * has, takes the first that is its own (no other name of the lot comes out the same that way, and
+ * no label already has it); one that none of them sets apart is numbered after its cut, in turn
+ * ("Entertai… (1)", "Entertai… (2)"), skipping any number whose label some other name already has.
+ */
+export function axisNames(names, room = CAT_ROOM) {
+  const all = [...new Set(names)]
+  const label = new Map(all.map((n) => [n, fitName(n, room)]))
+  const lots = new Map()
+  for (const n of all) lots.set(label.get(n), [...(lots.get(label.get(n)) || []), n])
+  const clashes = [...lots.values()].filter((lot) => lot.length > 1).map((lot) => lot.filter((n) => label.get(n) !== n))
+  const taken = new Set(all.filter((n) => !clashes.some((lot) => lot.includes(n))).map((n) => label.get(n)))
+  const give = (n, l) => { label.set(n, l); taken.add(l) }
+  for (const lot of clashes) {
+    const ways = new Map(lot.map((n) => [n, endCuts(n, room)]))
+    let left = lot
+    for (let k = 0; k < END_KINDS && left.length; k++) {
+      const c = left.map((n) => ways.get(n)[k])
+      const own = left.filter((_, i) => c[i] && !taken.has(c[i]) && c.indexOf(c[i]) === c.lastIndexOf(c[i]))
+      for (const n of own) give(n, ways.get(n)[k])
+      left = left.filter((n) => !own.includes(n))
+    }
+    let k = 1
+    for (const n of left) {
+      let c
+      do { c = `${fitName(n, room - textWidth(` (${k})`))} (${k})`; k++ } while (taken.has(c))
+      give(n, c)
+    }
+  }
+  return label
+}
+/**
+ * The width a money axis needs so its widest label is drawn whole: 44 px (as before) unless a label
+ * at 11 px is wider than that leaves room for. The labels are the ticks recharts picks for the data
+ * (a domain from 0 and the data, five nice ticks), each as axisMoney writes it.
+ */
+export function moneyAxisWidth(values) {
+  const v = values.filter((x) => Number.isFinite(x))
+  if (!v.length) return 44
+  const lo = Math.min(0, ...v), hi = Math.max(0, ...v)
+  const ticks = lo === hi ? [lo] : getNiceTickValues([lo, hi], 5, true)
+  // the label ends 8 px left of the axis line (tick 6, margin 2); the chart's own 5 px margin is room too
+  return axisWidthFor(ticks.map(axisMoney), 4)
+}
+/** A category axis label: its own label from `labels` (axisNames), else the name cut to fit. */
+export function CategoryTick({ payload, labels, ...props }) {
+  const { width: _w, height: _h, tickFormatter: _f, visibleTicksCount: _v, verticalAnchor: _va, ...rest } = props
+  const name = String(payload.value)
+  return <Text {...rest} verticalAnchor="middle">{labels?.get(name) ?? fitName(name)}</Text>
+}
 // itemStyle is not optional: recharts colors tooltip rows from the series' own
 // fill/stroke and falls back to BLACK when there isn't one. The bar charts below
 // color per-Cell rather than on the <Bar>, so their readouts came out black on
@@ -44,6 +137,8 @@ const tooltipStyle = {
 const barTooltipStyle = { ...tooltipStyle, cursor: { fill: '#1e293b', opacity: 0.5 } }
 const money = (v) => fmtSigned(v)
 const label = ({ y, m }) => `${MONTHS[m - 1]} ${String(y).slice(2)}`
+// the rows a month's income and spending are counted from: no transfers, no balances
+const flowRows = (list) => list.filter((i) => i.category !== 'Transfer' && i.type !== 'Balance')
 
 // Year-over-year pair: current window keeps the app's spend red, the year-ago
 // window is a recessive gray so it reads as the baseline, not a rival series.
@@ -113,7 +208,7 @@ function AllCharts() {
 
   const series = useMemo(() => months.map((ym) => {
     const list = map.get(monthKey(ym.y, ym.m)) || []
-    const real = list.filter((i) => i.category !== 'Transfer' && i.type !== 'Balance')
+    const real = flowRows(list)
     const t = monthTotals(real)
     const chk = checkingBalance(list, templateByKey)
     // A rental's own bill counts against it even when it goes on a card: the
@@ -145,7 +240,9 @@ function AllCharts() {
     const k = t12.length || 1
     const rows = [...sums.entries()].map(([cat, s]) => ({ name: cat, value: Math.round(s / k) }))
       .sort((a, b) => b.value - a.value)
-    return { rows, onCards: cardSpend(lists, isSpend) / k, short: cardShortfall(lists, isSpend) / k,
+    const labels = axisNames(rows.map((r) => r.name))
+    const cut = rows.map((r) => [labels.get(r.name), r.name]).filter(([s, full]) => s !== full)
+    return { rows, labels, cut, onCards: cardSpend(lists, isSpend) / k, short: cardShortfall(lists, isSpend) / k,
       anyOnCards: lists.some((l) => (l || []).some((i) => i.onCard)) }
   }, [map, today])
 
@@ -203,6 +300,16 @@ function AllCharts() {
       n: A.n, priorN: B.n,
     }
   }, [map, today])
+
+  // A chart with nothing to draw says so in a line instead of drawing an empty frame.
+  const noChecking = series.every((d) => d.checking == null)
+  // a checking balance of $0 is on record, though this chart (as before) leaves $0 out
+  const zeroChecking = noChecking && months.some(({ y, m }) => (map.get(monthKey(y, m)) || [])
+    .some((i) => i.type === 'Balance' && i.amount === 0 && accountKindOf(templateByKey.get(i.templateKey) || { name: i.name }) === 'checking'))
+  // no month in range holds income or spending (none on record, or only balance rows): a row of
+  // zero-height bars would read as nothing. A month whose income and spending net to $0 is drawn.
+  const noFlow = !months.some(({ y, m }) => { const t = monthTotals(flowRows(map.get(monthKey(y, m)) || [])); return t.income !== 0 || t.expense !== 0 })
+  const noRentals = !months.some(({ y, m }) => (map.get(monthKey(y, m)) || []).some((i) => PROPERTY_CATEGORIES.includes(i.category)))
 
   const thisMonth = `${MONTHS[today.m - 1]} ${today.y}`
   const lastYear = `${MONTHS[today.m - 1]} ${today.y - 1}`
@@ -272,8 +379,8 @@ function AllCharts() {
           }>
           <BarChart data={yoy.rows} barGap={2} barCategoryGap="18%">
             <CartesianGrid stroke="#1e293b" vertical={false} />
-            <XAxis dataKey="name" tick={{ ...tickStyle, fontSize: 9 }} interval={0} />
-            <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
+            <XAxis dataKey="name" tick={tickStyle} interval={0} tickFormatter={everyOtherMonth(yoy.rows.length)} />
+            <YAxis tick={tickStyle} width={moneyAxisWidth(yoy.rows.flatMap((r) => [r.now, r.prior]))} tickFormatter={axisMoney} />
             <Tooltip content={<YoyTooltip />} cursor={{ fill: '#1e293b', opacity: 0.5 }} />
             <Bar dataKey="prior" name="12 mo before" fill={C_PRIOR} radius={[4, 4, 0, 0]} />
             <Bar dataKey="now" name="Last 12 mo" fill={C_NOW} radius={[4, 4, 0, 0]} />
@@ -310,14 +417,14 @@ function AllCharts() {
         </div>
       </div>
 
-      <ChartCard title="🏦 Checking balance" footer={
+      <ChartCard title="🏦 Checking balance" empty={noChecking && (zeroChecking ? 'Every checking balance in this range is $0, and this chart leaves $0 out, so it has nothing to draw.' : 'No checking balance is on record in this range.')} footer={
         series.some((d) => d.checkingEst) && (
           <div className="text-[10px] text-slate-600">Hollow dots are estimates carried forward until a real balance is typed.</div>
         )}>
         <LineChart data={series}>
           <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
-          <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
+          <YAxis tick={tickStyle} width={moneyAxisWidth(series.map((d) => d.checking))} tickFormatter={axisMoney} />
           <Tooltip {...tooltipStyle}
             formatter={(v, _name, item) => (item?.payload?.checkingEst ? `${money(v)} (estimated)` : money(v))} />
           <Line type="monotone" dataKey="checking" name="Total checking" stroke="#38bdf8" strokeWidth={2.5}
@@ -325,11 +432,11 @@ function AllCharts() {
         </LineChart>
       </ChartCard>
 
-      <ChartCard title="💰 Monthly net cash flow">
+      <ChartCard title="💰 Monthly net cash flow" empty={noFlow && 'No income or spending is on record in this range.'}>
         <BarChart data={series}>
           <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
-          <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
+          <YAxis tick={tickStyle} width={moneyAxisWidth(series.map((d) => d.net))} tickFormatter={axisMoney} />
           <Tooltip {...barTooltipStyle} formatter={money} />
           <ReferenceLine y={0} stroke="#475569" />
           <Bar dataKey="net" name="Net">
@@ -338,11 +445,11 @@ function AllCharts() {
         </BarChart>
       </ChartCard>
 
-      <ChartCard title="🏠 Rental portfolio cash flow">
+      <ChartCard title="🏠 Rental portfolio cash flow" empty={noRentals && 'No rental rows are on record in this range.'}>
         <BarChart data={series}>
           <CartesianGrid stroke="#1e293b" vertical={false} />
           <XAxis dataKey="name" tick={tickStyle} interval="preserveStartEnd" />
-          <YAxis tick={tickStyle} width={44} tickFormatter={axisMoney} />
+          <YAxis tick={tickStyle} width={moneyAxisWidth(series.map((d) => d.rentals))} tickFormatter={axisMoney} />
           <Tooltip {...barTooltipStyle} formatter={money} />
           <ReferenceLine y={0} stroke="#475569" />
           <Bar dataKey="rentals" name="Rentals net">
@@ -352,15 +459,19 @@ function AllCharts() {
       </ChartCard>
 
       <ChartCard title="📊 Avg monthly spend by category (12mo)" height={Math.max(180, catAvg.rows.length * 28)}
-        footer={catAvg.anyOnCards && (
+        empty={!catAvg.rows.length && 'No spending is on record in the last 12 months.'}
+        footer={(catAvg.anyOnCards || catAvg.cut.length > 0) && (
           <div className="text-[10px] text-slate-500">
+            {catAvg.cut.length > 0 && <p className="mb-1 break-words text-[11px] text-slate-400" data-full-names>{`Names cut short on the chart: ${catAvg.cut.map(([s, full]) => `${s} is ${full}`).join('; ')}.`}</p>}
+            {catAvg.anyOnCards && <>
             {`💳 ${fmt(catAvg.onCards)}/mo of bills go on cards. They show under their own category, so Credit Card here is the card payments less that.`}
             {catAvg.short > 0 && ` That is ${fmt(catAvg.short)}/mo more than the card payments here, so Credit Card shows $0 and that much is in no card payment.`}
+            </>}
           </div>
         )}>
         <BarChart data={catAvg.rows} layout="vertical" margin={{ left: 8, right: 36 }}>
           <XAxis type="number" tick={tickStyle} tickFormatter={axisMoney} />
-          <YAxis type="category" dataKey="name" tick={{ ...tickStyle, fontSize: 11 }} width={92} />
+          <YAxis type="category" dataKey="name" tick={<CategoryTick {...tickStyle} labels={catAvg.labels} />} width={CAT_AXIS} />
           <Tooltip {...barTooltipStyle} formatter={(v) => fmt(v)} />
           <Bar dataKey="value" name="Avg /mo" fill="#f87171" radius={[0, 6, 6, 0]}>
             <LabelList dataKey="value" position="right" formatter={axisMoney} fill="#94a3b8" fontSize={10} />
@@ -371,12 +482,14 @@ function AllCharts() {
   )
 }
 
-function ChartCard({ title, children, height = 210, legend, footer }) {
+function ChartCard({ title, children, height = 210, legend, footer, empty }) {
   return (
     <Card className="mt-4 p-4">
       <div className="mb-3 text-sm font-black uppercase tracking-wide text-slate-300">{title}</div>
       {legend && <div className="-mt-1 mb-2">{legend}</div>}
-      <ResponsiveContainer width="100%" height={height}>{children}</ResponsiveContainer>
+      {empty
+        ? <p className="text-xs text-slate-400" data-chart-empty>{empty}</p>
+        : <ResponsiveContainer width="100%" height={height}>{children}</ResponsiveContainer>}
       {footer && <div className="mt-2">{footer}</div>}
     </Card>
   )
