@@ -1,14 +1,14 @@
 // Flow: where a typical month's income goes, what was kept month by month, the
 // levers that moved most, and what the kept money could do. Every figure comes
 // from lib/advisor. Display-only.
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ComposedChart, Bar, Line, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from 'recharts'
 import {
   typicalMonth, keptByMonth, keptPace, levers, missionsRead, cushionReach, spanName, dollars, MIN_MONTHS, YARDSTICKS,
 } from '../../lib/advisor'
 import {
   Panel, Fold, ChartBox, MonthTip, Lacks, Key, ZeroNote, tick, usd, usdAbs, usdSigned, axisUsd, plural, monthName, monthShort,
-  zeroScale, allZero, GOOD, BAD, LINE, GRID, MUTED,
+  zeroScale, allZero, axisWidthFor, AXIS_ROOM, textWidth, GOOD, BAD, LINE, GRID, MUTED,
 } from './parts'
 
 export function Flow({ L, missions }) {
@@ -38,7 +38,7 @@ export function Flow({ L, missions }) {
                 <ComposedChart data={kept} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                   <CartesianGrid stroke={GRID} vertical={false} />
                   <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-                  <YAxis tick={tick} width={44} tickFormatter={axisUsd} domain={keptScale.domain} ticks={keptScale.ticks} interval={0} />
+                  <YAxis tick={tick} width={axisWidthFor(keptScale.ticks.map(axisUsd), AXIS_ROOM)} tickFormatter={axisUsd} domain={keptScale.domain} ticks={keptScale.ticks} interval={0} />
                   <Tooltip cursor={{ fill: GRID, opacity: 0.5 }}
                     content={<MonthTip lines={(d) => [['Kept', d.kept == null ? 'nothing on record' : usdSigned(d.kept)], [`Average, ${plural(d.avgN, 'month')} to here`, usdSigned(d.avg)]]} />} />
                   <ReferenceLine y={0} stroke={MUTED} />
@@ -286,23 +286,61 @@ function Missions({ ms }) {
   )
 }
 
+/**
+ * Where the cushion bar's marker labels go, on a bar `width` px wide with the markers at `pcts` (per
+ * cent of it, lowest first): null while they sit centred over their lines, as they always have, with
+ * at least CENTRED_GAP px between neighbours: 6, as when they are set apart, so never closer than a
+ * clear gap (at 4 px, "3 mo 6 mo" still read as one phrase, its gap like the space inside a label). Where centred labels would come
+ * closer, each label's left
+ * edge in px from its own line instead: the first ends MARK_OFF px left of its line (or starts at the
+ * bar's left end when there is no room for that), and each next one starts MARK_OFF px right of its
+ * line, or MARK_GAP px after the one before it if that is further right. So no two ever meet.
+ */
+const CENTRED_GAP = 6, MARK_GAP = 6, MARK_OFF = 3
+export function markerLefts(pcts, words, width) {
+  if (!width) return null
+  const x = pcts.map((p) => (p / 100) * width), w = words.map((t) => textWidth(t))
+  const centred = x.map((xi, i) => xi - w[i] / 2)
+  if (centred.every((l, i) => i === 0 || l >= centred[i - 1] + w[i - 1] + CENTRED_GAP)) return null
+  const lefts = []
+  x.forEach((xi, i) => lefts.push(i === 0 ? Math.max(0, xi - MARK_OFF - w[0]) : Math.max(xi + MARK_OFF, lefts[i - 1] + w[i - 1] + MARK_GAP)))
+  return lefts.map((l, i) => l - x[i])
+}
+function useWidth() {
+  const ref = useRef(null)
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(([e]) => setWidth(e.contentRect.width))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return [ref, width]
+}
+
 function CushionReach({ reach }) {
+  const [barRef, barWidth] = useWidth()
   if (reach.cash == null) return <Lacks>No checking or savings balance is on record, so the months to a cushion cannot be worked out.</Lacks>
   if (reach.cash.cash == null) return <Lacks>No checking or savings balance counts now (Health's cushion says which accounts need one), so the months to a cushion cannot be worked out.</Lacks>
   if (reach.avgSpend == null) return <Lacks>There is no complete month of spending to size a cushion against.</Lacks>
   const targets = [reach.three, reach.six]
   const top = Math.max(reach.cash.cash, reach.six.target) * 1.05
-  const at = (v) => `${Math.max(0, Math.min(100, (v / top) * 100))}%`
+  const pctOf = (v) => Math.max(0, Math.min(100, (v / top) * 100))
+  const at = (v) => `${pctOf(v)}%`
+  const lefts = markerLefts(targets.map((t) => pctOf(t.target)), targets.map((t) => `${t.months} mo`), barWidth)
   return (
     <div className="mt-4">
       <h3 className="text-xs font-black uppercase tracking-wide text-slate-400">Months to a cushion</h3>
-      <div className="relative mt-6 h-5 rounded-md bg-slate-800" role="img"
+      <div ref={barRef} className="relative mt-6 h-5 rounded-md bg-slate-800" role="img"
         aria-label={`Cash ${usd(reach.cash.cash)}; three months ${usd(reach.three.target)}; six months ${usd(reach.six.target)}`}>
         <div className="h-full rounded-md" style={{ width: at(reach.cash.cash), background: LINE }} title={`Checking and savings: ${usd(reach.cash.cash)}`} />
-        {targets.map((t) => (
+        {targets.map((t, i) => (
           <div key={t.months} className="absolute -top-5 bottom-0" style={{ left: at(t.target) }}>
             <div className="absolute bottom-0 h-7 w-0.5 -translate-x-1/2 bg-slate-100" />
-            <div className="absolute -top-0.5 -translate-x-1/2 whitespace-nowrap text-[11px] text-slate-300">{t.months} mo</div>
+            {lefts
+              ? <div className="absolute -top-0.5 whitespace-nowrap text-[11px] text-slate-300" style={{ left: lefts[i] }}>{t.months} mo</div>
+              : <div className="absolute -top-0.5 -translate-x-1/2 whitespace-nowrap text-[11px] text-slate-300">{t.months} mo</div>}
           </div>
         ))}
       </div>

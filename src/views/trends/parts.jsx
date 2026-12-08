@@ -1,6 +1,7 @@
 // Shared pieces of the Health, Flow and Long views: the verdict chip, a card
 // frame, chart styling and a tooltip that names the month in full. Display-only.
 import { ResponsiveContainer } from 'recharts'
+import { getNiceTickValues, getTickValuesFixedDomain } from 'recharts-scale' // recharts' own tick choice (a dependency of recharts)
 import { Card, Chip } from '../../components/ui'
 import { fmt, fmtSigned } from '../../lib/money'
 import { monthName, monthShort, niceStep, spanName, dollars, roundToTotal } from '../../lib/advisor'
@@ -40,26 +41,51 @@ export const axisUsd = (c) => {
  * How wide a line of axis text draws at `px`: measured with the page's own font where a canvas can,
  * else estimated on the wide side, so a label is taken for too wide whenever it might be.
  */
-let measureCtx
+let measureCtx, measureFamily
 export function textWidth(s, px = 11) {
   if (measureCtx === undefined) {
     try {
       measureCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null
-      if (measureCtx) measureCtx.font = `${px}px ${getComputedStyle(document.body).fontFamily}`
+      if (measureCtx) measureFamily = getComputedStyle(document.body).fontFamily
     } catch { measureCtx = null }
   }
-  if (measureCtx) return measureCtx.measureText(s).width
+  if (measureCtx) {
+    measureCtx.font = `${px}px ${measureFamily}`
+    return measureCtx.measureText(s).width
+  }
   let em = 0
   for (const ch of s) em += /[iljtfrI.,;:!|' ()]/.test(ch) ? 0.32 : /[mwMW@%]/.test(ch) ? 0.9 : /[A-Z]/.test(ch) ? 0.7 : /[0-9]/.test(ch) ? 0.58 : 0.56
   return em * px
 }
 /**
- * The width a y axis needs so its widest label (11 px) is drawn whole: 44 px, as these axes always
- * were, unless a label needs more. `room` is the space the label needs past its own width inside the
- * axis: the tick and its gap (8 px) less any chart margin left of the axis.
+ * The width a y axis needs so its widest label (11 px) is drawn whole: `least` (44 px, or the 40 px
+ * Health's share axes always had) unless a label needs more. `room` is the space the label needs past
+ * its own width inside the axis: the tick and its gap (8 px) less any chart margin left of the axis.
  */
-export function axisWidthFor(labels, room) {
-  return Math.max(44, Math.ceil(Math.max(0, ...labels.map((s) => textWidth(s)))) + room)
+export function axisWidthFor(labels, room, least = 44) {
+  return Math.max(least, Math.ceil(Math.max(0, ...labels.map((s) => textWidth(s)))) + room)
+}
+/** A chart's money or share axis with no margin left of it: its label needs the tick and gap, 8 px, past itself. */
+export const AXIS_ROOM = 8
+/**
+ * The labels recharts draws on a number axis given a domain but no ticks of its own (recharts 2,
+ * getTicksOfScale). Each end of the domain applies to the data's lowest or highest value: a number
+ * reaches at least that far, a function is called with it, 'auto' is the value itself. With an 'auto'
+ * end, five nice ticks across the ends (around the one value, where they meet); with both ends set,
+ * ticks from the low end by a round step, and the high end itself. Whole numbers only when
+ * `allowDecimals` is false. Each tick as `format` writes it; recharts may leave some out where they
+ * crowd, never adds one.
+ */
+export function autoAxisLabels(values, domain, format, allowDecimals = true) {
+  return autoAxisTicks(values, domain, allowDecimals).map(format)
+}
+/** The tick values autoAxisLabels writes; the first and last are the ends of the scale recharts draws. */
+export function autoAxisTicks(values, [lo, hi], allowDecimals = true) {
+  const v = values.filter((x) => Number.isFinite(x))
+  if (!v.length) return []
+  const end = (spec, d, pick) => (typeof spec === 'number' ? pick(spec, d) : typeof spec === 'function' ? spec(d) : d)
+  const ends = [end(lo, Math.min(...v), Math.min), end(hi, Math.max(...v), Math.max)]
+  return lo === 'auto' || hi === 'auto' ? getNiceTickValues(ends, 5, allowDecimals) : getTickValuesFixedDomain(ends, 5, allowDecimals)
 }
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 

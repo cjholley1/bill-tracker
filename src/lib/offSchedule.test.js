@@ -299,7 +299,7 @@ describe('sidesOnPaid: which other entries change sides when a row is paid', () 
       named += s.stop.length + s.start.length
     }
     expect(named).toBeGreaterThan(200)
-  })
+  }, 60000) // 4,000 cases: about 7 s on a very busy machine, against the 5 s default
 })
 
 describe('round 2: marks read again, and rows that are not off schedule themselves', () => {

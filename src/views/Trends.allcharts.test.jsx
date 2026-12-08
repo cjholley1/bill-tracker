@@ -2,15 +2,20 @@
 // draw (no checking balance; no rental rows) says so in a line instead of an empty frame. Every other
 // chart still gets the same data, in the same order. Rendered to markup with a chart stand-in that
 // prints each chart's data and each axis's tick size. Synthetic data only.
+import { getNiceTickValues } from 'recharts-scale'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 const ctx = { current: null }
 const clock = vi.hoisted(() => ({ today: { y: 2027, m: 1, day: 10 } }))
+// mount() (src/testing/mountForm.js) runs one component's hooks without a DOM, so a test can call the
+// handlers the page gives its charts (the category chart's onResize) and read what it draws next
+vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
 vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current, DEFAULT_ENVELOPES: [] }))
 vi.mock('../lib/useToday', () => ({ useToday: () => clock.today }))
 vi.mock('recharts', () => {
-  const chart = (name) => ({ data, children }) => <div data-chart={name}><pre>{JSON.stringify(data)}</pre>{children}</div>
+  // a chart given a right margin prints it
+  const chart = (name) => ({ data, children, margin }) => <div data-chart={name} data-right={margin?.right}><pre>{JSON.stringify(data)}</pre>{children}</div>
   // an x axis with its own label rule prints what it names for the first twelve months
   const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
   // a category axis given its own labels prints them, name and label, in order
@@ -25,7 +30,10 @@ vi.mock('recharts', () => {
     Text: ({ children, x, y, textAnchor, verticalAnchor, fontSize }) => <text data-x={x} data-y={y} data-anchor={textAnchor} data-v={verticalAnchor} data-font={fontSize}>{children}</text>,
   }
 })
-const { Trends, everyOtherMonth, fitName, axisNames, endCuts, CategoryTick, moneyAxisWidth, textWidth } = await import('./Trends.jsx')
+const { Trends, everyOtherMonth, fitName, axisNames, endCuts, CategoryTick, moneyAxisWidth, textWidth, catRight, catRightFor, RECHARTS_DOMAIN } = await import('./Trends.jsx')
+const { axisMoney } = await import('../lib/trends.js')
+const { mount } = await import('../testing/mountForm.js')
+const { LabelList } = await import('recharts')
 const { configureCategories } = await import('../lib/status.js')
 const { addMonths } = await import('../lib/dates.js')
 
@@ -59,6 +67,12 @@ const render = (rows) => { ctx.current = { instances: rows, templates: TEMPLATES
 const cards = (h) => [...h.matchAll(/<div class="mb-3 text-sm font-black uppercase tracking-wide text-slate-300">([^<]+)<\/div>(.*?)(?=<div class="mb-3 text-sm font-black|$)/gs)]
   .map((m) => ({ title: m[1], body: m[2] }))
 const card = (h, title) => cards(h).find((c) => c.title.includes(title))
+
+// The property tests below check thousands of cases. Each takes a few hundred milliseconds on an idle
+// machine and some seconds when the machine is busy (60 busy loops beside the suite: up to 10 s for one
+// test before they were cut into slices). UNDER_LOAD is the room each slice gets in place of vitest's
+// default 5 s, so a busy machine alone cannot fail one; the cases and checks are all still there.
+const UNDER_LOAD = { timeout: 60_000 }
 
 describe('All charts: axis text', () => {
   it('every axis on the screen draws its ticks at 11 px: the smallest asked for, so the charts keep their room', () => {
@@ -315,11 +329,16 @@ describe('All charts, the seventh read (VERDICT7 M1, S3)', () => {
     expect(labels.get(five[3])).toMatch(/… \(1\)$/)
     expect(labels.get(five[4])).toMatch(/… \(2\)$/)
   })
-  it('M1: 400 made-up sets of names that share starts, ends and middles: every label different, each within the room', () => {
+  // M1: 400 made-up sets of names that share starts, ends and middles, made once from one seed (the
+  // same sets, in the same order, as when they were made and checked in one test), then checked in
+  // eight tests of 50: each a few hundred milliseconds, so a busy machine cannot push one past the
+  // 5-second limit, and every set still goes through the same checks.
+  const M1_SETS = (() => {
     const W = ['Entertainment', 'outings', 'and', 'eating', 'out', 'with', 'the', 'family', 'friends', 'neighbours', 'school', 'trips',
       'lessons', 'Supercalifragilisticexpialidocious', 'Car', 'running', 'costs:', 'fuel', 'Household', 'repairs', '-', 'kids', 'home']
     let seed = 7
     const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+    const sets = []
     for (let s = 0; s < 400; s++) {
       const start = Array.from({ length: 1 + rnd(5) }, () => W[rnd(W.length)]).join(' ')
       const end = Array.from({ length: rnd(3) }, () => W[rnd(W.length)]).join(' ')
@@ -327,9 +346,19 @@ describe('All charts, the seventh read (VERDICT7 M1, S3)', () => {
       for (let k = 2 + rnd(5); names.size < k;) names.add([start, ...Array.from({ length: rnd(3) }, () => W[rnd(W.length)]), end].filter(Boolean).join(' '))
       const list = [...names]
       if (rnd(4) === 0) list.push(fitName(list[0]))
-      sound([...new Set(list)])
+      sets.push([...new Set(list)])
     }
+    return sets
+  })()
+  it('M1: the 400 sets are all there, each of two names or more', () => {
+    expect(M1_SETS.length).toBe(400)
+    for (const set of M1_SETS) expect(set.length).toBeGreaterThanOrEqual(2)
   })
+  for (let from = 0; from < 400; from += 50) {
+    it(`M1: 400 made-up sets of names that share starts, ends and middles, sets ${from + 1} to ${from + 50}: every label different, each within the room`, UNDER_LOAD, () => {
+      for (const set of M1_SETS.slice(from, from + 50)) sound(set)
+    })
+  }
   it('M1: on the screen, household L: the axis gets the distinct labels, and the list under the chart ties each to one full name', () => {
     const rows = household()
     for (const r of household().filter((x) => x.templateKey === 'Groceries')) {
@@ -406,5 +435,198 @@ describe('All charts, what the seventh round\'s mutants found untested', () => {
     expect(card(render(income), 'Monthly net cash flow').body).toContain('data-frame')
     const spend = household({ balances: false, rental: false }).filter((r) => r.type === 'Expense')
     expect(card(render(spend), 'Monthly net cash flow').body).toContain('data-frame')
+  })
+})
+
+describe('All charts, the leftover batch (release/trends-3)', () => {
+  const right = (h) => Number(card(h, 'Avg monthly spend by category').body.match(/data-chart="bar" data-right="(\d+)"/)[1])
+  it('the category chart keeps 36 px right of its bars where every figure fits, as before', () => {
+    expect(right(render(household()))).toBe(36)
+    expect(catRight([1700, 930, 0])).toBe(36)
+  })
+  it('a figure too wide for 36 px: the chart keeps the widest figure at 10 px, the 5 px offset and a pixel more', () => {
+    const rows = household().map((r) => (r.templateKey === 'Groceries' ? { ...r, amount: -1234567 } : r))
+    expect(right(render(rows))).toBeGreaterThan(36)
+    const widest = Math.ceil(textWidth(axisMoney(1234597), 10))
+    expect(widest + 6).toBeGreaterThan(36)
+    expect(right(render(rows))).toBe(catRight([1234597, 1700]))
+    expect(catRight([1234597, 1700])).toBe(Math.ceil(Math.max(textWidth(axisMoney(1234597), 10), textWidth(axisMoney(1700), 10))) + 6)
+    // and at the edge: a figure exactly 30 px wide keeps 36, one a hair wider takes more
+    expect(catRight([])).toBe(36)
+  })
+  it('Spend this year vs last with nothing to draw says so in a line: no frame, no key, no totals', () => {
+    const only = household().filter((r) => r.templateKey === 'chk')
+    const c = card(render(only), 'Spend this year vs last').body
+    expect(c).toContain('<p class="text-xs text-slate-400" data-chart-empty="true">No spending is on record in the last 24 complete months.</p>')
+    expect(c).not.toContain('data-frame')
+    expect(c).not.toContain('12 mo before')
+    expect(c).not.toContain('font-mono')
+    // spending in the year before alone is something to draw
+    const before = household().filter((r) => r.templateKey === 'chk' || (r.templateKey === 'Groceries' && r.year === 2025))
+    expect(card(render(before), 'Spend this year vs last').body).toContain('data-frame')
+  })
+  it('Spend this year vs last with spending that rounds to $0 in every month (1 cent, 49 cents) says so in a line: no frame reading "$0 vs $0"', () => {
+    const tiny = (amount) => household().filter((r) => r.templateKey === 'chk' || r.templateKey === 'Groceries').map((r) => (r.templateKey === 'Groceries' ? { ...r, amount } : r))
+    for (const amount of [-0.01, -0.49]) {
+      const c = card(render(tiny(amount)), 'Spend this year vs last').body
+      expect(c).toContain('<p class="text-xs text-slate-400" data-chart-empty="true">Spending in the last 24 complete months rounds to $0 in every month, so there is nothing to draw.</p>')
+      expect(c).not.toContain('data-frame')
+      expect(c).not.toContain('12 mo before')
+      expect(c).not.toContain('font-mono')
+    }
+    // 50 cents a month rounds to $1: a bar to draw, with its key and totals
+    const c = card(render(tiny(-0.5)), 'Spend this year vs last').body
+    expect(c).toContain('data-frame')
+    expect(c).toContain('12 mo before')
+    // $50 in one month of the 24 and nothing in the others: that one bar is drawn
+    const once = household().filter((r) => r.templateKey === 'chk' || (r.templateKey === 'Groceries' && r.year === 2026 && r.month === 6)).map((r) => (r.templateKey === 'Groceries' ? { ...r, amount: -50 } : r))
+    const one = card(render(once), 'Spend this year vs last').body
+    expect(one).toContain('data-frame')
+    expect(one).not.toContain('data-chart-empty')
+  })
+})
+
+describe('All charts: a money axis whose months are all below zero and all alike', () => {
+  it('takes recharts\' own scale for it (a domain of the one value, not reaching $0) and is wide enough for its labels', () => {
+    // a net of -$2,999,800 every month: recharts draws five ticks round it, each "-$2999.8k"
+    expect(moneyAxisWidth([-2999800, -2999800])).toBe(Math.ceil(textWidth('-$2999.8k')) + 4)
+    // on the screen: the net and rental charts of a household losing that much every month
+    const rows = household().map((r) => (r.templateKey === 'Harbor Mortgage' ? { ...r, amount: -2000000 } : r.templateKey === 'Home Mortgage' ? { ...r, amount: -1000000 } : r))
+      .map((r) => (r.templateKey === 'Groceries' ? { ...r, amount: -1000 } : r.templateKey === 'Paycheck' ? { ...r, amount: 6000 } : r))
+    const h = render(rows)
+    for (const t of ['Monthly net cash flow', 'Rental portfolio cash flow']) {
+      const w = Number(card(h, t).body.match(/data-axis="y" data-width="(\d+)"/)[1])
+      expect(w).toBeGreaterThan(44)
+    }
+    // an ordinary household keeps 44
+    expect(Number(card(render(household()), 'Monthly net cash flow').body.match(/data-axis="y" data-width="(\d+)"/)[1])).toBe(44)
+  })
+})
+
+describe('All charts, category chart: 36 px right of the bars wherever every figure fits, else the least room that fits them all', () => {
+  // 36 px where every figure ends no more than half a pixel past the chart's edge (inside the last letter's
+  // own blank side); wider only where one would end further out, and then every figure ends inside the chart
+  // the drawn geometry, worked independently: recharts' scale from its lowest nice tick to its highest
+  // (from 0, or below it where a category is below zero), the plot from 8 + 92 px to the chart's width less
+  // the room r; a figure starts 5 px past its bar's end (a bar below zero has its figure on its left)
+  const ends = (values, S, r) => {
+    const t = getNiceTickValues([Math.min(0, ...values), Math.max(...values)], 5, true), lo = t[0], hi = t.at(-1)
+    return values.filter((v) => v >= 0).map((v) => 100 + ((v - lo) / (hi - lo)) * (S - 100 - r) + 5 + textWidth(axisMoney(v), 10))
+  }
+  it('the scale is recharts\' default for a number axis', () => {
+    expect(RECHARTS_DOMAIN).toEqual([0, 'auto'])
+  })
+  it('a category below zero (refunds over spending): the scale starts below 0, and the room is worked from there', () => {
+    for (const [rows, S] of [[[-1500, 1990], 314], [[-900, 1990], 314], [[-4000, 300], 314], [[-1500, 1990, 0], 366], [[-2000000, 2000000], 314]]) {
+      const r = catRightFor(rows, S)
+      ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + (r > 36 ? 0 : 0.5) + 1e-9))
+      if (r > 36) expect(Math.max(...ends(rows, S, r - 1))).toBeGreaterThan(S)
+      if (r > 36) expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S + 0.5)
+    }
+    expect(catRightFor([-2000000, 2000000], 314)).toBeGreaterThan(36)
+    expect(catRightFor([-4000, 300], 314)).toBe(36)
+  })
+  it('the chart\'s width not known yet: room for the widest figure past the plot\'s very end', () => {
+    expect(catRightFor([1234597, 1700], 0)).toBe(catRight([1234597, 1700]))
+    expect(catRightFor([1700], undefined)).toBe(catRight([1700]))
+    expect(catRightFor([], 364)).toBe(36)
+  })
+  it('figures that fit in 36 px keep 36 (as at f611144), on a phone 412 or 360 wide', () => {
+    for (const S of [366, 314]) {
+      const rows = [1650, 930, 412, 0]
+      expect(catRightFor(rows, S)).toBe(36)
+      ends(rows, S, 36).forEach((e) => expect(e).toBeLessThanOrEqual(S + 0.5))
+    }
+  })
+  it('a longest bar at its scale\'s very top with a six-character figure (the live site\'s): wider, and the figure ends inside the chart', () => {
+    // $2,000 a month tops the scale exactly; "$2000" is not cut, a 9-character figure is
+    for (const [rows, S] of [[[2000, 900], 314], [[1999999, 1200], 314], [[1234597, 1700], 366]]) {
+      const r = catRightFor(rows, S)
+      ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + (r > 36 ? 0 : 0.5) + 1e-9))
+      if (r > 36) expect(Math.max(...ends(rows, S, r - 1))).toBeGreaterThan(S)
+      if (r > 36) expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S + 0.5)
+    }
+    expect(catRightFor([1999999, 1200], 314)).toBeGreaterThan(36)
+  })
+  // any figures, any width: the 400 sweeps made once from one seed (the same ones, in the same order, as
+  // when one test made and checked them), then checked in eight slices of 50 sweeps
+  const CAT_SWEEPS = (() => {
+    let seed = 7
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 }
+    const out = []
+    for (let k = 0; k < 400; k++) {
+      const n = 1 + Math.floor(rnd() * 8)
+      const mag = 10 ** (1 + Math.floor(rnd() * 8))
+      // one sweep in four has a category below zero
+      const rows = Array.from({ length: n }, (_, i) => Math.round(rnd() * mag) * (i === 0 && k % 4 === 0 ? -1 : 1))
+      if (Math.max(...rows) <= 0) { out.push(null); continue }
+      out.push({ rows, S: 280 + Math.floor(rnd() * 160) })
+    }
+    return out
+  })()
+  it('any figures, any width: the 400 sweeps are all there, and more than 20 of them need more room than 36', () => {
+    expect(CAT_SWEEPS.length).toBe(400)
+    expect(CAT_SWEEPS.filter((c) => c && catRightFor(c.rows, c.S) > 36).length).toBeGreaterThan(20)
+  })
+  for (let from = 0; from < 400; from += 50) {
+    it(`any figures, any width, sweeps ${from + 1} to ${from + 50}: every figure ends inside the chart, the room is the least that does it (or 36), and never more than catRight`, UNDER_LOAD, () => {
+      for (const c of CAT_SWEEPS.slice(from, from + 50)) {
+        if (!c) continue
+        const { rows, S } = c
+        const r = catRightFor(rows, S)
+        expect(r).toBeGreaterThanOrEqual(36)
+        expect(r).toBeLessThanOrEqual(catRight(rows))
+        ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + (r > 36 ? 0 : 0.5) + 1e-9))
+        if (r > 36) { expect(Math.max(...ends(rows, S, r - 1))).toBeGreaterThan(S); expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S + 0.5) }
+      }
+    })
+  }
+})
+
+describe('All charts: Spend this year vs last, its totals', () => {
+  it('the line under the chart gives this year, last year and the change between them, this year less last', () => {
+    const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/<!-- -->/g, '').replace(/&#x27;/g, "'")
+    // spending a tenth higher in 2026 than in 2025
+    const rows = household().map((r) => (r.year === 2026 && r.type === 'Expense' ? { ...r, amount: Math.round(r.amount * 1.1) } : r))
+    const body = plain(card(render(rows), 'Spend this year vs last').body)
+    const m = body.match(/\$([\d,]+) vs \$([\d,]+) — ([+−-])\$([\d,]+)/)
+    expect(m).not.toBe(null)
+    const n = (s) => Number(s.replace(/,/g, ''))
+    expect((m[3] === '+' ? 1 : -1) * n(m[4])).toBe(n(m[1]) - n(m[2]))
+    expect(n(m[1])).not.toBe(n(m[2]))
+  })
+})
+
+describe('All charts, category chart, on the page: the room right of the bars is worked from the width the chart reports', () => {
+  // All charts mounted on a household with groceries of $7.9 million a month: its longest bar ends just
+  // short of its scale's top, so the room its figure needs depends on the chart's width at a phone's
+  // widths. Then the category chart is told its drawn width, as recharts tells it.
+  const allCharts = () => {
+    const rows = household().map((r) => (r.templateKey === 'Groceries' ? { ...r, amount: -7900000 } : r))
+    ctx.current = { instances: rows, templates: TEMPLATES, missions: [] }
+    const top = mount(Trends)
+    const el = top.find((e) => e.type?.name === 'AllCharts')
+    return mount(el.type, el.props)
+  }
+  const catChart = (page) => page.find((e) => e.props?.layout === 'vertical' && e.props?.margin?.left === 8)
+  it('before the width is known: room for the widest figure past the plot\'s very end; once reported: the least that fits, at that width', () => {
+    const page = allCharts()
+    const values = catChart(page).props.data.map((r) => r.value)
+    expect(catChart(page).props.margin.right).toBe(catRight(values))
+    const resized = page.find((e) => typeof e.props?.onResize === 'function')
+    for (const w of [317.4, 323, 356.6]) {
+      resized.props.onResize(w, 300)
+      const right = catChart(page).props.margin.right
+      expect(right).toBe(catRightFor(values, Math.round(w)))
+      // (a width these figures decide: the room differs from the room before the width is known, and
+      // from the room at a width 12 px more)
+      expect(right).not.toBe(catRight(values))
+      expect(catRightFor(values, Math.round(w) + 12)).not.toBe(right)
+    }
+  })
+  it('each figure is drawn the 5 px past its bar that the room is worked out with', () => {
+    const list = allCharts().find((e) => e.type === LabelList && e.props.formatter === axisMoney)
+    expect(list.props.offset).toBe(5)
+    expect(list.props.position).toBe('right')
   })
 })

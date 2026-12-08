@@ -7,6 +7,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 const ctx = { current: null }
 const clock = vi.hoisted(() => ({ today: { y: 2027, m: 1, day: 10 } }))
+// mount() (src/testing/mountForm.js) runs one component's hooks without a DOM. While `attach.el` is set,
+// a ref made with useRef(null) holds it from the start, as React would hold the element the ref is on.
+const attach = vi.hoisted(() => ({ el: null }))
+vi.mock('react', async (orig) => {
+  const shim = (await import('../testing/mountForm.js')).shimReact(await orig())
+  return { ...shim, useRef: (v) => { const r = shim.useRef(v); if (attach.el && r.current === null) r.current = attach.el; return r } }
+})
 vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current, DEFAULT_ENVELOPES: [] }))
 vi.mock('../lib/useToday', () => ({ useToday: () => clock.today }))
 vi.mock('recharts', async () => {
@@ -23,7 +30,9 @@ vi.mock('recharts', async () => {
   // An axis with a fixed scale prints it, ticks formatted as drawn, so a test can read what the reader would.
   const YAxis = ({ domain, ticks, tickFormatter, hide, width }) => (Array.isArray(domain) && domain.every(Number.isFinite)
     ? <i data-yaxis={JSON.stringify({ domain, ticks: ticks ?? null, labels: (ticks || []).map((t) => (tickFormatter ? tickFormatter(t) : String(t))), hide: !!hide, width: width ?? null })} />
-    : null)
+    // an axis recharts scales itself prints its width, and each end of its domain: a number as it is, a
+    // function at -3.5, 3.5 and 250 (so a test can pin the scale the chart asks for)
+    : <i data-yauto={JSON.stringify({ width: width ?? null, ends: Array.isArray(domain) ? domain.map((e) => (typeof e === 'function' ? [-3.5, 3.5, 250].map(e) : e)) : null })} />)
   return {
     ResponsiveContainer: ({ children, height }) => <div data-box-h={height}>{children}</div>, Tooltip,
     LineChart: chart('line'), BarChart: chart('bar'), ComposedChart: chart('composed'),
@@ -32,6 +41,8 @@ vi.mock('recharts', async () => {
   }
 })
 const { Trends, VIEWS, textWidth } = await import('./Trends.jsx')
+const { markerLefts } = await import('./trends/Flow.jsx')
+const { mount, textOf } = await import('../testing/mountForm.js')
 const { configureCategories } = await import('../lib/status.js')
 const { addMonths } = await import('../lib/dates.js')
 const A = await import('../lib/advisor.js')
@@ -86,6 +97,12 @@ const charts = (h) => [...h.matchAll(/data-chart="(\w+)">([^<]*)</g)].map((m) =>
 const refs = (h) => [...h.matchAll(/data-ref="([^"]*)" data-label="([^"]*)"/g)].map((m) => ({ y: Number(m[1]), label: m[2] }))
 const ledger = (rows) => A.buildLedger({ instances: rows, templates: TEMPLATES, rentalGroups: ['Harbor Flat', 'Elm Street'], today: clock.today })
 const BAD_TEXT = /NaN|undefined|Infinity|\$-|null/
+
+// The property tests in this file check thousands of cases. Each takes a few hundred milliseconds on an idle
+// machine and some seconds when the machine is busy (60 busy loops beside the suite: up to 10 s for one
+// test before they were cut into slices). UNDER_LOAD is the room each slice gets in place of vitest's
+// default 5 s, so a busy machine alone cannot fail one; the cases and checks are all still there.
+const UNDER_LOAD = { timeout: 60_000 }
 
 describe('the switcher', () => {
   it('four views under the title, Health first and the default; each a 44 px target', () => {
@@ -674,7 +691,7 @@ describe("every money chart's scale holds $0, with distinct round ticks (lead, 0
     const ht = text(html('health'))
     expect(ht).toContain('Spending matched the same month a year before in every month: each bar is 0%, so it has no height.')
   })
-  it('zeroScale on any values: $0 held, values covered, ticks distinct as printed, never more than 9', () => {
+  it('zeroScale on any values: $0 held, values covered, ticks distinct as printed, never more than 9', UNDER_LOAD, () => {
     let seed = 7
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
     for (let n = 0; n < 3000; n++) {
@@ -1242,5 +1259,261 @@ describe('the seventh read: Long view money axes as wide as their widest label (
     const wide = '$20000k'
     expect(P.axisWidthFor(['$0', wide], 8)).toBe(Math.ceil(P.textWidth(wide)) + 8)
     expect(P.axisWidthFor(['$0', wide], 4)).toBe(Math.ceil(P.textWidth(wide)) + 4)
+  })
+})
+
+// ------------------------------------------------------------------ the leftover batch (release/trends-3)
+describe('Health and Flow: every axis as wide as its widest label, at any size of figure', () => {
+  const saved = clock.today
+  beforeAll(() => { clock.today = { y: 2027, m: 2, day: 10 } })
+  afterAll(() => { clock.today = saved })
+  // 26 months to January 2027, each with what `month` gives for k months back
+  const rowsOf = (month) => {
+    const rows = []
+    for (let k = 26; k >= 0; k--) {
+      const { y, m } = addMonths(2027, 2, -k)
+      const r = (key, category, type, amount) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount })
+      month(r, k)
+    }
+    return rows
+  }
+  const ordinary = rowsOf((r) => { r('pay', 'Pay', 'Income', 5000); r('rent', 'Housing', 'Expense', -2000); r('food', 'Food', 'Expense', -1000)
+    r('hr', 'Harbor Flat', 'Income', 1400); r('hc', 'Harbor Flat', 'Expense', -1000); r('chk', 'Balance', 'Balance', 12000) })
+  // $100 a month coming in, a $1 million rent and a rental losing $2 million a month, $3 trillion in the bank
+  // (a 0% growth bar each month: that axis is tried at -100% below)
+  const huge = rowsOf((r) => { r('pay', 'Pay', 'Income', 100); r('rent', 'Housing', 'Expense', -1000000)
+    r('hr', 'Harbor Flat', 'Income', 100); r('hc', 'Harbor Flat', 'Expense', -2000000); r('chk', 'Balance', 'Balance', 3000000000000) })
+  const widths = (h) => [...h.matchAll(/data-yauto="([^"]*)"|data-yaxis="([^"]*)"/g)].map((m) => JSON.parse((m[1] ?? m[2]).replace(/&quot;/g, '"')))
+  it('on an ordinary household every Health axis keeps its width: 40 px for the shares, 44 for the rentals; Flow\'s kept axis 44', () => {
+    use(ordinary, [])
+    expect(widths(html('health')).map((a) => a.width)).toEqual([40, 40, 40, 40, 44])
+    expect(widths(html('flow')).filter((a) => !a.hide).map((a) => a.width)).toEqual([44])
+  })
+  it('Health\'s kept axis is worked on the months its chart shows (the last 24), not on older history', () => {
+    // 40 months to January 2027, one of them spending $1 million on $100 coming in. Each point of the
+    // kept history is a 12-month figure, so that month moves the 12 points from it; 40 months back,
+    // those are all before the chart's last 24 (the history holds 37 points here)
+    const oneBad = (back) => {
+      const rows = []
+      for (let k = 40; k >= 0; k--) {
+        const { y, m } = addMonths(2027, 2, -k)
+        const r = (key, category, type, amount) => rows.push({ id: `${key}_${y}-${m}`, templateKey: key, name: key, category, type, year: y, month: m, amount })
+        r('pay', 'Pay', 'Income', k === back ? 100 : 5000); r('rent', 'Housing', 'Expense', k === back ? -1000000 : -2000); r('chk', 'Balance', 'Balance', 12000)
+      }
+      return rows
+    }
+    use(oneBad(40), [])
+    const old = widths(html('health'))[0]
+    expect(old.width).toBe(40)
+    // the same month among the 24 shown widens it, so the month 40 back would have, had it been counted
+    use(oneBad(3), [])
+    expect(widths(html('health'))[0].width).toBeGreaterThan(40)
+  })
+  it('Health\'s share axes ask recharts for the same scales as before: from 0 or the lowest value (cushion months floored) to the yardstick\'s room or the highest (rounded up)', () => {
+    use(ordinary, [])
+    const Y = A.YARDSTICKS
+    const [kept, cushion, fixed] = widths(html('health'))
+    expect(kept.ends).toEqual([[-3.5, 0, 0], [Y.kept.onTrack + 5, Y.kept.onTrack + 5, 250]])
+    expect(cushion.ends).toEqual([[-4, 0, 0], [Y.cushion.onTrack + 1, Y.cushion.onTrack + 1, 250]])
+    expect(fixed.ends).toEqual([0, [Y.fixed.watch + 10, Y.fixed.watch + 10, 250]])
+  })
+  it('Flow, months to a cushion, on the page, before the bar is measured: each line at its target along a bar 5% longer than cash or six months, whichever is more, the labels centred', () => {
+    const bar = (h) => {
+      const at = h.indexOf('aria-label="Cash ')
+      const part = h.slice(at, h.indexOf('</ul>', at))
+      return { cash: Number(part.match(/style="width:([\d.e-]+)%/)[1]), lines: [...part.matchAll(/style="left:([\d.e-]+)%"/g)].map((m) => Number(m[1])), centred: (part.match(/-translate-x-1\/2 whitespace-nowrap/g) || []).length }
+    }
+    use(ordinary, [])
+    const o = bar(html('flow'))
+    expect(o.lines.length).toBe(2)
+    expect(o.centred).toBe(2)
+    expect(o.lines[1]).toBeCloseTo(2 * o.lines[0], 6)
+    expect(Math.max(o.cash, o.lines[1])).toBeCloseTo(100 / 1.05, 6)
+    // $3 trillion of cash: the lines sit at a sliver of the bar, not pushed to 1%
+    use(huge, [])
+    const g = bar(html('flow'))
+    expect(g.cash).toBeCloseTo(100 / 1.05, 6)
+    expect(g.lines[0]).toBeGreaterThan(0)
+    expect(g.lines[1]).toBeLessThan(0.01)
+    expect(g.lines[1]).toBeCloseTo(2 * g.lines[0], 9)
+  })
+  it('the debt card\'s percent axis (main, 0d8260c): 40 px, as on main, where its labels fit; as wide as its widest label and 8 px where they do not', () => {
+    const marked = (rows) => { use(rows, []); ctx.current = { ...ctx.current, templates: [...ctx.current.templates, { key: 'loan', name: 'Bridge Loan', type: 'Expense', category: 'Loan', active: true, debtPayment: true }] } }
+    const debtAxis = () => widths(html('health')).filter((a) => a.labels?.length && a.labels.every((s) => s.endsWith('%')))
+    // a loan of $450 a month on $5,000 of income: 9%, its scale to 50%
+    marked(rowsOf((r) => { r('pay', 'Pay', 'Income', 5000); r('loan', 'Loan', 'Expense', -450); r('chk', 'Balance', 'Balance', 9000) }))
+    const small = debtAxis()
+    expect(small.length).toBe(1)
+    expect(small[0].labels.at(-1)).toBe('50%')
+    expect(small[0].width).toBe(40)
+    // $30,000 a month on $100 of income: 30000%, its labels five digits and more
+    marked(rowsOf((r) => { r('pay', 'Pay', 'Income', 100); r('loan', 'Loan', 'Expense', -30000); r('chk', 'Balance', 'Balance', 9000) }))
+    const big = debtAxis()
+    expect(big.length).toBe(1)
+    expect(big[0].width).toBeGreaterThan(40)
+    expect(big[0].width).toBe(Math.ceil(Math.max(...big[0].labels.map((s) => textWidth(s)))) + 8)
+  })
+  it('figures of any size: every Health axis and Flow\'s kept axis widen past the old widths, by the widest label and 8 px', () => {
+    use(huge, [])
+    const health = widths(html('health'))
+    expect(health.length).toBe(5)
+    // kept (¢), cushion (months), bills that do not move (%), growth, rentals ($)
+    expect(health[3].width).toBe(40)
+    for (const i of [0, 1, 2]) expect(health[i].width).toBeGreaterThan(40)
+    expect(health[4].width).toBeGreaterThan(44)
+    // the rentals axis has its own ticks: exactly the widest and 8
+    expect(health[4].width).toBe(Math.ceil(Math.max(...health[4].labels.map((s) => textWidth(s)))) + 8)
+    const kept = widths(html('flow')).filter((a) => !a.hide)
+    expect(kept.length).toBe(1)
+    expect(kept[0].width).toBe(Math.ceil(Math.max(...kept[0].labels.map((s) => textWidth(s)))) + 8)
+    expect(kept[0].labels.some((s) => s.startsWith('-$'))).toBe(true)
+  })
+  it('spending at -100% against the year before: the growth axis is wide enough for "-100%" whole', () => {
+    // food and rent only in the year before the last 12 months; nothing spent since
+    use(rowsOf((r, k) => { r('pay', 'Pay', 'Income', 5000); if (k > 12) { r('rent', 'Housing', 'Expense', -2000); r('food', 'Food', 'Expense', -1000) } }), [])
+    const h = html('health')
+    expect(h).toContain('−100% spending')
+    // no balance and no rental: kept, bills that do not move, growth
+    const axes = widths(h)
+    expect(axes.length).toBe(3)
+    expect(axes[2].width).toBeGreaterThanOrEqual(Math.ceil(textWidth('-100%')) + 8)
+    // the ticks recharts draws there: -100%, -70%, -40% and the domain's top, 7%
+    expect(axes[2].width).toBe(Math.ceil(Math.max(...['-100%', '-70%', '-40%', '7%'].map((s) => textWidth(s)))) + 8)
+  })
+  it('autoAxisLabels: the domain\'s ends applied to the data, then recharts\' ticks: from the low end and the high end itself where both are set, five nice ones with an auto end', () => {
+    expect(P.autoAxisLabels([], [0, 10], String)).toEqual([])
+    // both ends set (Health's axes): a round step from the low end, then the high end itself
+    expect(P.autoAxisLabels([3, 7], [0, (d) => Math.max(10, d)], String, false)).toEqual(['0', '3', '6', '10'])
+    expect(P.autoAxisLabels([-100, 4], [(d) => Math.floor(Math.min(0, d)), (d) => Math.ceil(Math.max(d, 12))], (v) => `${v}%`, false))
+      .toEqual(['-100%', '-70%', '-40%', '12%'])
+    expect(P.autoAxisLabels([13000, 13291.6], [(d) => Math.min(0, Math.floor(d)), (d) => Math.max(7, Math.ceil(d))], String, false))
+      .toEqual(['0', '3500', '7000', '13292'])
+    // a number end reaches at least that far, as recharts does without allowDataOverflow
+    expect(P.autoAxisLabels([-4, 7], [0, (d) => d], String, false)).toEqual(['-4', '-1', '2', '7'])
+    expect(P.autoAxisLabels([5, 5], [5, 5], String)).toEqual(['5'])
+    // an auto end (recharts' default, [0, 'auto']): five nice ticks, around the one value where the ends meet
+    expect(P.autoAxisLabels([3, 7], [0, 'auto'], String)).toEqual(['0', '2', '4', '6', '8'])
+    expect(P.autoAxisLabels([-5, -5], [0, 'auto'], String)).toEqual(['-7', '-6', '-5', '-4', '-3'])
+    expect(P.axisWidthFor(['1'], 8, 40)).toBe(40)
+    // decimals allowed unless asked otherwise (recharts' own default, and All charts' money axes)
+    expect(P.autoAxisTicks([0, 1], [0, 'auto'])).toEqual([0, 0.25, 0.5, 0.75, 1])
+    expect(P.autoAxisTicks([0, 1], [0, (d) => d])).toEqual([0, 0.25, 0.5, 0.75, 1])
+    expect(P.autoAxisLabels([0, 1], [0, 'auto'], String)).toEqual(['0', '0.25', '0.5', '0.75', '1'])
+    expect(P.autoAxisTicks([0, 1], [0, 'auto'], false)).toEqual([0, 1, 2, 3, 4])
+  })
+})
+
+describe('Flow, months to a cushion: the 3 mo and 6 mo labels never meet', () => {
+  const words = ['3 mo', '6 mo']
+  const w = words.map((s) => textWidth(s))
+  it('where centred labels keep 6 px apart (a clear gap, as when set apart), they stay centred, as always (and before the bar is measured)', () => {
+    expect(markerLefts([30, 60], words, 300)).toBe(null)
+    expect(markerLefts([1, 2], words, 0)).toBe(null)
+    // exactly 6 px between centred labels: still centred; any closer (2 or 4 px, as the reader measured and
+    // as a first try had it): set apart
+    const d = (w[0] + w[1]) / 2 + 6
+    expect(markerLefts([30, 30 + (d / 300) * 100], words, 300)).toBe(null)
+    expect(markerLefts([30, 30 + ((d - 0.5) / 300) * 100], words, 300)).not.toBe(null)
+  })
+  it('closer: 3 mo ends 3 px left of its line, 6 mo starts 3 px right of its own', () => {
+    const lefts = markerLefts([20, 25], words, 300)
+    expect(lefts[0]).toBeCloseTo(-3 - w[0])
+    expect(lefts[1]).toBeCloseTo(3)
+  })
+  it('lines on top of each other at the bar\'s left end (cash far past six months): 3 mo starts at the bar\'s left end, 6 mo 6 px after it', () => {
+    const x = [0.02, 0.04].map((p) => (p / 100) * 300)
+    const lefts = markerLefts([0.02, 0.04], words, 300)
+    expect(lefts[0] + x[0]).toBeCloseTo(0)
+    expect(lefts[1] + x[1]).toBeCloseTo(w[0] + 6)
+  })
+  it('labels of different widths: the gap is between one label\'s end and the next one\'s start, wherever each is centred or set', () => {
+    const ws = ['3 mo', '12 months'], wd = ws.map((s) => textWidth(s))
+    // centred, 6 px apart exactly at a line gap of half the two widths and 6
+    const d = (wd[0] + wd[1]) / 2 + 6
+    expect(markerLefts([20, 20 + ((d + 0.5) / 300) * 100], ws, 300)).toBe(null)
+    expect(markerLefts([20, 20 + ((d - 0.5) / 300) * 100], ws, 300)).not.toBe(null)
+    // set apart: the first ends 3 px left of its line
+    const lefts = markerLefts([20, 21], ws, 300)
+    expect(lefts[0]).toBeCloseTo(-3 - wd[0])
+    expect(lefts[1] + (21 / 100) * 300 - (lefts[0] + (20 / 100) * 300 + wd[0])).toBeGreaterThanOrEqual(6 - 1e-9)
+  })
+  // the first line at every half per cent from 0 to 95 (191 places), each checked against 121 gaps at
+  // three widths, in eight slices of 24 places
+  const STARTS = Array.from({ length: 191 }, (_, k) => k * 0.5)
+  for (let from = 0; from < STARTS.length; from += 24) {
+    const part = STARTS.slice(from, from + 24)
+    it(`wherever the lines are (the first at ${part[0]} to ${part.at(-1)}%), the labels are 6 px or more apart, centred or set, none starting left of the bar`, UNDER_LOAD, () => {
+      for (const a of part) for (let gap = 0; gap <= 30; gap += 0.25) for (const width of [240, 290, 340]) {
+        const p = [a, Math.min(100, a + gap)]
+        const lefts = markerLefts(p, words, width)
+        const abs = (lefts ?? w.map((wi) => -wi / 2)).map((l, i) => l + (p[i] / 100) * width)
+        expect(abs[1] - (abs[0] + w[0])).toBeGreaterThanOrEqual(6 - 1e-9)
+        if (lefts) expect(abs[0]).toBeGreaterThanOrEqual(0)
+      }
+    })
+  }
+  it('the sweep covers every half per cent from 0 to 95 for the first line', () => {
+    expect(STARTS.length).toBe(191)
+    expect(STARTS.at(-1)).toBe(95)
+  })
+})
+
+describe('Flow, months to a cushion, with the bar measured: its own ResizeObserver run on a stand-in bar', () => {
+  const W = 300
+  const words = ['3 mo', '6 mo']
+  let saved
+  beforeAll(() => {
+    saved = globalThis.ResizeObserver
+    // reports the stand-in element's width as soon as it is watched, as the browser does on observe
+    globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb } observe(el) { this.cb([{ contentRect: { width: el.width } }]) } disconnect() {} }
+  })
+  afterAll(() => { globalThis.ResizeObserver = saved; attach.el = null })
+  // the bar as Flow draws it: Flow mounted on a household, then its CushionReach mounted on `reach` with
+  // a bar `width` px wide
+  const cushionReach = () => {
+    use(household(), [])
+    store.set('bt.trendsView', 'flow')
+    const flow = mount(Trends).find((e) => e.type?.name === 'Flow')
+    return mount(flow.type, flow.props).find((e) => e.type?.name === 'CushionReach').type
+  }
+  const draw = (reach, width = W) => {
+    const CushionReach = cushionReach()
+    attach.el = { width }
+    try { return mount(CushionReach, { reach }) } finally { attach.el = null }
+  }
+  const read = (page) => ({
+    at: page.all((e) => e.props?.className === 'absolute -top-5 bottom-0').map((e) => e.props.style.left),
+    labels: page.all((e) => /^\d+ mo$/.test(textOf(e)) && /whitespace-nowrap/.test(e.props?.className ?? '')),
+  })
+  const target = (months, target) => ({ months, target, monthsToGo: 0, within: false, at: null })
+  // cash ten times six months: both lines in the bar's first tenth, 3 mo and 6 mo too close to centre
+  const rich = { cash: { cash: 6000000 }, avgSpend: 100000, three: target(3, 300000), six: target(6, 600000), pace: 50000 }
+  it('lines too close to centre their labels: each label where markerLefts puts it for the measured width', () => {
+    const { at, labels } = read(draw(rich))
+    const pcts = at.map((l) => Number(l.replace('%', '')))
+    expect(pcts).toHaveLength(2)
+    const want = markerLefts(pcts, words, W)
+    // (the case is one the measured width decides: centred before it is known, set apart after, and
+    // apart differently at a width 40 px more)
+    expect(want).not.toBe(null)
+    expect(markerLefts(pcts, words, W + 40)).not.toEqual(want)
+    expect(labels.map(textOf)).toEqual(words)
+    labels.forEach((l, i) => {
+      expect(l.props.className).not.toContain('-translate-x-1/2')
+      expect(l.props.style.left).toBeCloseTo(want[i], 9)
+    })
+    expect(want[0]).not.toBeCloseTo(want[1], 3)
+  })
+  it('lines far enough apart keep their labels centred, at the same measured width', () => {
+    const ordinary = { cash: { cash: 300000 }, avgSpend: 100000, three: target(3, 300000), six: target(6, 600000), pace: 50000 }
+    const { at, labels } = read(draw(ordinary))
+    expect(markerLefts(at.map((l) => Number(l.replace('%', ''))), words, W)).toBe(null)
+    labels.forEach((l) => { expect(l.props.className).toContain('-translate-x-1/2'); expect(l.props.style).toBe(undefined) })
+  })
+  it('a line never past the bar\'s end: overdrawn cash and refunds over spending put every marker at 100% at most', () => {
+    // cash -$10 and six months at -$18,000: the bar's length is from cash, and the lines would sit far past it
+    const odd = { cash: { cash: -1000 }, avgSpend: -300000, three: target(3, -900000), six: target(6, -1800000), pace: 0 }
+    const { at } = read(draw(odd))
+    expect(at).toEqual(['100%', '100%'])
   })
 })

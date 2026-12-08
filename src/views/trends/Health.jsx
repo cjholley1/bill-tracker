@@ -5,6 +5,7 @@ import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianG
 import { healthRead, spanName, YARDSTICKS, WINDOW, MIN_MONTHS, FIXED_TOLERANCE, FIXED_MIN_TIMES, FIXED_MIN_STRETCH, CARRY_MONTHS, LEFT_OUT_NAMED, REPRICED_MAX_RUNS } from '../../lib/advisor'
 import {
   Vital, Fold, Panel, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, refLabel, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, plural,
+  axisWidthFor, autoAxisLabels, AXIS_ROOM,
   monthName, monthShort, zeroScale, allZero, ZeroNote, carriedWords, missingWords, gapWords, dropWords, sameMoneyWords, GOOD, BAD, LINE, GRID, MUTED,
 } from './parts'
 
@@ -94,6 +95,8 @@ const DEBT_NOTE = 'Counted: every payment on a bill marked as a debt payment, at
 
 // The last 24 points of a history: enough to see a trend without crowding a phone.
 const SHOWN = 24
+const centsLabel = (v) => `${v}¢`
+const pctLabel = (v) => `${v}%`
 const recent = (h) => h.filter((p) => p.value != null).slice(-SHOWN).map((p) => ({ ...p, label: monthShort(p) }))
 
 /** "kept 13¢ of every dollar that came in" / "spent $1.04 for every dollar that came in" */
@@ -135,6 +138,13 @@ export function Health({ L }) {
   const Y = YARDSTICKS
   const rentalScale = zeroScale(rentals.history.map((p) => p.value))
   const debtAxis = debtScale(recent(debt.history).map((p) => p.value))
+  // Each axis is as wide as its widest label, as recharts picks the labels: 40 px (44 for money) where
+  // they fit, as before, wider where a figure of any size would otherwise run past the chart's edge.
+  const shareAxis = (values, domain, format) => axisWidthFor(autoAxisLabels(values, domain, format, false), AXIS_ROOM, 40)
+  const keptDomain = [(d) => Math.min(0, d), (d) => Math.max(Y.kept.onTrack + 5, d)]
+  const cushionDomain = [(d) => Math.min(0, Math.floor(d)), (d) => Math.max(Y.cushion.onTrack + 1, Math.ceil(d))]
+  const fixedDomain = [0, (d) => Math.max(Y.fixed.watch + 10, d)]
+  const growthBars = growth.months.filter((p) => p.pct != null).map((p) => ({ ...p, label: monthShort(p) }))
 
   return (
     <>
@@ -149,7 +159,7 @@ export function Health({ L }) {
             <LineChart data={recent(kept.history)} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-              <YAxis tick={tick} width={40} tickFormatter={(v) => `${v}¢`} domain={[(d) => Math.min(0, d), (d) => Math.max(Y.kept.onTrack + 5, d)]} allowDecimals={false} />
+              <YAxis tick={tick} width={shareAxis(recent(kept.history).map((p) => p.value), keptDomain, centsLabel)} tickFormatter={centsLabel} domain={keptDomain} allowDecimals={false} />
               <Tooltip content={<MonthTip lines={(d) => [['Kept of each $1, 12 months to here', `${d.value}¢`]]} />} />
               <ReferenceLine y={Y.kept.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.kept.onTrack}¢ on track`, ABOVE)} />
               <ReferenceLine y={Y.kept.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.kept.watch}¢`, BELOW)} />
@@ -179,7 +189,7 @@ export function Health({ L }) {
               <LineChart data={recent(cushion.history)} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid stroke={GRID} vertical={false} />
                 <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-                <YAxis tick={tick} width={40} tickFormatter={(v) => String(v)} domain={[(d) => Math.min(0, Math.floor(d)), (d) => Math.max(Y.cushion.onTrack + 1, Math.ceil(d))]} allowDecimals={false} />
+                <YAxis tick={tick} width={shareAxis(recent(cushion.history).map((p) => p.value), cushionDomain, String)} tickFormatter={(v) => String(v)} domain={cushionDomain} allowDecimals={false} />
                 <Tooltip content={<MonthTip lines={(d) => [['Months of spending', `${d.value}${d.estimated ? ' (estimated balance)' : ''}${d.partial ? ' (an account left out)' : ''}`]]} />} />
                 <ReferenceLine y={Y.cushion.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.cushion.onTrack} mo on track`, ABOVE)} />
                 <ReferenceLine y={Y.cushion.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.cushion.watch} mo`, BELOW)} />
@@ -201,7 +211,7 @@ export function Health({ L }) {
             <LineChart data={recent(fixed.history)} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-              <YAxis tick={tick} width={40} tickFormatter={(v) => `${v}%`} domain={[0, (d) => Math.max(Y.fixed.watch + 10, d)]} allowDecimals={false} />
+              <YAxis tick={tick} width={shareAxis(recent(fixed.history).map((p) => p.value), fixedDomain, pctLabel)} tickFormatter={pctLabel} domain={fixedDomain} allowDecimals={false} />
               <Tooltip content={<MonthTip lines={(d) => [['Share of income, 12 months to here', `${d.value}%`]]} />} />
               <ReferenceLine y={Y.fixed.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.fixed.onTrack}% on track`, BELOW)} />
               <ReferenceLine y={Y.fixed.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.fixed.watch}% act above`, ABOVE)} />
@@ -225,10 +235,10 @@ export function Health({ L }) {
             <Key color={BAD} line>{`Act above ${pct(Math.round((growth.incomePct + Y.growth.act) * 10) / 10)}`}</Key>
           </div>
           <ChartBox>
-            <BarChart data={growth.months.filter((p) => p.pct != null).map((p) => ({ ...p, label: monthShort(p) }))} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+            <BarChart data={growthBars} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-              <YAxis tick={tick} width={40} tickFormatter={(v) => `${v}%`} allowDecimals={false} domain={growthDomain(growth)} />
+              <YAxis tick={tick} width={shareAxis(growthBars.map((p) => p.pct), growthDomain(growth), pctLabel)} tickFormatter={pctLabel} allowDecimals={false} domain={growthDomain(growth)} />
               <Tooltip cursor={{ fill: GRID, opacity: 0.5 }} content={<MonthTip lines={(d) => [['Spending against a year before', pct(d.pct)], ['Spent', usd(d.now)], ['A year before', usd(d.then)]]} />} />
               <ReferenceLine y={0} stroke={MUTED} />
               <ReferenceLine y={growth.incomePct} stroke={GOOD} strokeDasharray="4 3" />
@@ -253,7 +263,7 @@ export function Health({ L }) {
             <BarChart data={rentals.history.map((p) => ({ ...p, label: monthShort(p) }))} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-              <YAxis tick={tick} width={44} tickFormatter={axisUsd} domain={rentalScale.domain} ticks={rentalScale.ticks} interval={0} />
+              <YAxis tick={tick} width={axisWidthFor(rentalScale.ticks.map(axisUsd), AXIS_ROOM)} tickFormatter={axisUsd} domain={rentalScale.domain} ticks={rentalScale.ticks} interval={0} />
               <Tooltip cursor={{ fill: GRID, opacity: 0.5 }} content={<MonthTip lines={(d) => [['Rentals after their costs', d.value == null ? 'no rental on record' : usdSigned(d.value)]]} />} />
               <ReferenceLine y={0} stroke={MUTED} />
               <Bar dataKey="value" name="Rentals after their costs" isAnimationActive={false}>
@@ -281,7 +291,7 @@ export function Health({ L }) {
             <LineChart data={recent(debt.history)} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid stroke={GRID} vertical={false} />
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
-              <YAxis tick={tick} width={40} tickFormatter={(v) => `${v}%`} domain={debtAxis.domain} ticks={debtAxis.ticks} interval={0} />
+              <YAxis tick={tick} width={axisWidthFor(debtAxis.ticks.map(pctLabel), AXIS_ROOM, 40)} tickFormatter={(v) => `${v}%`} domain={debtAxis.domain} ticks={debtAxis.ticks} interval={0} />
               <Tooltip content={<MonthTip lines={(d) => [['Share of income to debt, 12 months to here', `${d.value}%`]]} />} />
               <ReferenceLine y={Y.debt.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.debt.onTrack}% on track`, BELOW)} />
               <ReferenceLine y={Y.debt.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.debt.watch}% act above`, ABOVE)} />

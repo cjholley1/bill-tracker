@@ -6,11 +6,10 @@ import {
 import { useData } from '../lib/DataContext'
 import { buildLedger } from '../lib/advisor'
 import { accountKindOf } from '../lib/projections'
-import { getNiceTickValues } from 'recharts-scale' // recharts' own tick choice (a dependency of recharts)
 import { Health } from './trends/Health'
 import { Flow } from './trends/Flow'
 import { LongView } from './trends/LongView'
-import { textWidth, axisWidthFor } from './trends/parts'
+import { textWidth, axisWidthFor, autoAxisLabels, autoAxisTicks } from './trends/parts'
 import { trailingMonths, monthKey, MONTHS } from '../lib/dates'
 import { useToday } from '../lib/useToday'
 import { fmt, fmtSigned } from '../lib/money'
@@ -42,6 +41,41 @@ export const everyOtherMonth = (count) => (value, i) => ((count - 1 - i) % 2 ===
 // might not fit.
 const CAT_AXIS = 92 // the axis's width
 const CAT_ROOM = 90 // the widest a name may draw, left of the tick
+// Each bar's figure (10 px) sits LABEL_OFF px past its bar's end. The chart keeps 36 px right of the
+// plot, as before, wherever every figure fits inside the chart with it (catRightFor); where one would
+// run past the chart's edge, the least room that fits them all. catRight is the room for the widest
+// figure past the plot's very end, with a pixel to spare: enough at any width, and what the chart
+// keeps until its width is known.
+const LABEL_OFF = 5
+const CAT_LEFT = 8
+// how far a figure may end past the chart's edge and still count as fitting in the 36 px the chart has
+// always kept: half a pixel, inside the last letter's own blank side (the page check's allowance too)
+const EDGE_SLACK = 0.5
+export const catRight = (values) => Math.max(36, Math.ceil(Math.max(0, ...values.map((v) => textWidth(axisMoney(v), 10)))) + LABEL_OFF + 1)
+/**
+ * The room right of the category chart's plot, for a chart drawn `svgWidth` px wide. recharts' default
+ * scale runs from the lowest tick to the highest (autoAxisTicks on RECHARTS_DOMAIN); a bar at a fraction f
+ * of it ends f of the plot's width past the plot's left, the plot being the chart less the left margin,
+ * the names' axis and this room r. Its figure ends LABEL_OFF and its own width past that, so it ends
+ * `slack` px past the chart's edge or less when r >= A - (A - LABEL_OFF - width + slack) / f, A the chart
+ * less the left margin and the axis. 36 px where every figure fits in it to EDGE_SLACK (as before);
+ * else the least room where every figure ends inside the chart, with no slack (the measure can be a
+ * tenth of a pixel out).
+ * (A figure of a bar below zero is drawn left of its end, inside the plot.)
+ */
+export function catRightFor(values, svgWidth) {
+  const worst = catRight(values)
+  const v = values.filter((x) => Number.isFinite(x))
+  if (!(svgWidth > 0) || !v.length) return worst
+  const ticks = autoAxisTicks(v, RECHARTS_DOMAIN)
+  const lo = ticks[0], hi = ticks[ticks.length - 1]
+  if (!(hi > lo)) return worst
+  const A = svgWidth - CAT_LEFT - CAT_AXIS
+  const bars = v.filter((x) => x >= 0 && x > lo).map((x) => [Math.min(1, (x - lo) / (hi - lo)), textWidth(axisMoney(x), 10)])
+  const need = (slack) => Math.max(36, ...bars.map(([f, w]) => A - (A - LABEL_OFF - w + slack) / f))
+  if (need(EDGE_SLACK) <= 36) return 36
+  return Math.min(worst, Math.ceil(need(0) - 1e-9))
+}
 export { textWidth }
 /** The name as the axis shows it: whole when it fits on one line, else cut with an ellipsis. */
 export function fitName(name, room = CAT_ROOM) {
@@ -105,16 +139,15 @@ export function axisNames(names, room = CAT_ROOM) {
 }
 /**
  * The width a money axis needs so its widest label is drawn whole: 44 px (as before) unless a label
- * at 11 px is wider than that leaves room for. The labels are the ticks recharts picks for the data
- * (a domain from 0 and the data, five nice ticks), each as axisMoney writes it.
+ * at 11 px is wider than that leaves room for. The labels are the ticks recharts picks for the data on
+ * its default domain, [0, 'auto']: from 0 or the lowest value, whichever is lower, to the highest value
+ * (not to 0: months all below zero, and all alike, give a domain of one value), five nice ticks across
+ * it, each as axisMoney writes it.
  */
+export const RECHARTS_DOMAIN = [0, 'auto']
 export function moneyAxisWidth(values) {
-  const v = values.filter((x) => Number.isFinite(x))
-  if (!v.length) return 44
-  const lo = Math.min(0, ...v), hi = Math.max(0, ...v)
-  const ticks = lo === hi ? [lo] : getNiceTickValues([lo, hi], 5, true)
   // the label ends 8 px left of the axis line (tick 6, margin 2); the chart's own 5 px margin is room too
-  return axisWidthFor(ticks.map(axisMoney), 4)
+  return axisWidthFor(autoAxisLabels(values, RECHARTS_DOMAIN, axisMoney), 4)
 }
 /** A category axis label: its own label from `labels` (axisNames), else the name cut to fit. */
 export function CategoryTick({ payload, labels, ...props }) {
@@ -233,6 +266,8 @@ function AllCharts() {
     return { income: inc / k, spend: exp / k, net: (inc + exp) / k, n: t12.length, onCards }
   }, [map, today])
 
+  // the category chart's width as drawn (its container's, as recharts reports it), for the room right of its bars
+  const [catWidth, setCatWidth] = useState(0)
   const catAvg = useMemo(() => {
     const t12 = trailingMonths(12, today).filter(({ y, m }) => map.has(monthKey(y, m)))
     const lists = t12.map((ym) => map.get(monthKey(ym.y, ym.m)))
@@ -274,7 +309,11 @@ function AllCharts() {
     const paired = rows.filter((r) => r.now != null && r.prior != null)
     const sum = (k) => paired.reduce((s, r) => s + r[k], 0)
     const nowTotal = sum('now'), priorTotal = sum('prior')
-    return { rows, nowTotal, priorTotal, delta: nowTotal - priorTotal, paired: paired.length,
+    // a bar to draw: a month whose spending, rounded to the dollar as the bars are, is not $0. Without one
+    // every bar has no height; `spent` says whether that is because there is no spending at all
+    const drawn = rows.some((r) => !!r.now || !!r.prior)
+    const spent = win.some((ym) => !!monthCashFlow(map, ym.y, ym.m)?.spend)
+    return { rows, drawn, spent, nowTotal, priorTotal, delta: nowTotal - priorTotal, paired: paired.length,
       pct: pctOf(nowTotal - priorTotal, priorTotal), has: paired.length > 0 }
   }, [map, today])
 
@@ -361,13 +400,14 @@ function AllCharts() {
         <ChartCard
           title="📆 Spend this year vs last"
           height={200}
-          legend={
+          empty={!yoy.drawn && (yoy.spent ? 'Spending in the last 24 complete months rounds to $0 in every month, so there is nothing to draw.' : 'No spending is on record in the last 24 complete months.')}
+          legend={yoy.drawn &&
             <div className="flex gap-4">
               <Key color={C_NOW}>Last 12 mo</Key>
               <Key color={C_PRIOR}>12 mo before</Key>
             </div>
           }
-          footer={
+          footer={yoy.drawn &&
             <div className="text-[11px] text-slate-500">
               <span className="font-mono text-slate-300">{fmt(yoy.nowTotal)}</span> vs{' '}
               <span className="font-mono">{fmt(yoy.priorTotal)}</span> —{' '}
@@ -458,7 +498,7 @@ function AllCharts() {
         </BarChart>
       </ChartCard>
 
-      <ChartCard title="📊 Avg monthly spend by category (12mo)" height={Math.max(180, catAvg.rows.length * 28)}
+      <ChartCard title="📊 Avg monthly spend by category (12mo)" height={Math.max(180, catAvg.rows.length * 28)} onResize={(w) => setCatWidth(Math.round(w))}
         empty={!catAvg.rows.length && 'No spending is on record in the last 12 months.'}
         footer={(catAvg.anyOnCards || catAvg.cut.length > 0) && (
           <div className="text-[10px] text-slate-500">
@@ -469,12 +509,12 @@ function AllCharts() {
             </>}
           </div>
         )}>
-        <BarChart data={catAvg.rows} layout="vertical" margin={{ left: 8, right: 36 }}>
+        <BarChart data={catAvg.rows} layout="vertical" margin={{ left: CAT_LEFT, right: catRightFor(catAvg.rows.map((r) => r.value), catWidth) }}>
           <XAxis type="number" tick={tickStyle} tickFormatter={axisMoney} />
           <YAxis type="category" dataKey="name" tick={<CategoryTick {...tickStyle} labels={catAvg.labels} />} width={CAT_AXIS} />
           <Tooltip {...barTooltipStyle} formatter={(v) => fmt(v)} />
           <Bar dataKey="value" name="Avg /mo" fill="#f87171" radius={[0, 6, 6, 0]}>
-            <LabelList dataKey="value" position="right" formatter={axisMoney} fill="#94a3b8" fontSize={10} />
+            <LabelList dataKey="value" position="right" offset={LABEL_OFF} formatter={axisMoney} fill="#94a3b8" fontSize={10} />
           </Bar>
         </BarChart>
       </ChartCard>
@@ -482,14 +522,14 @@ function AllCharts() {
   )
 }
 
-function ChartCard({ title, children, height = 210, legend, footer, empty }) {
+function ChartCard({ title, children, height = 210, legend, footer, empty, onResize }) {
   return (
     <Card className="mt-4 p-4">
       <div className="mb-3 text-sm font-black uppercase tracking-wide text-slate-300">{title}</div>
       {legend && <div className="-mt-1 mb-2">{legend}</div>}
       {empty
         ? <p className="text-xs text-slate-400" data-chart-empty>{empty}</p>
-        : <ResponsiveContainer width="100%" height={height}>{children}</ResponsiveContainer>}
+        : <ResponsiveContainer width="100%" height={height} onResize={onResize}>{children}</ResponsiveContainer>}
       {footer && <div className="mt-2">{footer}</div>}
     </Card>
   )
