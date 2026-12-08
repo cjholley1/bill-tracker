@@ -202,7 +202,7 @@ describe('the yardsticks, at their edges, judged on the figure as shown', () => 
     expect(rentalsVerdict([])).toBeNull()
   })
   it('the values are the ones the brief fixed', () => {
-    expect(YARDSTICKS).toEqual({ kept: { onTrack: 15, watch: 10 }, cushion: { onTrack: 6, watch: 3 }, growth: { act: 5 }, fixed: { onTrack: 50, watch: 65 } })
+    expect(YARDSTICKS).toEqual({ kept: { onTrack: 15, watch: 10 }, cushion: { onTrack: 6, watch: 3 }, growth: { act: 5 }, fixed: { onTrack: 50, watch: 65 }, debt: { onTrack: 36, watch: 43 } })
     expect(GROUP_COLORS).toEqual(['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#9887ef'])
   })
 })

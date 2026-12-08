@@ -124,9 +124,9 @@ describe('Health on the made-up household', () => {
     for (const title of ['Share of income kept', 'Cushion', 'Bills that do not move', 'Spending against the year before', 'Rentals after their costs', 'Share of income to debt payments']) {
       expect(t).toContain(title)
     }
-    const chips = [...t.matchAll(/(✓ On track|◐ Watch|! Act|– Not set up|– Not enough data|– No balance on record|– No rentals)/g)].map((m) => m[1])
+    const chips = [...t.matchAll(/(✓ On track|◐ Watch|! Act|– None marked|– Not enough data|– No balance on record|– No rentals)/g)].map((m) => m[1])
     expect(chips).toHaveLength(6)
-    expect(chips[5]).toBe('– Not set up')
+    expect(chips[5]).toBe('– None marked')
   })
   it('each figure is the library figure, and each card names its yardstick with its values', () => {
     expect(t).toContain(`${H.kept.cents}¢ of each $1`)
@@ -168,8 +168,9 @@ describe('Health on the made-up household', () => {
     }
     expect(t).toContain('These are rules of thumb, not financial advice.')
   })
-  it('the debt card says it is not set up, and why', () => {
-    expect(t).toContain('This needs your loan and mortgage bills marked as debt, which comes in a later update.')
+  it('with no bill marked, the debt card says so and where to mark one', () => {
+    expect(t).toContain('No bill is marked as a debt payment, so there is nothing to count. To mark one, open the bill under More, then Bills & Income, and turn on “This is a debt payment”.')
+    expect(t).not.toContain('Not set up')
   })
   it('says nothing that is not a figure', () => { expect(t).not.toMatch(BAD_TEXT) })
 })

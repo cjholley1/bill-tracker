@@ -19,6 +19,7 @@ import { directionOf, storedTransfer, isMarkedContribution } from '../lib/saving
 import { newAccountFields } from '../lib/balances'
 import { formChanged } from '../lib/formChanged'
 import { SavingsDirection } from '../components/SavingsDirection'
+import { canBeDebt, isDebtPayment } from '../lib/debt'
 
 // The Category list's last choice: it asks for a name, and the bill is filed
 // under it. Never stored: save() puts the typed name in its place.
@@ -173,6 +174,7 @@ function Row({ t, pw, today, onOpen }) {
             {t.dueLabel && <span>{t.dueLabel}</span>}
             {freq !== 'monthly' && <span className="font-bold text-sky-500">{freqLabel(freq).toUpperCase()}</span>}
             {t.autopay && <span className="font-bold text-sky-500">AUTO</span>}
+            {isDebtPayment(t) && <span className="font-bold text-orange-400">DEBT</span>}
             {t.episodic && <span className="font-bold text-amber-500">ONE-OFF</span>}
             {isMarkedContribution(t) && <span className="font-bold text-emerald-500">SAVINGS</span>}
             {t.currentOverride != null && !VALUE_UNUSED[currentValueUse(t)] && <span className="font-bold text-emerald-500">SET</span>}
@@ -248,7 +250,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
     const seeded = isNew
       ? { name: '', category: 'Bill', type: 'Expense', dueDay: '', dueDay2: '', amount: '',
           autopay: false, active: true, frequency: 'monthly', anchorDate: '', nextDue: null,
-          episodic: false, currentOverride: '', accountKind: 'checking', direction: 'to', savingsContribution: false, paidWithCard: '', paidWithSince: null }
+          episodic: false, currentOverride: '', accountKind: 'checking', direction: 'to', savingsContribution: false, paidWithCard: '', paidWithSince: null, debtPayment: false }
       : { name: t.name, category: t.category, type: t.type, dueDay: t.dueDay ?? '', dueDay2: t.dueDay2 ?? '',
           // A transfer shows its size and its direction in words (see lib/savings).
           amount: !t.amount ? '' : t.type === 'Transfer' ? amountText(Math.abs(t.amount))
@@ -257,7 +259,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
           frequency: t.frequency || 'monthly', anchorDate: t.anchorDate || '', nextDue: t.nextDue || null,
           episodic: !!t.episodic, currentOverride: storedText(t.currentOverride, { signed: true }),
           accountKind: accountKindOf(t), savingsContribution: t.savingsContribution === true,
-          paidWithCard: t.paidWith?.card || '', paidWithSince: t.paidWith?.since || null }
+          paidWithCard: t.paidWith?.card || '', paidWithSince: t.paidWith?.since || null, debtPayment: t.debtPayment === true }
     const { value: d, stale } = takeDraft(`tpl:${key}`, isNew ? null : seeded)
     setForm(d ?? seeded)
     setSeedForm(seeded)
@@ -345,6 +347,11 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
     // writes nothing new; a bill that stops being a transfer loses it.
     const mark = isTransfer && !!form.savingsContribution
     if (mark !== (t?.savingsContribution === true)) fields.savingsContribution = mark
+    // The debt mark (lib/debt.js) likewise: written only when it changes, so a new bill left
+    // off and a save that leaves it alone write nothing; off removes it (saveTemplate), and a
+    // bill that stops being one money goes out on loses it.
+    const debt = canBeDebt(form) && !!form.debtPayment
+    if (debt !== (t?.debtPayment === true)) fields.debtPayment = debt
     // Which card it goes on (lib/paidWith.js). A new bill paid from the bank is
     // written exactly as before, with no field; an edit always sends it, and a
     // mark that says the same as the stored one is no change.
@@ -525,6 +532,18 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
       <div className="mb-4 rounded-xl bg-slate-800/60 px-4 py-2">
         <Toggle checked={form.autopay} onChange={(v) => set('autopay', v)} label="Autopay" />
       </div>
+
+      {canBeDebt(form) && (
+        <>
+          <div className="mb-4 rounded-xl bg-slate-800/60 px-4 py-2">
+            <Toggle checked={!!form.debtPayment} onChange={(v) => set('debtPayment', v)} label="This is a debt payment" describedBy="debt-payment-note" />
+          </div>
+          <p id="debt-payment-note" className="-mt-2 mb-4 text-pretty text-xs text-slate-500">
+            For a loan, a mortgage, a car payment or a card you are paying down: Trends shows the share
+            of income these take. A card paid in full each month is not debt.
+          </p>
+        </>
+      )}
 
       {isTransfer && (
         <>

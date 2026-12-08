@@ -25,6 +25,73 @@ export function leftOutWords(fixed) {
   return parts.length ? `${lead} Counted, the share would change band: ${parts.join('; ')}.` : lead
 }
 
+const andWords = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`)
+/**
+ * The debt card's line under its figure: the payments a month against the income on record (said
+ * not to be income before tax), over the months read, the marked bills largest first, each in whole
+ * dollars a month, adding to the payments printed before them (past three, the rest together), and
+ * the part in a rental group, whose rent is in that income. More refunded than paid, or no income
+ * to measure against, is said in its place.
+ */
+export function debtWords(debt, h) {
+  const span = spanName(h.window)
+  if (debt.noIncome) return `No income on record in ${span}, so there is nothing to measure the payments against. Marked: ${andWords(debt.names)}.`
+  const income = `${usd(h.totals.income / Math.max(1, h.totals.n))} of income on record (not income before tax)`
+  if (debt.refund) return `Refunds on the bills marked as debt came to ${usd(debt.refund)} a month more than was paid on them, so no payment counts, against ${income}, over ${span}.`
+  const over = `${usd(debt.perMonth)} a month to bills marked as debt, against ${income}, over ${span}.`
+  if (!debt.bills.length) return `${over} No marked bill had a payment in these months.`
+  const amount = (c) => (c < 0 ? `${usd(-c)} refunded` : usd(c))
+  const named = debt.bills.slice(0, DEBT_NAMED).map((b) => `${b.name}${b.active ? '' : ' (dormant)'} ${amount(b.shown * 100)}`)
+  const rest = debt.bills.slice(DEBT_NAMED)
+  const more = rest.length ? `, and ${plural(rest.length, 'other')} ${amount(rest.reduce((s, b) => s + b.shown, 0) * 100)}` : ''
+  const rental = debt.rental
+    ? ` Of it, ${usd(debt.rental.perMonth)} a month is in the rental group${debt.rental.groups.length === 1 ? '' : 's'} ${andWords(debt.rental.groups)}, whose rent is in that income.`
+    : ''
+  return `${over} ${debt.bills.length === 1 ? 'The marked bill' : 'Largest'}: ${named.join(', ')}${more}.${rental}`
+}
+const DEBT_NAMED = 3
+/**
+ * What the debt card says about this household's own marks, under the yardstick: a marked card
+ * counting at its whole payment, a marked bill counted inside a marked card's payment, and the
+ * months one counted at its own figure because the card had no payment. Null when there is
+ * nothing of the kind.
+ */
+export function debtFacts(debt) {
+  const cards = debt.cards || []
+  const one = cards.length === 1
+  const whole = cards.length ? ` ${andWords(cards)} ${one ? 'counts at its whole payment' : 'count at their whole payments'}, new spending on ${one ? 'it' : 'them'} included.` : ''
+  const byCard = new Map()
+  for (const x of debt.inside) byCard.set(x.card, [...(byCard.get(x.card) || []), x.name])
+  const inside = [...byCard].map(([card, names]) => ` ${andWords(names)} ${names.length === 1 ? 'is' : 'are'} paid with ${card}, which is marked too: ${names.length === 1 ? 'it counts' : 'they count'} inside its payment.`)
+  const own = debt.ownMonths.map((x) => ` ${x.card} has no payment in ${andWords(x.months.map(monthName))}, so ${x.name} counts at its own figure ${x.months.length === 1 ? 'that month' : 'those months'}.`)
+  return [whole, ...inside, ...own].join('').trim() || null
+}
+// Round steps for the debt chart's percent axis, smallest first: 10, 20, 25, 50, 100, 200, 250, 500, …
+// (The act line at 43% means the scale never ends below 50, so a step under 10 never fits in six ticks.)
+function* debtSteps() { for (let p = 10; ; p *= 10) for (const f of [1, 2, 2.5, 5]) yield f * p }
+/**
+ * The debt chart's scale: evenly spaced round percent ticks from 0 (or a step below the lowest
+ * point, for a value below zero, which the share never is: lib/advisor debtShare) to the first tick at least 3 points (or 8% of that
+ * height, when larger) above both the highest point and the act line, at most six ticks. So the top tick is
+ * a round number and never reads as a data value, both yardstick lines are inside, and the higher
+ * of the data and the act line has room above it for its label, however large the share.
+ */
+export function debtScale(values) {
+  const v = values.filter((x) => Number.isFinite(x))
+  const hi = Math.max(YARDSTICKS.debt.watch, ...v), low = Math.min(0, ...v)
+  const room = Math.max(3, hi * 0.08)
+  for (const step of debtSteps()) {
+    const lo = Math.floor(low / step) * step
+    const top = Math.ceil((hi + room) / step) * step
+    if ((top - lo) / step + 1 <= 6) {
+      const ticks = []
+      for (let t = lo; t <= top; t += step) ticks.push(t)
+      return { domain: [lo, top], ticks }
+    }
+  }
+}
+const DEBT_NOTE = 'Counted: every payment on a bill marked as a debt payment, at what was paid each month (an extra payment included, a refund taken off; more refunded than paid reads as 0%), over the same months as the other cards. A marked bill paid with a card counts once: at its own figure, or inside the card\'s payment when the card is marked too and has a payment that month. A marked card counts at its whole payment, new spending on it included. A marked bill made dormant counts for the months it was paid. A marked bill in a rental group counts like any other, as its rent counts in income. Income is every income row on record, as on the other cards: income paid onto a card, or filed under Transfer, is not counted. A lender reads income before tax, so if yours is take-home pay this share reads higher than a lender\'s would. With fewer than 12 complete months, the share reads the months there are. Mark or unmark a bill under More, then Bills & Income.'
+
 // The last 24 points of a history: enough to see a trend without crowding a phone.
 const SHOWN = 24
 const recent = (h) => h.filter((p) => p.value != null).slice(-SHOWN).map((p) => ({ ...p, label: monthShort(p) }))
@@ -62,11 +129,12 @@ export const growthDomain = (growth) => [
 
 export function Health({ L }) {
   const h = useMemo(() => healthRead(L), [L])
-  const { kept, cushion, fixed, growth, rentals } = h
+  const { kept, cushion, fixed, growth, rentals, debt } = h
   // balances on record, but every account left out of the latest: there is no figure to judge
   const noneCounts = cushion.cash != null && cushion.cash.cash == null
   const Y = YARDSTICKS
   const rentalScale = zeroScale(rentals.history.map((p) => p.value))
+  const debtAxis = debtScale(recent(debt.history).map((p) => p.value))
 
   return (
     <>
@@ -201,10 +269,29 @@ export function Health({ L }) {
         note={rentals.each.length ? "Each rental's rent less its own bills, cards included. Bars below the line are months the rentals cost more than they brought in. Each rental's own figure is averaged over its own months." : null} />
 
       <Vital title="Share of income to debt payments"
-        figure="Not set up yet"
-        verdict={null}
-        missing="Not set up"
-        chart={<Lacks>This needs your loan and mortgage bills marked as debt, which comes in a later update. Nothing stored says which bills are debt today.</Lacks>} />
+        figure={debt.noIncome ? 'No income on record' : debt.share == null ? '—' : `${debt.share}% of income`}
+        sub={debt.share == null && !debt.noIncome ? null : debtWords(debt, h)}
+        verdict={debt.verdict}
+        missing={!debt.marked ? 'None marked' : debt.noIncome ? 'No income' : undefined}
+        chart={!debt.marked
+          ? <Lacks>No bill is marked as a debt payment, so there is nothing to count. To mark one, open the bill under More, then Bills &amp; Income, and turn on “This is a debt payment”.</Lacks>
+          : debt.noIncome ? <Lacks>There is no income on record in these months, so there is no share to draw.</Lacks>
+          : recent(debt.history).length ? (
+          <ChartBox>
+            <LineChart data={recent(debt.history)} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke={GRID} vertical={false} />
+              <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
+              <YAxis tick={tick} width={40} tickFormatter={(v) => `${v}%`} domain={debtAxis.domain} ticks={debtAxis.ticks} interval={0} />
+              <Tooltip content={<MonthTip lines={(d) => [['Share of income to debt, 12 months to here', `${d.value}%`]]} />} />
+              <ReferenceLine y={Y.debt.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.debt.onTrack}% on track`, BELOW)} />
+              <ReferenceLine y={Y.debt.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.debt.watch}% act above`, ABOVE)} />
+              <Line type="monotone" dataKey="value" name="Share of income to debt" stroke={LINE} strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
+            </LineChart>
+          </ChartBox>
+        ) : <Lacks>{`The chart needs ${MIN_MONTHS} complete months on record.`}</Lacks>}
+        yardstick={`${Y.debt.onTrack}% of income or less on track, ${Y.debt.onTrack} to ${Y.debt.watch}% watch, above ${Y.debt.watch}% act. This is the lenders' common rule of thumb, measured here against the income on record.`}
+        facts={debt.marked ? debtFacts(debt) : null}
+        note={debt.marked ? DEBT_NOTE : null} />
 
       <Findings list={h.findings} />
       <p className="mt-3 px-1 text-xs text-slate-500">These are rules of thumb, not financial advice. Every figure uses complete months only.</p>

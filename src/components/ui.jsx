@@ -116,9 +116,10 @@ export function TextInput(props) {
   return <input {...props} className={`${inputCls} ${props.className || ''}`} />
 }
 
-export function Toggle({ checked, onChange, label }) {
+// describedBy: the id of a line that explains the switch, read with it by a screen reader.
+export function Toggle({ checked, onChange, label, describedBy }) {
   return (
-    <button type="button" role="switch" aria-checked={!!checked} onClick={() => onChange(!checked)} className="flex min-h-11 w-full items-center justify-between py-1">
+    <button type="button" role="switch" aria-checked={!!checked} aria-describedby={describedBy} onClick={() => onChange(!checked)} className="flex min-h-11 w-full items-center justify-between py-1">
       <span className="text-slate-200">{label}</span>
       <span className={`relative h-7 w-12 rounded-full transition ${checked ? 'bg-emerald-500' : 'bg-slate-700'}`}>
         <span className={`absolute top-1 h-5 w-5 rounded-full bg-white transition-all ${checked ? 'left-6' : 'left-1'}`} />

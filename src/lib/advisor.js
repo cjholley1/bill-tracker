@@ -25,6 +25,7 @@ import { accountKindOf, accountKinds, savingsReading, midx, unmidx } from './pro
 import { CARD_CATEGORY } from './paidWith'
 import { towardSavings } from './savings'
 import { fmtSigned } from './money'
+import { debtBills } from './debt'
 
 // ------------------------------------------------------------------ yardsticks
 
@@ -39,6 +40,10 @@ export const YARDSTICKS = Object.freeze({
   growth: Object.freeze({ act: 5 }),
   // share of income to bills that do not move: 50% or less on track, 50 to 65 watch, above 65 act
   fixed: Object.freeze({ onTrack: 50, watch: 65 }),
+  // share of income to debt payments: 36% or less on track, 36 to 43 watch, above 43 act (the
+  // lenders' common debt-to-income rule of thumb, which they read against income before tax; here
+  // it is read against the income on record, which may be take-home pay)
+  debt: Object.freeze({ onTrack: 36, watch: 43 }),
 })
 
 // The window every average and verdict reads: the last 12 complete months.
@@ -93,6 +98,10 @@ export function growthVerdict(spendPct, incomePct) {
 export function fixedVerdict(pct) {
   if (pct == null) return null
   return pct <= YARDSTICKS.fixed.onTrack ? 'ok' : pct <= YARDSTICKS.fixed.watch ? 'watch' : 'act'
+}
+export function debtVerdict(pct) {
+  if (pct == null) return null
+  return pct <= YARDSTICKS.debt.onTrack ? 'ok' : pct <= YARDSTICKS.debt.watch ? 'watch' : 'act'
 }
 /** On track when every rental's net is zero or better; act when they are negative together; watch otherwise. */
 export function rentalsVerdict(nets) {
@@ -182,7 +191,7 @@ export function buildLedger({ instances = [], templates = [], rentalGroups = [],
     projSavings: savingsReading(byIdx.get(ix), unmidx(ix).y, unmidx(ix).m, projKinds),
   }))
   carryBalances(months, new Set((templates || []).filter((t) => t.active === false).map((t) => t.key)))
-  return { months, today, now, rentalGroups: [...rentalSet] }
+  return { months, today, now, rentalGroups: [...rentalSet], debt: debtBills(templates) }
 }
 
 /**
@@ -412,6 +421,62 @@ export function fixedShare(rows) {
   return Math.round((fixedBills(rows).total * 100) / t.income)
 }
 
+// ---------------------------------------------------------------- debt payments
+
+/**
+ * What went to debt payments over some months: every row of a bill marked as a debt payment
+ * (lib/debt.js, `marked`), at its own figure, a refund on it taken off, so an extra payment counts
+ * as paid. A marked bill on a card counts at its own figure, unless the card is marked too and has
+ * a payment that month: then it is inside the card's payment, which counts, and is not counted
+ * twice. In a month the marked card has no payment (no row, or only a refund or a $0 row), the
+ * marked bills on it count at their own figures. A marked card counts at its whole payment. A transfer is never one.
+ * By bill, largest first, and in all, in cents. `rental`: the part in a rental group of
+ * `rentalSet` (whose rent counts in income), with the groups by name. `inside`: each marked bill
+ * counted inside a marked card's payment, with its card. `ownMonths`: the months a marked bill on a
+ * marked card counted at its own figure because the card had no payment row.
+ */
+export function debtPaid(rows, marked, rentalSet = new Set()) {
+  const by = new Map()
+  let rental = 0
+  const groups = new Set()
+  const inside = new Map(), ownMonths = new Map()
+  if (marked?.size) {
+    for (const r of rows) {
+      const counts = (i) => i.type === 'Expense' && !isTransfer(i) && marked.has(i.templateKey)
+      // a card's payment that month: a row of it that paid something (a refund or a $0 row is none)
+      const cardsPaid = new Set(r.rows.filter((i) => counts(i) && !i.isCredit && cents(i.amount) !== 0).map((i) => i.templateKey))
+      for (const i of r.rows) {
+        if (!counts(i)) continue
+        if (i.onCard && marked.has(i.onCard.key)) {
+          if (cardsPaid.has(i.onCard.key)) { inside.set(i.templateKey, i.onCard.name); continue }
+          const k = `${i.templateKey}|${i.onCard.name}`
+          ownMonths.set(k, [...(ownMonths.get(k) || []), { y: r.y, m: r.m }])
+        }
+        const v = i.isCredit ? -Math.abs(cents(i.amount)) : Math.abs(cents(i.amount))
+        const b = by.get(i.templateKey) || { key: i.templateKey, ...marked.get(i.templateKey), total: 0 }
+        b.total += v
+        by.set(i.templateKey, b)
+        if (rentalSet.has(i.category)) { rental += v; groups.add(i.category) }
+      }
+    }
+  }
+  const bills = [...by.values()].sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+  return { bills, total: bills.reduce((s, b) => s + b.total, 0),
+    rental: { total: rental, groups: [...groups].sort((a, b) => a.localeCompare(b)) },
+    inside: [...inside].map(([key, card]) => ({ name: marked.get(key).name, card })).sort((a, b) => a.name.localeCompare(b.name)),
+    ownMonths: [...ownMonths].map(([k, months]) => ({ name: marked.get(k.split('|')[0]).name, card: k.slice(k.indexOf('|') + 1), months })) }
+}
+
+/**
+ * Share of income (whole %) to debt payments over some months, or null with no income. Never
+ * below 0: refunds on the marked bills above their payments read as no share.
+ */
+export function debtShare(rows, marked) {
+  const t = totals(rows)
+  if (!(t.income > 0)) return null
+  return Math.max(0, Math.round((debtPaid(rows, marked).total * 100) / t.income))
+}
+
 // ---------------------------------------------------------------- year on year
 
 /**
@@ -623,8 +688,30 @@ export function healthRead(L) {
     history: last.map((r) => ({ y: r.y, m: r.m, idx: r.idx, value: r.rentals.size ? netOf(r) : null })),
     verdict: rentalsVerdict(each.map((r) => r.net)) }
 
-  return { window: last, prior, totals: T, priorTotals: P, kept, cushion, fixed, growth, rentals,
-    findings: findings(L, { T, kept, cushion, growth, rentals }) }
+  // debt payments: the bills marked as one, over the same months as the rest
+  // A net refund (more refunded than paid) reads as no payment and no share, and is said apart;
+  // marked bills with no income on record have nothing to be measured against, and say so.
+  const marked = L.debt || new Map()
+  const dp = debtPaid(last, marked, new Set(L.rentalGroups || []))
+  const paid = Math.max(0, dp.total)
+  const debt = { marked: marked.size, total: paid, n: T.n,
+    names: [...marked.values()].map((b) => b.name).sort((a, b) => a.localeCompare(b)),
+    cards: [...marked.values()].filter((b) => b.category === CARD_CATEGORY).map((b) => b.name).sort((a, b) => a.localeCompare(b)),
+    noIncome: marked.size > 0 && T.n > 0 && !(T.income > 0),
+    refund: T.n && dp.total < 0 ? -dp.total / T.n : 0,
+    rental: T.n && dp.rental.total > 0 ? { perMonth: Math.min(dp.rental.total, paid) / T.n, groups: dp.rental.groups } : null,
+    inside: dp.inside, ownMonths: dp.ownMonths,
+    share: marked.size ? debtShare(last, marked) : null,
+    perMonth: T.n ? paid / T.n : null,
+    bills: dp.total > 0 ? dp.bills.map((b) => ({ key: b.key, name: b.name, active: b.active, perMonth: b.total / T.n })) : [],
+    history: marked.size ? rolling(L, (w) => debtShare(w, marked)) : [] }
+  debt.verdict = debtVerdict(debt.share)
+  // each bill in whole dollars, together the whole dollars of the total printed above them
+  const shown = roundToTotal(debt.bills.map((b) => b.perMonth / 100), dollars(debt.perMonth ?? 0))
+  debt.bills.forEach((b, i) => { b.shown = shown[i] })
+
+  return { window: last, prior, totals: T, priorTotals: P, kept, cushion, fixed, growth, rentals, debt,
+    findings: findings(L, { T, kept, cushion, growth, rentals, debt }) }
 }
 
 // ---------------------------------------------------------------- findings
@@ -647,7 +734,7 @@ const money = (d) => fmtSigned(d)
  * Up to three findings, each from a stated rule, priced in dollars a month and
  * a year, largest first. Each says only what the figures show.
  */
-export function findings(L, { T, kept, cushion, growth, rentals }) {
+export function findings(L, { T, kept, cushion, growth, rentals, debt }) {
   const out = []
   // 1. Kept under the on-track yardstick: what keeping 15¢ of each dollar would mean.
   if (kept.cents != null && kept.cents < YARDSTICKS.kept.onTrack && T.n) {
@@ -689,7 +776,20 @@ export function findings(L, { T, kept, cushion, growth, rentals }) {
       text: `Over the last ${r.months === 1 ? 'month' : `${r.months} months`} its bills came to ${money(p.perMonth)} a month more than its rent, ${money(p.perYear)} a year.${r.monthsIn === 0 ? ' No rent came in.' : r.monthsIn < r.months ? ` Rent came in ${r.monthsIn} of the ${r.months} months.` : ''}`,
       rule: 'Shown for a rental whose bills came to more than its rent.' })
   }
-  // 5. The groups whose spending rose most against the 12 months before.
+  // 5. Debt payments above the on-track yardstick: the part above that share of income.
+  if (debt?.share != null && debt.share > YARDSTICKS.debt.onTrack && T.n) {
+    // Every dollar is worked from a figure printed: the payments and the income a month in whole
+    // dollars (as the card prints them), the aim from that income, the month the difference of
+    // the two printed in the sentence, the year twelve of it.
+    const paid = dollars(debt.total / T.n), income = dollars(T.income / T.n)
+    const aim = Math.round((income * YARDSTICKS.debt.onTrack) / 100)
+    const p = priced((paid - aim) * 100)
+    out.push({ key: 'debt', ...p,
+      title: `Debt payments above ${YARDSTICKS.debt.onTrack}% of income on record`,
+      text: `Over the last ${T.n === 1 ? 'month' : `${T.n} months`} payments on the bills marked as debt came to ${money(paid)} a month, ${debt.share}% of the income on record. ${YARDSTICKS.debt.onTrack}% of that income (${money(income)} a month) is ${money(aim)}, ${money(p.perMonth)} a month below the payments, ${money(p.perYear)} a year. Lenders measure against income before tax: if the income on record is take-home pay, their share is lower than this one and the gap smaller.`,
+      rule: `Shown when payments on the bills marked as debt take more than ${YARDSTICKS.debt.onTrack}% of the income on record.` })
+  }
+  // 6. The groups whose spending rose most against the 12 months before.
   for (const l of levers(L).filter((x) => x.delta > 0).slice(0, 2)) {
     // the month is the difference of the two figures printed in the sentence
     const p = priced(l.step * 100)

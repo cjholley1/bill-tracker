@@ -824,7 +824,9 @@ export function DataProvider({ children }) {
     // Back to the bank removes the mark, so the bill's document is exactly as it
     // was before it was marked. No month row is written for a mark: rows are read
     // through it (lib/paidWith.js), and billRowPatch passes none of it on.
-    const toStore = 'paidWith' in changed && !changed.paidWith ? { ...changed, paidWith: deleteField() } : changed
+    // The debt mark likewise: off removes it (lib/debt.js), and Undo puts back what was there.
+    const unmarked = 'debtPayment' in changed && !changed.debtPayment ? { ...changed, debtPayment: deleteField() } : changed
+    const toStore = 'paidWith' in changed && !changed.paidWith ? { ...unmarked, paidWith: deleteField() } : unmarked
     const billOp = (b) => b.update(doc(db, 'templates', t.id), toStore)
     const billBack = (b) => b.update(doc(db, 'templates', t.id), restoreOf(t, Object.keys(changed)))
 
