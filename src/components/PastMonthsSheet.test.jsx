@@ -1,7 +1,7 @@
 // A bill's Past months sheet (components/PastMonthsSheet) and its entry on the
 // bill's sheet: what is listed, what can be typed, and that nothing is handed
 // to the data layer before Save. Made-up household; today is 4 December 2026.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
 const ctx = { current: null }
@@ -14,7 +14,8 @@ const { DraftBack } = await import('./DraftBack.jsx')
 const { PastMonthsSheet } = await import('./PastMonthsSheet.jsx')
 const { TemplateSheet } = await import('../views/Templates.jsx')
 const { _clearDrafts } = await import('../lib/drafts.js')
-const { _clearPastUnsure } = await import('./PastMonthsSheet.jsx')
+const { _clearPastUnsure, SHEET_LONG_WAIT } = await import('./PastMonthsSheet.jsx')
+const { LONG_WAIT_MS } = await import('./useLongWait.js')
 
 const phone = { key: 'phone', name: 'Comet Mobile', category: 'Bill', type: 'Expense', active: true, amount: -61,
   frequency: 'monthly', dueDay: 12, dueLabel: '12th', autopay: true }
@@ -244,6 +245,93 @@ describe('what it says about the bill and the connection', () => {
   })
   it('is closed when there is no bill', () => {
     expect(mount(PastMonthsSheet, { t: null, onClose: vi.fn() }).tree).toBeNull()
+  })
+})
+
+// The waiting line through a wait: as on 3b9abe4 while young; after LONG_WAIT_MS, one line
+// in its place that no longer says Save comes on by itself; gone once confirmed; a later
+// wait starts young again. Typed figures stay throughout; nothing is handed over. The
+// wait is counted while the sheet is closed too (it stays mounted under Bills & Income).
+describe('a wait that goes on', () => {
+  const YOUNG = 'Waiting for the server\'s copy, so a month another phone filled in is never written over. What you type is kept; Save comes on by itself.'
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+  it('young, long, confirmed, young again; one line at a time; what was typed stays', async () => {
+    ctx.current.viewConfirmed = false
+    const { s } = open()
+    choose(s, '2026-09')
+    amountFor(s, 'Sep 2026').props.onChange({ target: { value: '58.20' } })
+    const lines = () => s.all((e) => e.type === 'p' && e.props.role === 'status').map((e) => textOf(e).replace(/\s+/g, ' ').trim())
+    expect(lines()).toEqual([YOUNG])
+    await vi.advanceTimersByTimeAsync(LONG_WAIT_MS - 1)
+    expect(lines()).toEqual([YOUNG])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lines()).toEqual([SHEET_LONG_WAIT])
+    expect(textOf(s.tree)).not.toContain('Save comes on by itself')
+    expect(save(s).props.disabled).toBe(true)
+    expect(amountFor(s, 'Sep 2026').props.value).toBe('58.20')
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(lines()).toEqual([SHEET_LONG_WAIT])
+    ctx.current = { ...ctx.current, viewConfirmed: true }
+    s.rerender()
+    expect(lines()).toEqual([])
+    expect(save(s).props.disabled).toBe(false)
+    expect(amountFor(s, 'Sep 2026').props.value).toBe('58.20')
+    ctx.current = { ...ctx.current, viewConfirmed: false }
+    s.rerender()
+    expect(lines()).toEqual([YOUNG])
+    await vi.advanceTimersByTimeAsync(LONG_WAIT_MS)
+    expect(lines()).toEqual([SHEET_LONG_WAIT])
+    expect(ctx.current.addPastMonths).not.toHaveBeenCalled()
+  })
+  it('the long line says what clears it and what it costs, in these words', () => {
+    expect(SHEET_LONG_WAIT).toBe("Still waiting for the server's copy, so Save is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses the start month, months kept and amounts typed; saved changes stay, even unsent.")
+  })
+  it('a short wait, then another: the timer starts again, so the long line never comes early', async () => {
+    ctx.current.viewConfirmed = false
+    const { s } = open()
+    choose(s, '2026-09')
+    const lines = () => s.all((e) => e.type === 'p' && e.props.role === 'status').map((e) => textOf(e).replace(/\s+/g, ' ').trim())
+    await vi.advanceTimersByTimeAsync(LONG_WAIT_MS - 1000)
+    ctx.current = { ...ctx.current, viewConfirmed: true }
+    s.rerender()
+    ctx.current = { ...ctx.current, viewConfirmed: false }
+    s.rerender()
+    await vi.advanceTimersByTimeAsync(LONG_WAIT_MS - 1)
+    expect(lines()).toEqual([YOUNG])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lines()).toEqual([SHEET_LONG_WAIT])
+  })
+  it('counted while the sheet is closed: opened 30 s into a wait, it shows the long line at once', async () => {
+    ctx.current.viewConfirmed = false
+    const onClose = vi.fn()
+    const s = mount(PastMonthsSheet, { t: null, onClose })
+    expect(s.tree).toBeNull()
+    await vi.advanceTimersByTimeAsync(30_000)
+    s.rerender({ t: phone, onClose })
+    choose(s, '2026-09')
+    expect(s.all((e) => e.type === 'p' && e.props.role === 'status').map((e) => textOf(e))).toEqual([SHEET_LONG_WAIT])
+  })
+  it('no waiting line, young or long, on a sheet that lists no months (next due month not set)', async () => {
+    ctx.current.viewConfirmed = false
+    // Only the waiting lines: the sheet has other status lines of its own.
+    const waitLines = (s) => s.all((e) => e.type === 'p' && e.props.role === 'status' && /^(Waiting|Still waiting)/.test(textOf(e).trim())).map((e) => textOf(e).replace(/\s+/g, ' ').trim())
+    const unlisted = open({ ...water, nextDue: null }).s
+    const listed = open().s
+    choose(listed, '2026-09')
+    expect(textOf(unlisted.tree)).toContain('Set its next due month first')
+    expect(waitLines(unlisted)).toEqual([])
+    expect(waitLines(listed)).toEqual([YOUNG])
+    await vi.advanceTimersByTimeAsync(LONG_WAIT_MS)
+    expect(waitLines(unlisted)).toEqual([])
+    expect(waitLines(listed)).toEqual([SHEET_LONG_WAIT])
+  })
+  it('confirmed all along: no line at any time', async () => {
+    const { s } = open()
+    choose(s, '2026-09')
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(s.all((e) => e.type === 'p' && e.props.role === 'status')).toEqual([])
+    expect(save(s).props.disabled).toBe(false)
   })
 })
 

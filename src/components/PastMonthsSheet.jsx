@@ -11,6 +11,13 @@ import { Sheet, SheetFooter, Field, Btn, inputCls } from './ui'
 import { DraftBack } from './DraftBack'
 import { SheetUndo } from './MissedSheet'
 import { pastAskedOf, pastWroteOf, notePastSave, _clearPastAsked } from '../lib/pastAsked'
+import { useLongWait } from './useLongWait'
+
+// The waiting line once the wait has gone on (useLongWait): that it can end by itself
+// with signal, and, only if Save is still off a minute after signal is back, what
+// clears it and what that costs on this sheet. In place of the line that says Save
+// comes on by itself, never beside it.
+export const SHEET_LONG_WAIT = "Still waiting for the server's copy, so Save is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses the start month, months kept and amounts typed; saved changes stay, even unsent."
 
 const PROBLEM = {
   blank: 'Type an amount, or leave this one out.',
@@ -141,6 +148,10 @@ export function PastMonthsSheet({ t, onClose }) {
   const offMonths = useMemo(() => (t ? pastOffMonths(t, start, today, rows) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [t, form.start, today, rows])
+  // This sheet stays mounted while closed (under Bills & Income, Templates.jsx), so the wait is
+  // counted from when it began there, open or not: opened 30 s into a wait, the sheet shows the
+  // long line at once. Before the return below, so the hooks keep their order.
+  const longWait = useLongWait(!viewConfirmed)
   if (!open) return null
 
   const offer = pastMonthsOffer(t)
@@ -395,11 +406,14 @@ export function PastMonthsSheet({ t, onClose }) {
           </p>
         )}
         {undoAction && undoAction.at >= openedAt && <SheetUndo action={undoAction} retireUndo={retireUndo} />}
-        {listed && waiting && (
+        {listed && waiting && !longWait && (
           <p role="status" className="mb-2 text-pretty text-xs font-bold text-amber-200">
             Waiting for the server&apos;s copy, so a month another phone filled in is never written over.
             What you type is kept; Save comes on by itself.
           </p>
+        )}
+        {listed && longWait && (
+          <p role="status" className="mb-2 text-pretty text-xs font-bold text-amber-200">{SHEET_LONG_WAIT}</p>
         )}
         <div className="flex gap-3">
           <Btn tone="dark" className="flex-1" onClick={close}>{['saved', 'unsure'].includes(outcome?.status) ? 'Done' : 'Cancel'}</Btn>

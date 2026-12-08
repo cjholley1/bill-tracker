@@ -6,6 +6,7 @@ import { Sheet, SheetFooter, Btn } from '../components/ui'
 import { SheetUndo } from '../components/MissedSheet'
 import { valueOf, cellTotal, moneyExact } from '../lib/matrixCells'
 import { skippedDue, movesNextDue } from '../lib/payAhead'
+import { useLongWait } from '../components/useLongWait'
 
 // One Matrix cell opened up: the bill's full name, the month, every row it holds
 // with its own tick, and, for a month nobody has opened yet, paying it ahead.
@@ -90,6 +91,10 @@ export function cardLines(row, picked) {
 }
 
 // Why a payment that moves the next due date waits.
+// The held line once the wait has gone on (useLongWait), in its place: that it can end
+// by itself with signal, and, only if paying ahead is still off a minute after signal is
+// back, what clears it and what that costs here.
+export const HELD_LONG_LINE = "Waiting for the server's copy, so paying ahead is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses these ticks; saved changes stay, even unsent."
 export const HELD_LINE = "Paying this bill ahead moves its next due date, so it waits for signal: the date is only moved from the server's copy of your bills."
 
 // The row's kind. Money back on a bill; a credit on income (it went back out) is
@@ -114,6 +119,8 @@ export function PanelBody({ row, m, year, onTick, onPayAhead, footer = null, sto
   const t = cell.ahead[0]?.t ?? row.cells[offer[0]]?.ahead[0]?.t
   const onCard = offer.length > 0 && (picked.length ? picked : offer).every((k) => row.cells[k].ahead[0]?.bill.onCard)
   const held = !confirmed && !!t && movesNextDue(t, picked.map((k) => ({ y: year, m: k })))
+  // The panel mounts when it opens, so the wait is counted from then (useLongWait).
+  const longWait = useLongWait(!confirmed)
   const skipped = t ? skipLine(skippedDue(t, picked.map((k) => ({ y: year, m: k })), stored, today), year, offer) : null
   const pay = async () => {
     if (state === 'busy' || !picked.length || held) return
@@ -180,7 +187,7 @@ export function PanelBody({ row, m, year, onTick, onPayAhead, footer = null, sto
           <>
             {skipped && <p className="mb-2 text-sm text-amber-300">{skipped}</p>}
             {cardLines(row, picked).map((line) => <p key={line} className="mb-2 text-sm text-violet-300">{line}</p>)}
-            {held && <p className="mb-2 text-sm text-amber-300">{HELD_LINE}</p>}
+            {held && <p className="mb-2 text-sm text-amber-300">{longWait ? HELD_LONG_LINE : HELD_LINE}</p>}
             {state === 'error' && <p className="mb-2 text-sm text-red-400">Not saved. Nothing was written; try again.</p>}
             <Btn className="mb-2 w-full" disabled={!picked.length || state === 'busy' || held} onClick={pay}>
               {payLabel(picked.length, pickedTotal, row.type, onCard)}

@@ -11,7 +11,8 @@ vi.mock('../lib/dates', async (orig) => ({ ...(await orig()), todayParts: () => 
 
 const { mount, textOf } = await import('../testing/mountForm.js')
 const { Matrix, matrixRows } = await import('./Matrix.jsx')
-const { MatrixPanel, PanelBody, aheadMonths, cardLines, skipLine, HELD_LINE } = await import('./MatrixPanel.jsx')
+const { MatrixPanel, PanelBody, aheadMonths, cardLines, skipLine, HELD_LINE, HELD_LONG_LINE } = await import('./MatrixPanel.jsx')
+const { LONG_WAIT_MS } = await import('../components/useLongWait.js')
 const { SheetUndo } = await import('../components/MissedSheet')
 const { SheetFooter } = await import('../components/ui')
 const { skippedDue } = await import('../lib/payAhead.js')
@@ -546,6 +547,50 @@ describe("paying ahead without the server's copy", () => {
     expect(textOf(p.tree)).toContain(HELD_LINE)
     await pay.props.onClick()
     expect(onPayAhead).not.toHaveBeenCalled()
+  })
+  it('a wait that goes on: the held line, then after LONG_WAIT_MS one line in its place; confirmed: none and Pay comes on; a later wait starts young', async () => {
+    vi.useFakeTimers()
+    try {
+      const props = { row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn(), confirmed: false }
+      const p = mount(PanelBody, props)
+      const held = () => p.all((e) => e.type === 'p' && [HELD_LINE, HELD_LONG_LINE].includes(textOf(e))).map(textOf)
+      expect(held()).toEqual([HELD_LINE])
+      await vi.advanceTimersByTimeAsync(LONG_WAIT_MS - 1)
+      expect(held()).toEqual([HELD_LINE])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(held()).toEqual([HELD_LONG_LINE])
+      expect(p.button('Pay 1 month ahead · $300').props.disabled).toBe(true)
+      p.rerender({ ...props, confirmed: true })
+      expect(held()).toEqual([])
+      expect(p.button('Pay 1 month ahead · $300').props.disabled).toBe(false)
+      p.rerender({ ...props, confirmed: false })
+      expect(held()).toEqual([HELD_LINE])
+      await vi.advanceTimersByTimeAsync(LONG_WAIT_MS)
+      expect(held()).toEqual([HELD_LONG_LINE])
+      // Nothing ticked: nothing held, so no line, long wait or not.
+      p.all((e) => e.props?.role === 'checkbox')[0].props.onClick()
+      expect(held()).toEqual([])
+    } finally { vi.useRealTimers() }
+  })
+  it('the panel counts from when it opens, and a short wait then another starts the count again', async () => {
+    vi.useFakeTimers()
+    try {
+      await vi.advanceTimersByTimeAsync(60_000)
+      const props = { row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn(), confirmed: false }
+      const p = mount(PanelBody, props)
+      const held = () => p.all((e) => e.type === 'p' && [HELD_LINE, HELD_LONG_LINE].includes(textOf(e))).map(textOf)
+      expect(held()).toEqual([HELD_LINE])
+      await vi.advanceTimersByTimeAsync(LONG_WAIT_MS - 1000)
+      p.rerender({ ...props, confirmed: true })
+      p.rerender({ ...props, confirmed: false })
+      await vi.advanceTimersByTimeAsync(LONG_WAIT_MS - 1)
+      expect(held()).toEqual([HELD_LINE])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(held()).toEqual([HELD_LONG_LINE])
+    } finally { vi.useRealTimers() }
+  })
+  it('the long held line, in these words', () => {
+    expect(HELD_LONG_LINE).toBe("Waiting for the server's copy, so paying ahead is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses these ticks; saved changes stay, even unsent.")
   })
   it('with nothing ticked there is nothing to hold, and no line', () => {
     const p = mount(PanelBody, { row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn(), confirmed: false })
