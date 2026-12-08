@@ -1,5 +1,7 @@
 import { takeDraft, useKeepDraft } from '../lib/drafts'
 import { DraftBack } from '../components/DraftBack'
+import { PastMonthsSheet } from '../components/PastMonthsSheet'
+import { pastMonthsOffer, pastNotOfferedText } from '../lib/pastMonths'
 import { useMemo, useState } from 'react'
 import { useData } from '../lib/DataContext'
 import { ordinalDay, MONTHS, MONTHS_FULL, addMonths } from '../lib/dates'
@@ -52,6 +54,8 @@ export function Templates({ editKey, onClearEditKey }) {
   const [editing, setEditing] = useState(null)
   const [adding, setAdding] = useState(false)
   const [showDormant, setShowDormant] = useState(false)
+  // The bill whose Past months sheet is open (by key, so it reads the bill as saved).
+  const [pastKey, setPastKey] = useState(null)
 
   const external = useMemo(
     () => (editKey ? templates.find((t) => t.key === editKey) : null), [editKey, templates])
@@ -120,7 +124,9 @@ export function Templates({ editKey, onClearEditKey }) {
         </div>
       )}
 
-      <TemplateSheet t={external || editing} onClose={() => { setEditing(null); onClearEditKey?.() }} />
+      <TemplateSheet t={external || editing} onClose={() => { setEditing(null); onClearEditKey?.() }}
+        onPastMonths={(t) => { setEditing(null); onClearEditKey?.(); setPastKey(t.key) }} />
+      <PastMonthsSheet t={pastKey ? templates.find((t) => t.key === pastKey) || null : null} onClose={() => setPastKey(null)} />
       <TemplateSheet isNew open={adding} onClose={() => setAdding(false)} />
     </div>
   )
@@ -204,7 +210,7 @@ function Row({ t, pw, today, onOpen }) {
   )
 }
 
-export function TemplateSheet({ t, isNew = false, open, onClose }) {
+export function TemplateSheet({ t, isNew = false, open, onClose, onPastMonths }) {
   const { saveTemplate, addTemplate, templates, instances } = useData()
   const today = useToday()
   const isOpen = isNew ? open : !!t
@@ -279,6 +285,9 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
   // itself; a problem said on screen is not one.
   const changed = formChanged(seedForm, form, ['blankName', 'keylessName', 'categoryProblem', 'blankAmount'])
   const freq = form.frequency
+  // Why Past months is not offered for this kind of bill (a new one: as the form reads).
+  const pastNot = isNew ? pastNotOfferedText({ type: form.type, frequency: freq })
+    : onPastMonths && pastMonthsOffer(t) === 'no' ? pastNotOfferedText(t) : null
   const needsAnchor = freq === 'biweekly'
   const needsNextDue = isIntervalFreq(freq) || freq === 'manual'
   const needsTwoDays = freq === 'semimonthly'
@@ -599,6 +608,27 @@ export function TemplateSheet({ t, isNew = false, open, onClose }) {
           </div>
         </div>
       )}
+
+      {/* Past months (lib/pastMonths) fills rows from the bill as saved, so it
+          waits while this sheet holds a change. A new bill gets it once created.
+          A kind it is not offered for says so, and why. */}
+      {pastNot && <p className="mb-4 text-pretty text-xs text-slate-400">{pastNot}</p>}
+      {!isBalance && (isNew ? !pastNot && (
+        <p className="mb-4 text-pretty text-xs text-slate-500">
+          Past months: once it is created, open it again to fill in the months before today.
+        </p>
+      ) : onPastMonths && pastMonthsOffer(t) !== 'no' && (
+        <div className="mb-4">
+          <Btn tone="dark" className="flex w-full min-h-11 items-center justify-between" disabled={changed}
+            onClick={() => { finish(); onPastMonths(t) }}>
+            <span>Past months</span><span aria-hidden="true">›</span>
+          </Btn>
+          <p className="mt-1 text-pretty text-xs text-slate-500">
+            {changed ? 'Save or cancel your changes first: past months are filled in from the bill as saved.'
+              : `Fill in the months before the app had it, as ${t.type === 'Income' ? 'received' : 'paid'}.`}
+          </p>
+        </div>
+      ))}
 
       {!form.active && !isNew && (
         <p className="mb-4 text-xs text-amber-300">

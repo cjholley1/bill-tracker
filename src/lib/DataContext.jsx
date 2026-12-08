@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth'
-import { collection, doc, onSnapshot, writeBatch, deleteField, getDocs, query, where } from 'firebase/firestore'
+import { collection, doc, onSnapshot, writeBatch, deleteField, getDocs, query, where, runTransaction } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import { todayParts, addMonths, MONTHS_FULL } from './dates'
 import { occurrencesIn, withReadDays, advanceNextDue, instanceId, adhocInstanceId, newAdhocStamp, isIntervalFreq } from './frequency'
@@ -18,6 +18,8 @@ import { payAheadPlan } from './payAhead'
 import { newRow, planMonthWrites, fillPartialRows, overlayRows, plannedIds, fillKey, opsToSend, rowIdFields, isPartialRow, viewConfirmed, VIEW_FOR } from './materialize'
 import { planBillRows, billChangeRemovesRows, rowsFromRecord, pendingBillRows } from './billRows'
 import { planNewProperty, undoOfAddBlocked } from './properties'
+import { stillFree, pastSaidMonths, asAsked, monthLabel, removeText, removeUndoText, undoSaveText } from './pastMonths'
+import { notePastWrote } from './pastAsked'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -93,6 +95,22 @@ const notSaved = (what, byServer) => (byServer
   : `Not saved: ${what}. It went wrong on this phone before it was sent, so nothing was changed.`)
 
 const undoLabel = (label) => `Undo of "${label}"`
+
+// Past months asked for from a view the server has not confirmed (see
+// addPastMonths in the provider; the sheet does not offer Save then).
+// What a Past months save that did not write everything says, when the sheet
+// may be gone by the time it answers (the sheet says the same in its own words).
+const pastOffline = (name) => `Not saved: past months of ${name}. There is no connection to the server, and a past month is written only while the server can check that no other phone filled it in first, so it is not kept to send later. Nothing was changed; try again with signal.`
+const pastLeft = (name, n, left, same = []) => `Past months of ${name}: ${n ? `${n} added` : same.length ? 'saved as asked' : 'nothing added'}.`
+  + (same.length ? ` ${pastSaidMonths(same)} ${same.length === 1 ? 'holds' : 'hold'} exactly what you asked for, with no Undo, as this phone cannot tell it wrote ${same.length === 1 ? 'it' : 'them'}: until the app is closed, Past months of the bill has Remove beside ${same.length === 1 ? 'it' : 'each'}.` : '')
+  + (left.length ? ` Left as ${left.length === 1 ? 'it was' : 'they were'}: ${pastSaidMonths(left)}, filled in on another phone first.` : '')
+// A Save sent to the server whose answer never came back: it may or may not have been applied.
+const pastUnsure = (name) => `Past months of ${name}: not sure they were saved. The connection was lost after Save was sent, so this phone cannot tell whether the server took it. Open Past months of the bill once you have signal: its months show what is there, with Remove beside an entry just as you asked for it until the app is closed.`
+
+// Firestore's codes for a server it could not reach in time.
+const NO_SERVER = new Set(['unavailable', 'deadline-exceeded'])
+
+const pastHeld = (name) => `Not saved: past months of ${name}. They wait for the server's copy of your entries, so a month another phone filled in is never written over, and this phone does not have it yet. Nothing was changed; try again with signal.`
 
 // Paying ahead a bill whose ticks move its next due date, asked from a view the
 // server has not confirmed (see payAhead in the provider).
@@ -763,6 +781,211 @@ export function DataProvider({ children }) {
     return id
   }, [send, offer, retireUndo])
 
+  // The Undo of a Past months Save that wrote `written` ([{ id, data }]) of bill `t`. One
+  // transaction, like the Save: each row is read on the server and deleted only if it still reads
+  // exactly as the Save wrote it (asAsked) when the server applies it; a row changed since is left,
+  // one already gone is no error. Not queued: with no connection nothing is sent and nothing kept.
+  // A part undone, a row left, no connection or a lost answer is said in the app's notice
+  // (lib/pastMonths undoSaveText), which never sends the person to this Undo: when it did not go
+  // through, the rows are noted (lib/pastAsked notePastWrote) so Past months of the bill offers
+  // Remove beside each that still reads as written.
+  const undoPastSave = useCallback(async (t, written) => {
+    const made = session.current
+    let sent = false, out
+    setInFlight((n) => n + 1)
+    try {
+      out = await runTransaction(db, async (tx) => {
+        const there = await Promise.all(written.map(({ id }) => tx.get(doc(db, 'instances', id))))
+        const res = { status: 'done', removed: [], left: [], gone: [], sent }
+        written.forEach((w, i) => {
+          if (!there[i].exists()) res.gone.push(w)
+          else if (asAsked(there[i].data(), w.data)) { tx.delete(doc(db, 'instances', w.id)); res.removed.push(w) }
+          else res.left.push({ ...w, now: there[i].data() })
+        })
+        if (res.removed.length) sent = true
+        return res
+      })
+    } catch (e) {
+      console.error(`undo of past months of ${t.name}`, e)
+      if (made !== session.current) return
+      const unreached = NO_SERVER.has(e?.code)
+      out = { status: unreached && sent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed' }
+      if (unreached) notePastWrote(t.key, written)
+    } finally {
+      if (made === session.current) setInFlight((n) => n - 1)
+    }
+    if (made !== session.current) return
+    const words = undoSaveText(out, t.name, written, t.type === 'Income')
+    if (words) notify(words)
+  }, [notify])
+
+  // A bill's past months (lib/pastMonths), saved from its Past months sheet:
+  // the rows pastRowsToWrite made, each written whole at its own id, and an
+  // Undo that takes out the ids written while they still read as written (undoPastSave). No bill field is written: the
+  // rows are on the schedule's own months, so its next due month stays right.
+  // A row on the server is never replaced, whatever the timing:
+  //  - Only from the server's confirmed copy (synced). A row this phone can see
+  //    by then, by id or by month, is left out (stillFree).
+  //  - The rest go through one transaction: each id is read on the server and
+  //    written only if it is still missing there, all in one change the server
+  //    applies whole. Another phone's row that arrived meanwhile is left as it
+  //    is. A transaction is not queued: with no connection it fails and
+  //    nothing is written, so the sheet keeps what was typed.
+  // It is counted in flight while it runs, as every change is (the unsent
+  // note), and its Undo is offered once the server has taken it. A second save
+  // of the same bill while one runs writes nothing, and a new try takes down
+  // the last try's Not saved notice for the bill. What went wrong, or which
+  // months were left, is told in a notice unless shown() says the sheet that
+  // saved is still open to say it itself. Answers
+  //   { status: 'saved', written, same, left }   ids written; ids already holding exactly the
+  //       row asked for (asAsked: this Save's own when the server's answer to it was lost and the
+  //       SDK ran it again, or another phone's just the same), with no Undo as this phone cannot
+  //       know who wrote them; ids left as they were (another row there)
+  //   { status: 'unsure' }   the connection was lost after the write was sent: it may have been
+  //       applied, and nothing says it was not
+  //   { status: 'held' | 'busy' | 'offline' | 'refused' | 'failed' }   nothing written
+  // (PastMonthsSheet outcomeText says each in words).
+  const pastBusy = useRef(new Set())
+  const addPastMonths = useCallback(async (t, planned, shown = () => false) => {
+    if (!synced) { notify(pastHeld(t.name)); return { status: 'held', written: [], same: [], left: [] } }
+    if (pastBusy.current.has(t.key)) return { status: 'busy', written: [], same: [], left: [] }
+    const failedBefore = `Not saved: past months of ${t.name}.`
+    setNotice((cur) => (cur?.text?.startsWith(failedBefore) ? null : cur))
+    const rows = stillFree(planned, latest.current.stored)
+    const seen = planned.filter((p) => !rows.includes(p))
+    const seenSame = seen.filter((p) => asAsked(latest.current.byId.get(p.id), p.data))
+    const seenLeft = seen.filter((p) => !seenSame.includes(p))
+    // Nothing to send: the rows are on this phone already, and the sheet that asked lists them.
+    if (!rows.length) {
+      return { status: 'saved', written: [], same: seenSame.map((p) => p.id), left: seenLeft.map((p) => p.id) }
+    }
+    const made = session.current
+    pastBusy.current.add(t.key)
+    setInFlight((n) => n + 1)
+    let written, same
+    // Whether a try got as far as sending its writes. The SDK runs the function again when a
+    // commit's answer is lost, so a later try can find the first one's rows there (asAsked), or
+    // the whole call can end in "unavailable" after a commit the server applied.
+    let sent = false
+    try {
+      ({ written, same } = await runTransaction(db, async (tx) => {
+        const there = await Promise.all(rows.map(({ id }) => tx.get(doc(db, 'instances', id))))
+        const free = rows.filter((_, i) => !there[i].exists())
+        for (const { id, data } of free) tx.set(doc(db, 'instances', id), data)
+        if (free.length) sent = true
+        return { written: free, same: rows.filter((r, i) => there[i].exists() && asAsked(there[i].data(), r.data)) }
+      }))
+    } catch (e) {
+      console.error(`not saved: past months of ${t.name}`, e)
+      if (made !== session.current) return { status: 'refused', written: [], same: [], left: [] }
+      // No connection (the SDK gives up on reaching the server), the server
+      // turning it down, or something on this phone before it was sent. With no
+      // connection after a try was sent, nobody knows whether the server applied it.
+      const unreached = NO_SERVER.has(e?.code)
+      const status = unreached && sent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed'
+      if (!shown()) notify(status === 'unsure' ? pastUnsure(t.name) : status === 'offline' ? pastOffline(t.name) : notSaved(`past months of ${t.name}`, status === 'refused'))
+      return { status, written: [], same: [], left: [] }
+    } finally {
+      pastBusy.current.delete(t.key)
+      if (made === session.current) setInFlight((n) => n - 1)
+    }
+    if (made !== session.current) return { status: 'saved', written: [], same: [], left: [] }
+    same = [...seenSame, ...same]
+    const left = [...seenLeft, ...rows.filter((r) => !written.includes(r) && !same.includes(r))]
+    if (written.length) {
+      const n = written.length
+      const label = `Added ${n} past ${n === 1 ? 'entry' : 'entries'}: ${t.name}`
+      const token = takeToken()
+      offer(label, () => undoPastSave(t, written), token)
+    }
+    if ((left.length || same.length) && !shown()) notify(pastLeft(t.name, written.length, left, same))
+    return { status: 'saved', written: written.map((r) => r.id), same: same.map((r) => r.id), left: left.map((r) => r.id) }
+  }, [synced, notify, offer, undoPastSave])
+
+  // Remove on a Past months line: the entry `id` of bill `t`, which a Save asked to read `data`.
+  // One transaction, like the Save: the row is read on the server and deleted only if it still
+  // reads exactly as asked (asAsked), at the moment the server applies it. A row changed since, or
+  // gone, is left as it is and the answer says what is there. A transaction is not queued: with no
+  // connection it fails, nothing is kept to send, and Remove works again with signal. Its Undo puts
+  // back exactly the row the server held, by the same rule the other way: only while the server has
+  // no row at that id and this phone sees no other entry of the bill in that month. Answers
+  //   { status: 'removed' }                       taken off; Undo offered
+  //   { status: 'gone' | 'changed', sent, now }   not there, or not as asked (`now`: the server's row)
+  //   { status: 'unsure' }                        the delete was sent and its answer lost
+  //   { status: 'busy' | 'offline' | 'refused' | 'failed' }   nothing deleted
+  // `sent`: an earlier try of this call staged its delete and the SDK ran the function again (the
+  // commit turned down as the row changed meanwhile, or its answer lost), so the row's state may be
+  // that try's doing; the words then claim neither (lib/pastMonths removeText). When the sheet that asked
+  // is gone (shown() false), a notice says what happened instead (lib/pastMonths removeText).
+  const removeBusy = useRef(new Set())
+  const removePastEntry = useCallback(async (t, id, data, shown = () => false) => {
+    if (removeBusy.current.has(id)) return { status: 'busy' }
+    const label = monthLabel(data.year, data.month)
+    const made = session.current
+    const ref = doc(db, 'instances', id)
+    removeBusy.current.add(id)
+    setInFlight((n) => n + 1)
+    let sent = false, out
+    try {
+      out = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref)
+        if (!snap.exists()) return { status: 'gone', sent }
+        const row = snap.data()
+        if (!asAsked(row, data)) return { status: 'changed', sent, now: row }
+        tx.delete(ref)
+        sent = true
+        return { status: 'removed', row }
+      })
+    } catch (e) {
+      console.error(`not removed: past month ${label} of ${t.name}`, e)
+      if (made !== session.current) return { status: 'refused' }
+      const unreached = NO_SERVER.has(e?.code)
+      out = { status: unreached && sent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed' }
+    } finally {
+      removeBusy.current.delete(id)
+      if (made === session.current) setInFlight((n) => n - 1)
+    }
+    if (made !== session.current) return { status: 'refused' }
+    if (out.status === 'removed') {
+      const { row } = out
+      const undoLabelText = `Removed: ${t.name}, ${label}`
+      offer(undoLabelText, async () => {
+        // Another entry of the bill in that month on this phone: not put back beside it.
+        const other = latest.current.stored.some((r) => r.id !== id && r.templateKey === row.templateKey && r.year === row.year && r.month === row.month)
+        const said = (o) => { const w = removeUndoText(o, t.name, label, row); if (w) notify(w) }
+        if (other) return said({ status: 'occupied' })
+        let undoSent = false, back
+        setInFlight((n) => n + 1)
+        try {
+          back = await runTransaction(db, async (tx) => {
+            const snap = await tx.get(ref)
+            if (snap.exists()) return asAsked(snap.data(), row) ? 'back' : 'occupied'
+            tx.set(ref, row)
+            undoSent = true
+            return 'back'
+          })
+        } catch (e) {
+          console.error(`undo of remove: past month ${label} of ${t.name}`, e)
+          if (made !== session.current) return
+          const unreached = NO_SERVER.has(e?.code)
+          const status = unreached && undoSent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed'
+          said({ status })
+          return
+        } finally {
+          if (made === session.current) setInFlight((n) => n - 1)
+        }
+        if (back === 'occupied') said({ status: 'occupied' })
+      }, takeToken())
+      return { status: 'removed' }
+    }
+    const answer = { status: out.status, sent: !!out.sent, now: out.now || null }
+    if (!shown()) { const w = removeText({ ...answer, now: null }, label); if (w) notify(`Past months of ${t.name}: ${w}`) }
+    return answer
+  }, [notify, offer])
+
+  // Whether entry `id` is stored on this phone exactly as `data` asked (lib/pastMonths asAsked).
+  const pastAsAsked = useCallback((id, data) => asAsked(latest.current.byId.get(id), data), [])
+
   // The rows as lib/balances and lib/oneOff hand them over, through send(): the
   // write is not waited for, and a row only shown is written where it shows
   // (rowOp). They are given the rows as shown.
@@ -1115,14 +1338,14 @@ export function DataProvider({ children }) {
     setDormant, saveProperty, addProperty, markPropertySold, savePlan, savePlanUndoable, savePrefs, deleteInstance, signOut,
     addMission, saveMission, deleteMission, effectiveAmount, contributionKeys,
     undoAction, clearUndo, unsent, planned, viewConfirmed: synced,
-    saveBalances, payAhead,
+    saveBalances, payAhead, addPastMonths, pastAsAsked, removePastEntry,
   }), [effectiveAmount, contributionKeys, user, ready, error, templates, instances, offSchedule, properties, missions, plan, prefs, categorySignature,
     notice, dismissNotice, retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     addOneOff,
     setDormant, saveProperty, addProperty, markPropertySold, savePlan, savePlanUndoable, savePrefs, deleteInstance, templateFor, needsReview, addMission, saveMission, deleteMission,
     undoAction, clearUndo, unsent, planned, synced,
-    saveBalances, payAhead])
+    saveBalances, payAhead, addPastMonths, pastAsAsked, removePastEntry])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
