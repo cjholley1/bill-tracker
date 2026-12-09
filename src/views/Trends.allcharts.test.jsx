@@ -531,6 +531,25 @@ describe('All charts, category chart: 36 px right of the bars wherever every fig
     expect(catRightFor([1700], undefined)).toBe(catRight([1700]))
     expect(catRightFor([], 364)).toBe(36)
   })
+  it('every category at $0 or below zero (refunds at least as large as the spending): 36 px, however long the figures', () => {
+    // a figure of a bar below zero is drawn inside the plot, left of its end, so none needs room past it,
+    // even a long one on a bar that ends just short of $0, at the plot's right edge (-$15,555 beside -$21,480,000)
+    for (const S of [366, 314]) {
+      for (const rows of [[0], [0, 0, 0], [-5], [-1500, -20], [-1234567, 0], [0, -12000000], [-21480000, -15555, 0], [-21480000, -15555]]) {
+        expect(catRightFor(rows, S)).toBe(36)
+      }
+    }
+    // a $0 category sits at the top of a scale that ends at $0: its "$0" ends inside the chart with 36 px
+    for (const S of [366, 314]) {
+      for (const rows of [[-1234567, 0], [0, -12000000], [-21480000, -15555, 0]]) {
+        const zero = ends(rows, S, 36)
+        expect(zero).toHaveLength(1)
+        expect(zero[0]).toBeLessThanOrEqual(S)
+      }
+    }
+    // the room for the widest figure past the plot's very end would be wider: it is not kept here
+    expect(catRight([-1234567, 0])).toBeGreaterThan(36)
+  })
   it('figures that fit in 36 px keep 36 (as at f611144), on a phone 412 or 360 wide', () => {
     for (const S of [366, 314]) {
       const rows = [1650, 930, 412, 0]

@@ -305,3 +305,37 @@ describe('round 3: what the re-read at d433e28 asked to see', () => {
     expect(f.text).toContain('36% of that income ($4,999 a month) is $1,800, $650 a month below the payments, $7,800 a year.')
   })
 })
+
+describe('what the card says about this household, in order and in number', () => {
+  const onVisa = { onCard: { key: 'visa', name: 'Orchard Visa' } }
+  const factsOf = (c) => text((c.match(/<p[^>]*data-facts[^>]*>[\s\S]*?<\/p>/) || [''])[0])
+  it('two rental groups: "groups", named in order of name', () => {
+    const templates = [...mark(BASE, 'mortgage'), tpl('harbor-loan', 'Harbor Flat Mortgage', { category: 'Harbor Flat', debtPayment: true }),
+      tpl('elm-loan', 'Elm Cottage Mortgage', { category: 'Elm Cottage', debtPayment: true })]
+    const rows = household({ extra: (y, m) => [
+      { id: `harbor-loan_${y}-${m}`, templateKey: 'harbor-loan', name: 'harbor-loan', category: 'Harbor Flat', type: 'Expense', year: y, month: m, amount: -900, paid: true },
+      { id: `elm-loan_${y}-${m}`, templateKey: 'elm-loan', name: 'elm-loan', category: 'Elm Cottage', type: 'Expense', year: y, month: m, amount: -500, paid: true }] })
+    const L = buildLedger({ instances: rows, templates, rentalGroups: ['Harbor Flat', 'Elm Cottage'], today: TODAY })
+    const c = card(renderToStaticMarkup(<Health L={L} />))
+    expect(shownOf(c)).toContain('Of it, $1,400 a month is in the rental groups Elm Cottage and Harbor Flat, whose rent is in that income.')
+  })
+  it('two bills inside one marked card: "are" and "they", named in order of name', () => {
+    const templates = [...mark(BASE, 'visa', 'truck'), tpl('appliance', 'Appliance Plan', { debtPayment: true })]
+    const rows = household({ extra: (y, m) => [{ id: `appliance_${y}-${m}`, templateKey: 'appliance', name: 'appliance', category: 'Bill', type: 'Expense', year: y, month: m, amount: -75, paid: true, ...onVisa }] })
+      .map((r) => (r.templateKey === 'truck' ? { ...r, ...onVisa } : r))
+    expect(factsOf(draw(rows, templates).c)).toBe('Orchard Visa counts at its whole payment, new spending on it included. ' +
+      'Appliance Plan and Truck Loan are paid with Orchard Visa, which is marked too: they count inside its payment.')
+  })
+  it('a card with no payment in two months: "those months"; and the whole-payment sentence comes first', () => {
+    const rows = household().filter((r) => !(r.templateKey === 'visa' && r.year === 2026 && (r.month === 6 || r.month === 7)))
+      .map((r) => (r.templateKey === 'truck' ? { ...r, ...onVisa } : r))
+    expect(factsOf(draw(rows, mark(BASE, 'visa', 'truck')).c)).toBe('Orchard Visa counts at its whole payment, new spending on it included. ' +
+      'Truck Loan is paid with Orchard Visa, which is marked too: it counts inside its payment. ' +
+      'Orchard Visa has no payment in June 2026 and July 2026, so Truck Loan counts at its own figure those months.')
+  })
+  it('two marked cards are named in order of name, whatever order the bills are kept in', () => {
+    const templates = mark([...BASE, tpl('apex', 'Apex Card', { category: 'Credit Card' })], 'visa', 'apex')
+    const rows = household({ extra: (y, m) => [{ id: `apex_${y}-${m}`, templateKey: 'apex', name: 'apex', category: 'Credit Card', type: 'Expense', year: y, month: m, amount: -90, paid: true }] })
+    expect(factsOf(draw(rows, templates).c)).toBe('Apex Card and Orchard Visa count at their whole payments, new spending on them included.')
+  })
+})

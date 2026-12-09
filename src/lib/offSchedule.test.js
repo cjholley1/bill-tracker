@@ -214,6 +214,15 @@ describe('the stored next due month still owed (earlier than the row, nothing pa
     const r = withSchedule([row(soon, 2027, 3)], [soon]).aside[0]
     expect(offScheduleText(r, soon, today)).toContain('Its next due month on record, January 2027, is not marked paid yet.')
   })
+  it('an owed month that is this month is not paid yet; it has passed only once the month is over', () => {
+    const thisMonth = { ...stale, nextDue: { year: 2026, month: 12 } }
+    const r = withSchedule([row(thisMonth, 2027, 1)], [thisMonth]).aside[0]
+    expect(r.offSchedule.due).toEqual({ year: 2026, month: 12 })
+    const text = offScheduleText(r, thisMonth, today)
+    expect(text).toContain('Its next due month on record, December 2026, is not marked paid yet.')
+    expect(text).not.toContain('has passed')
+    expect(offScheduleText(r, thisMonth, { y: 2027, m: 1, day: 2 })).toContain('Its next due month on record, December 2026, has passed with nothing marked paid.')
+  })
   it('a kept row names it too, and says it is counted', () => {
     const r = withSchedule([row(stale, 2026, 12, { notes: 'asked for a refund' })], [stale]).rows[0]
     expect(offScheduleText(r, stale, today)).toBe('Harbor Storage is due once a year. December 2026 is not on its schedule. Its next due month on record, November 2026, has passed with nothing marked paid. ' +

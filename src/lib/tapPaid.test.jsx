@@ -137,6 +137,29 @@ describe('Month: a tap that opened the sheet holds nothing in place', () => {
     // row still held where it was tapped would be drawn there, ticked.
     expect(s.all((e) => e.type === BillCard && e.props.inst.id === water12.id)).toEqual([])
   })
+  it("with Month's own tap: the circle opens the sheet, and once paid there the row leaves Needs you at once; a plain row stays put a moment", () => {
+    const month = mount(Month, { ym: { y: 2026, m: 12 }, setYm: vi.fn(), onEditTemplate: vi.fn(), onNeedsReview: vi.fn() })
+    const tap = month.all((e) => e.type === MonthTriage)[0].props.setPaid
+    const list = rows.filter((r) => r.year === 2026 && r.month === 12)
+    const props = (l) => ({ list: l, y: 2026, m: 12, today: TODAY, isCurrent: true, rel: 0, setPaid: tap, onOpen: vi.fn(), contributionKeys: new Set() })
+    const s = mount(MonthTriage, props(list))
+    const drawn = (id) => s.all((e) => e.type === BillCard && e.props.inst.id === id).length > 0
+    const circle = (id) => s.all((e) => e.type === BillCard && e.props.inst.id === id)[0].props.onTogglePaid
+    const water12 = byId('water_2026-12'), power12 = byId('power_2026-12')
+    expect(drawn(water12.id) && drawn(power12.id)).toBe(true)
+
+    circle(water12.id)(water12, true)
+    expect(sheetOf(month)).toEqual([water12])
+    expect(setPaid).not.toHaveBeenCalled()
+    circle(power12.id)(power12, true)
+    expect(setPaid.mock.calls).toEqual([[power12, true]])
+
+    // Water paid from its sheet, power paid by its tap: both rows now read paid.
+    s.rerender(props(list.map((r) => (r.id === water12.id || r.id === power12.id ? { ...r, paid: true } : r))))
+    expect(drawn(water12.id)).toBe(false)
+    expect(drawn(power12.id)).toBe(true)
+    s.unmount()
+  })
 })
 
 // With every row of an interval bill on its schedule, a payment keeps the

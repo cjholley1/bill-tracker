@@ -1408,6 +1408,12 @@ describe('Health and Flow: every axis as wide as its widest label, at any size o
     expect(P.autoAxisLabels([0, 1], [0, 'auto'], String)).toEqual(['0', '0.25', '0.5', '0.75', '1'])
     expect(P.autoAxisTicks([0, 1], [0, 'auto'], false)).toEqual([0, 1, 2, 3, 4])
   })
+  it('a number high end reaches at least that far, and as far as the data goes past it, as recharts draws it (no axis passes one today)', () => {
+    // recharts 2 without allowDataOverflow: the larger of the number and the data's highest value
+    expect(P.autoAxisTicks([3, 7], [0, 10], false).at(-1)).toBe(10)
+    expect(P.autoAxisTicks([3, 12], [0, 10], false).at(-1)).toBe(12)
+    expect(P.autoAxisLabels([3, 12], [0, 10], String, false)).toEqual(P.autoAxisLabels([3, 12], [0, (d) => d], String, false))
+  })
 })
 
 describe('Flow, months to a cushion: the 3 mo and 6 mo labels never meet', () => {

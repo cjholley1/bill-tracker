@@ -356,3 +356,39 @@ describe('round 3: the re-read at d433e28', () => {
     expect(d.rental).toEqual({ perMonth: 10000, groups: ['Harbor Flat'] })
   })
 })
+
+describe('names in order of name, and a payment refunded in full', () => {
+  const onVisa = { onCard: { key: 'visa', name: 'Orchard Visa' } }
+  it('rental groups are named in order of name, whatever order their payments come in', () => {
+    const templates = [...mark(BASE, 'mortgage'), tpl('harbor-loan', 'Harbor Flat Mortgage', { category: 'Harbor Flat', debtPayment: true }),
+      tpl('elm-loan', 'Elm Cottage Mortgage', { category: 'Elm Cottage', debtPayment: true })]
+    // Harbor Flat's payment is stored before Elm Cottage's every month
+    const rows = household({ extra: (y, m) => [
+      { id: `harbor-loan_${y}-${m}`, templateKey: 'harbor-loan', name: 'harbor-loan', category: 'Harbor Flat', type: 'Expense', year: y, month: m, amount: -900, paid: true },
+      { id: `elm-loan_${y}-${m}`, templateKey: 'elm-loan', name: 'elm-loan', category: 'Elm Cottage', type: 'Expense', year: y, month: m, amount: -500, paid: true }] })
+    const d = healthRead(buildLedger({ instances: rows, templates, rentalGroups: ['Harbor Flat', 'Elm Cottage'], today: TODAY })).debt
+    expect(d.rental).toEqual({ perMonth: 140000, groups: ['Elm Cottage', 'Harbor Flat'] })
+  })
+  it('bills counted inside a marked card are named in order of name, whatever order they come in', () => {
+    const templates = [...mark(BASE, 'visa', 'truck'), tpl('appliance', 'Appliance Plan', { debtPayment: true })]
+    // Truck Loan's row comes before Appliance Plan's every month; both are paid with the marked card
+    const rows = household({ extra: (y, m) => [{ id: `appliance_${y}-${m}`, templateKey: 'appliance', name: 'appliance', category: 'Bill', type: 'Expense', year: y, month: m, amount: -75, paid: true, ...onVisa }] })
+      .map((r) => (r.templateKey === 'truck' ? { ...r, ...onVisa } : r))
+    const d = debtOf(rows, templates)
+    expect(d.inside).toEqual([{ name: 'Appliance Plan', card: 'Orchard Visa' }, { name: 'Truck Loan', card: 'Orchard Visa' }])
+    expect(d.total).toBe(12 * 60000)
+  })
+  it('marked cards are named in order of name, whatever order the bills are kept in', () => {
+    const templates = mark([...BASE, tpl('apex', 'Apex Card', { category: 'Credit Card' })], 'visa', 'apex')
+    expect(debtOf(household(), templates).cards).toEqual(['Apex Card', 'Orchard Visa'])
+  })
+  it('a bill paid and refunded to the cent in every month: nothing paid, no refund over, and no bill listed', () => {
+    const templates = [...BASE, tpl('plan', 'Store Card Plan', { debtPayment: true })]
+    const rows = household({ extra: (y, m) => [
+      { id: `plan_${y}-${m}`, templateKey: 'plan', name: 'plan', category: 'Bill', type: 'Expense', year: y, month: m, amount: -120, paid: true },
+      { id: `plan-back_${y}-${m}`, templateKey: 'plan', name: 'plan', category: 'Bill', type: 'Expense', year: y, month: m, amount: 120, isCredit: true, paid: true }] })
+    const d = debtOf(rows, templates)
+    expect([d.total, d.perMonth, d.refund, d.share]).toEqual([0, 0, 0, 0])
+    expect(d.bills).toEqual([])
+  })
+})
