@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut as fbSignOut } from 'firebase/auth'
-import { collection, doc, onSnapshot, writeBatch, deleteField, getDocs, query, where, runTransaction } from 'firebase/firestore'
+import { collection, doc, onSnapshot, writeBatch, deleteField, getDocs, query, where, disableNetwork, enableNetwork, runTransaction } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import { todayParts, addMonths, MONTHS_FULL } from './dates'
 import { occurrencesIn, withReadDays, advanceNextDue, instanceId, adhocInstanceId, newAdhocStamp, isIntervalFreq } from './frequency'
@@ -20,6 +20,7 @@ import { planBillRows, billChangeRemovesRows, rowsFromRecord, pendingBillRows } 
 import { planNewProperty, undoOfAddBlocked } from './properties'
 import { stillFree, pastSaidMonths, asAsked, monthLabel, removeText, removeUndoText, undoSaveText } from './pastMonths'
 import { notePastWrote } from './pastAsked'
+import { RECONNECT, probeGap, shouldKick, kickDueAt, serverOrigin, probeServer, restartSafely } from './reconnect'
 
 const Ctx = createContext(null)
 export const useData = () => useContext(Ctx)
@@ -161,6 +162,14 @@ export function DataProvider({ children }) {
   const tokenSeq = useRef(0)
   // The month on screen; opening it is planned from it (see planMonthWrites).
   const [viewed, setViewed] = useState(null)
+  // Getting a waiting view confirmed again (lib/reconnect): whether this session's
+  // view has been the server's once, when the network was last restarted, the
+  // restart under way (a promise, null when none), and how many transactions are
+  // under way (never cut off by a restart).
+  const confirmedOnce = useRef(false)
+  const lastKick = useRef(0)
+  const restarting = useRef(null)
+  const txLive = useRef(0)
 
   // Whose data the lists hold. A new sign-in (or a sign-out) starts from
   // nothing in the same update that changes the user, so no render ever pairs
@@ -187,6 +196,7 @@ export function DataProvider({ children }) {
         setTemplates(null); setInstances(null); setProperties(null); setMissions(null)
         setPlan(null); setPrefs(null); setCategoryConfig(undefined)
         setMeta({}); setUndoAction(null); setInFlight(0); setNotice(null)
+        confirmedOnce.current = false
         sentOps.current.clear(); refusedOps.current.clear(); refusedMarks.current.clear()
         refusedSettles.current.clear(); tickLog.current.clear()
         backfilledFor.current = null
@@ -287,6 +297,100 @@ export function DataProvider({ children }) {
   // Changes this device holds that the server has not acknowledged: commits of
   // this session, and anything the SDK replays from an earlier one.
   const unsent = inFlight > 0 || Object.values(meta).some((x) => x.pending)
+
+  // Every transaction goes through here: it starts only once a restart under way
+  // has ended, and while it runs no restart is made (restartNetwork).
+  const runTx = useCallback(async (fn) => {
+    txLive.current++
+    try {
+      while (restarting.current) await restarting.current
+      return await runTransaction(db, fn)
+    } finally {
+      txLive.current--
+    }
+  }, [])
+
+  // Restarts the SDK's network: its streams are closed and opened again, so a
+  // connection that went bad is dropped. Nothing is written; every change the SDK
+  // still holds unacknowledged stays queued on this device and is sent again on the
+  // new connection, as after any reconnect. Never while another restart is under
+  // way (the one caller, the loop below, never asks while a transaction is); the
+  // network always ends switched on (restartSafely). Resolves true when it restarted.
+  const restartNetwork = useCallback(() => {
+    if (!db || restarting.current) return Promise.resolve(false)
+    lastKick.current = Date.now()
+    const run = restartSafely({
+      disable: () => disableNetwork(db),
+      enable: () => enableNetwork(db),
+      wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+      report: (what, e) => console.error(`restarting the connection: ${what} failed`, e),
+    }).finally(() => { if (restarting.current === run) restarting.current = null })
+    restarting.current = run
+    return run
+  }, [])
+
+  useEffect(() => { if (synced) confirmedOnce.current = true }, [synced])
+
+  // While the rows and bills wait for the server, once this session's view has been
+  // the server's, in a browser only (the tests of this file run without a window):
+  // the way to the server is tried at the gaps probeGap gives, never while the app
+  // is out of sight, and the network is restarted when shouldKick says.
+  useEffect(() => {
+    if (!user || !db || synced || !confirmedOnce.current) return
+    if (typeof window === 'undefined' || typeof document === 'undefined') return
+    const mine = session.current
+    const since = Date.now()
+    const origin = serverOrigin(db)
+    // wasReachable: the last try's answer (false also when the app was just shown
+    // again); owedAt: when the way was seen back after it was not, null when no
+    // restart is owed; nextTry: when the next try is due.
+    let wasReachable, owedAt = null, nextTry = since + RECONNECT.FIRST_MS, timer = null, running = false, gone = false
+    const visible = () => document.visibilityState !== 'hidden'
+    const check = async () => {
+      if (gone || running) return
+      running = true
+      try {
+        if (!visible()) return
+        if (Date.now() >= nextTry) {
+          const reachable = await probeServer(origin)
+          if (gone || session.current !== mine) return
+          if (reachable === false) owedAt = null
+          else if (reachable === true && wasReachable === false && owedAt == null) owedAt = Date.now()
+          if (reachable !== null) wasReachable = reachable
+          nextTry = Date.now() + probeGap(Date.now() - since)
+        }
+        if (shouldKick({ now: Date.now(), since, owedAt, lastKick: lastKick.current, visible: visible(), busy: txLive.current > 0 })) {
+          if (await restartNetwork()) owedAt = null
+        }
+      } finally {
+        running = false
+        // Out of sight: nothing until it is shown again (onShown). A restart owed
+        // is looked at again when due (at least a second apart, with no try).
+        if (!gone && visible()) {
+          const now = Date.now()
+          let at = nextTry
+          if (owedAt != null) at = Math.min(at, Math.max(kickDueAt({ since, owedAt, lastKick: lastKick.current }), now + 1000))
+          clearTimeout(timer)
+          timer = setTimeout(check, Math.max(at - now, 0))
+        }
+      }
+    }
+    // The browser saying it is online again restarts the SDK's network by itself:
+    // counted as a restart, then tried at once.
+    const onOnline = () => { lastKick.current = Date.now(); nextTry = 0; clearTimeout(timer); check() }
+    // Shown again after being out of sight: the network may have changed meanwhile.
+    // (Put out of sight, the check below returns at once and nothing is scheduled.)
+    const onShown = () => { wasReachable = false; nextTry = 0; clearTimeout(timer); check() }
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onShown)
+    if (visible()) timer = setTimeout(check, RECONNECT.FIRST_MS)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+      window.removeEventListener('online', onOnline)
+      document.removeEventListener('visibilitychange', onShown)
+    }
+  }, [user, synced, restartNetwork])
 
   // Applied during render, before any view reads the lists. The signature
   // changes only when the stored groups do; App re-mounts its views on it.
@@ -794,7 +898,7 @@ export function DataProvider({ children }) {
     let sent = false, out
     setInFlight((n) => n + 1)
     try {
-      out = await runTransaction(db, async (tx) => {
+      out = await runTx(async (tx) => {
         const there = await Promise.all(written.map(({ id }) => tx.get(doc(db, 'instances', id))))
         const res = { status: 'done', removed: [], left: [], gone: [], sent }
         written.forEach((w, i) => {
@@ -868,7 +972,7 @@ export function DataProvider({ children }) {
     // the whole call can end in "unavailable" after a commit the server applied.
     let sent = false
     try {
-      ({ written, same } = await runTransaction(db, async (tx) => {
+      ({ written, same } = await runTx(async (tx) => {
         const there = await Promise.all(rows.map(({ id }) => tx.get(doc(db, 'instances', id))))
         const free = rows.filter((_, i) => !there[i].exists())
         for (const { id, data } of free) tx.set(doc(db, 'instances', id), data)
@@ -927,7 +1031,7 @@ export function DataProvider({ children }) {
     setInFlight((n) => n + 1)
     let sent = false, out
     try {
-      out = await runTransaction(db, async (tx) => {
+      out = await runTx(async (tx) => {
         const snap = await tx.get(ref)
         if (!snap.exists()) return { status: 'gone', sent }
         const row = snap.data()
@@ -957,7 +1061,7 @@ export function DataProvider({ children }) {
         let undoSent = false, back
         setInFlight((n) => n + 1)
         try {
-          back = await runTransaction(db, async (tx) => {
+          back = await runTx(async (tx) => {
             const snap = await tx.get(ref)
             if (snap.exists()) return asAsked(snap.data(), row) ? 'back' : 'occupied'
             tx.set(ref, row)
