@@ -25,7 +25,7 @@ offline, instant writes — no cold starts, no sheet rewrites.
 |---|---|
 | 📋 Month | Landing page. Sequential (with the red TODAY line) or Grouped, balances, alerts |
 | 🧮 Plan | Envelope allocation of the after-bills remainder (%, $/mo, $/wk) |
-| 🎯 Projections | Savings missions, what you must save each month, and whether they land |
+| 🎯 Missions | Savings missions, what you must save each month, and whether they land |
 | 📈 Trends | Balances, net cash flow, rental P&L, category averages, year-over-year |
 | ⚙️ More | Yearly matrix, bill manager, subscription audit, property KPIs, settings |
 

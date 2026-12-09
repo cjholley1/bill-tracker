@@ -67,16 +67,18 @@ describe('Spending Plan', () => {
     expect(html).toContain('$5,000')
     expect(html).toContain('$2,500')
     expect(html).not.toContain('$6,000')
-    expect(html).toContain('same recurring figures Projections starts from')
+    expect(html).toContain('same recurring figures the Missions tab starts from')
     expect(html).toContain('$700 a month of card payments')
   })
 
-  it('says why its savings figure and Projections\' Capacity are not one number', () => {
+  it('says why its savings figure and the Missions tab\'s Capacity are not one number', () => {
     localStorage.setItem('bt.planBasis', 'typical')
     const html = render(ledger(11))
-    expect(html).toContain('Versus Projections')
-    expect(html).toContain('What you really spend (Projections)')
-    expect(html).toContain('Capacity, by Projections')
+    expect(html).toContain('Versus the Missions tab')
+    expect(html).toContain('What you really spend (Missions tab)')
+    expect(html).toContain('Capacity, by the Missions tab')
+    expect(html).toContain('left after bills. The Missions tab works out what you can save by taking off what you really spent')
+    expect(html).not.toMatch(/Projections/)
     expect(html).toContain('Left to save, by this plan')
   })
 
@@ -86,14 +88,14 @@ describe('Spending Plan', () => {
     expect(html).toContain('December (scheduled)')
     expect(html).not.toContain('actuals')
     expect(html).toContain('paid or not')
-    expect(html).not.toContain('Versus Projections')
+    expect(html).not.toContain('Versus the Missions tab')
   })
 
   it('with too little history, falls back to a plain average and says so', () => {
     localStorage.setItem('bt.planBasis', 'typical')
     const html = render(ledger(3))
-    expect(html).toContain('Not enough history for Projections')
-    expect(html).not.toContain('Versus Projections')
+    expect(html).toContain('Not enough history yet for the Missions tab')
+    expect(html).not.toContain('Versus the Missions tab')
   })
 })
 
@@ -165,7 +167,7 @@ describe('Spending Plan with a savings contribution', () => {
 // ---------------------------------------------------------- on a real ledger
 
 describe.skipIf(!hasLive)('Spending Plan on the live ledger', () => {
-  it('shows the remainder Projections starts from, on whatever ledger it is given', () => {
+  it('shows the remainder the Missions tab starts from, on whatever ledger it is given', () => {
     configureCategories({ config: live('settings.json').categories, properties: live('properties.json') })
     const t = live('templates.json'), i = live('instances.json')
     localStorage.setItem('bt.planBasis', 'typical')
@@ -173,10 +175,10 @@ describe.skipIf(!hasLive)('Spending Plan on the live ledger', () => {
     const html = render(i, { templates: t, plan: live('settings.json').plan, prefs: live('settings.json').prefs })
     const f = planFigures(buildHistory({ templates: t, instances: i, today: TODAY, basis: '12m', anchor: live('settings.json').prefs?.regimeAnchor || null }))
     if (f) {
-      expect(html).toContain('Versus Projections')
+      expect(html).toContain('Versus the Missions tab')
       expect(html).toContain(fmtSigned(f.remainder))
     } else {
-      expect(html).toContain('Not enough history for Projections')
+      expect(html).toContain('Not enough history yet for the Missions tab')
     }
     configureCategories({})
   })

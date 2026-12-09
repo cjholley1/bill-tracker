@@ -54,7 +54,7 @@ describe('Projections renders', () => {
   it.skipIf(!hasLive)('on the live ledger, renders whatever state its savings account is in', () => {
     const templates = live('templates.json')
     const html = render({ templates, instances: live('instances.json') })
-    expect(html).toContain('Projections')
+    expect(html).toContain('🎯 Missions')
     // The "no account" prompt belongs to a ledger without a savings account and
     // to no other.
     const hasSavings = templates.some((t) => t.type === 'Balance' && (t.accountKind === 'savings' || /savings/i.test(t.name || '')))
@@ -451,7 +451,7 @@ describe('Saved tile in a mission month (S54)', () => {
   it('with nothing committed, cents either side of a dollar read the way the tile prints them', () => {
     const none = templates.filter((t) => t.key !== 'go')
     // The Saved tile: its figure and colour, as rendered.
-    const tile = (html) => html.replace(/<!-- -->/g, '').match(/font-mono font-bold (text-[a-z]+-\d+)">([^<]*)<\/div><div[^>]*>Saved</)
+    const tile = (html) => html.replace(/<!-- -->/g, '').match(/font-mono font-bold (text-[a-z]+-\d+)">([^<]*)<\/div><div[^>]*>Saved in[^<]*</)
     // Down 60 cents prints as -$1: treated as a one-dollar fall, with both readings, in neutral.
     const down = render({ templates: none, instances: ledger(19999.4), missions: [trip] })
     expect(tile(down).slice(1)).toEqual(['text-slate-300', '-$1'])

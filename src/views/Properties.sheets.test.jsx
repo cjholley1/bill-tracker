@@ -83,7 +83,7 @@ describe('the property sheet', () => {
     expect(sel.props.children).toHaveLength(60)
     const words = textOf(s.tree)
     expect(words).toContain('Changes: from that month, Elm Street leaves the property list and the portfolio figures')
-    expect(words).toContain('Stays as it is: its past months, its rent in Trends, Projections, and its bills.')
+    expect(words).toContain('Stays as it is: its past months, its rent in Trends and on Missions, and its bills.')
   })
 
   it('Mark sold stores the month chosen, with no other change, once', () => {

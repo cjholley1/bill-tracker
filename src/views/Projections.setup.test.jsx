@@ -17,6 +17,12 @@ const words = (m) => textOf(m.tree)
 const focusCalls = (ref) => { const el = { focus: vi.fn() }; ref?.(el); return el.focus.mock.calls }
 
 describe('the setup warning', () => {
+  it('with no savings account, opened, says what every mission is measured against', () => {
+    const m = show({ p: p({ hasSavingsAccount: false }) })
+    m.tree.props.onToggle()
+    expect(words(m)).toContain('Every mission is measured against a savings balance you record each month, the same way you record the checking balances.')
+    expect(words(m)).not.toMatch(/Projections/)
+  })
   const cardOf = (m) => m.find((e) => e.type === Card)
   const hideOf = (m) => m.find((e) => e.type === 'button' && e.props['aria-expanded'] === 'true')
   // the line's own button, drawn by SetupLine with the props Setup gave it

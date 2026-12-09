@@ -174,8 +174,8 @@ export function Plan() {
           {basis === 'month'
             ? `Every row set up for ${MONTHS_FULL[today.m - 1]}, paid or not, so this is what the month is scheduled to be, not what has happened so far.${thisMonthCards ? ' Bills on cards are counted in the card payment, not on their own.' : ''}`
             : figures
-              ? `The same recurring figures Projections starts from (${MONTHS[figures.from.m - 1]} ${figures.from.y} to ${MONTHS[figures.to.m - 1]} ${figures.to.y}): one-offs are left out, and rent counts by how much of the time the unit is let.`
-              : `Not enough history for Projections' figures yet, so this is a plain average of the last ${typical.n} months. It counts one-offs, and any card payments, in full.${typical.cards ? ' Bills you marked as paid with a card are left out for the months they were on it: the card payments hold them.' : ''}`}
+              ? `The same recurring figures the Missions tab starts from (${MONTHS[figures.from.m - 1]} ${figures.from.y} to ${MONTHS[figures.to.m - 1]} ${figures.to.y}): one-offs are left out, and rent counts by how much of the time the unit is let.`
+              : `Not enough history yet for the Missions tab's figures, so this is a plain average of the last ${typical.n} months. It counts one-offs, and any card payments, in full.${typical.cards ? ' Bills you marked as paid with a card are left out for the months they were on it: the card payments hold them.' : ''}`}
         </p>
         {basis === 'typical' && figures && (figures.cardPayments > 0 || figures.onCards.count > 0 || figures.onCards.kept > 0) && (
           <p className="mt-1 text-[11px] text-slate-500">{cardSentence(figures)}</p>
@@ -271,18 +271,18 @@ function VersusProjections({ f, remainder, allocated, over }) {
   const toSave = over ? null : remainder * (100 - allocated) / 100
   return (
     <Card className="mt-4 p-4">
-      <div className="text-xs font-black uppercase tracking-widest text-slate-500">Versus Projections</div>
+      <div className="text-xs font-black uppercase tracking-widest text-slate-500">Versus the Missions tab</div>
       <p className="mt-2 text-xs text-slate-400">
-        Both tabs start from {fmtSigned(f.remainder)} left after bills. Projections works out what you can save
+        Both tabs start from {fmtSigned(f.remainder)} left after bills. The Missions tab works out what you can save
         by taking off what you really spent on everyday things, measured from your balances. This tab
         takes off what the envelopes say you will spend. The two agree when the envelopes add up to what
         you really spend.
       </p>
       <dl className="mt-3 space-y-1 text-xs">
         <Line k={`Envelopes (${allocated}% of the remainder)`} v={fmt(planned)} />
-        <Line k="What you really spend (Projections)" v={f.everyday == null ? '—' : fmt(f.everyday)} />
+        <Line k="What you really spend (Missions tab)" v={f.everyday == null ? '—' : fmt(f.everyday)} />
         <Line k="Left to save, by this plan" v={over ? 'OVER' : fmt(toSave)} strong />
-        <Line k="Capacity, by Projections" v={f.capacity == null ? '—' : fmtSigned(f.capacity)} strong />
+        <Line k="Capacity, by the Missions tab" v={f.capacity == null ? '—' : fmtSigned(f.capacity)} strong />
         {f.committed != null && <Line k="Already set up to move to savings" v={fmt(f.committed)} />}
       </dl>
     </Card>

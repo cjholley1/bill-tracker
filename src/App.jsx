@@ -23,7 +23,7 @@ const Templates = lazy(() => import('./views/Templates').then((m) => ({ default:
 const Properties = lazy(() => import('./views/Properties').then((m) => ({ default: m.Properties })))
 const Subscriptions = lazy(() => import('./views/Subscriptions').then((m) => ({ default: m.Subscriptions })))
 
-const TAB_LABEL = { month: 'Month', plan: 'Plan', projections: 'Projections', trends: 'Trends', more: 'More' }
+const TAB_LABEL = { month: 'Month', plan: 'Plan', projections: 'Missions', trends: 'Trends', more: 'More' }
 
 export default function App() {
   const { user, ready, error, materializeMonth, categorySignature } = useData()

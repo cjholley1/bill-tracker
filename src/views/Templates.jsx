@@ -44,7 +44,7 @@ const VALUE_UNUSED = {
 // A marked contribution with no usual amount takes this figure as the contribution
 // itself (projections' committedFrom), as a size: it always counts as going in.
 const VALUE_AS_CONTRIBUTION = 'With no usual amount, this is used as your savings contribution. It always counts as money going to savings.'
-const VALUE_OVERRIDES = 'Overrides what Projections infers from history. Use it when you already know the figure — a unit just re-let, a raise that history hasn\'t caught up with.'
+const VALUE_OVERRIDES = 'Overrides what the Missions tab infers from history. Use it when you already know the figure — a unit just re-let, a raise that history hasn\'t caught up with.'
 
 // Manage the recurring bills themselves. Edits propagate to unpaid current and
 // future months only; history is never rewritten.
@@ -406,7 +406,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose, onPastMonths })
         ))}
       </div>
       <p className="mt-1 text-xs text-slate-500">
-        Projections tracks missions against the savings accounts only.
+        Missions are tracked against the savings accounts only.
       </p>
     </Field>
   )
@@ -562,7 +562,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose, onPastMonths })
           </div>
           <p className="-mt-2 mb-4 text-pretty text-xs text-slate-500">
             Turn this on for the transfer that is your regular saving. It is then due and ticked off
-            like a bill, and its usual amount is what Projections counts as committed.
+            like a bill, and its usual amount is what the Missions tab counts as committed.
           </p>
         </>
       )}
@@ -579,7 +579,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose, onPastMonths })
             </p>
             {valueUse === 'payment' && (
               <p className="mt-1 text-xs text-slate-500">
-                Enter one payment, not a monthly figure. Projections works out the monthly figure from the schedule
+                Enter one payment, not a monthly figure. The Missions tab works out the monthly figure from the schedule
                 {parseAmount(String(form.currentOverride))
                   ? `: ${fmt(overrideMonthly({ ...form, currentOverride: parseAmount(String(form.currentOverride)) }))} a month.`
                   : '.'}

@@ -242,18 +242,18 @@ function PaceBars({ need, pace }) {
 export function savingsWords(s) {
   const figure = usd(s.savings)
   // a savings balance typed as $0 after the month Projections reads: Projections skips $0 rows
-  const head = s.zeroed ? `Savings were entered as $0 in ${monthName(s.zeroed)}; Projections still measures missions against ${figure} from ${monthName(s)}`
+  const head = s.zeroed ? `Savings were entered as $0 in ${monthName(s.zeroed)}; missions are still measured against ${figure} from ${monthName(s)}`
     : s.current && !s.estimated ? `Savings now: ${figure} (${monthName(s)})`
     : !s.estimated ? `Savings as last entered (${monthName(s)}): ${figure}`
       : !s.typed ? `Savings as the app filled it in for ${monthName(s)}, with no balance typed yet: ${figure}`
         : s.typedSum === s.savings ? `Savings as last entered (${monthName(s.typed)}): ${figure}`
           : `Savings estimated for ${monthName(s)} from the balance last entered (${monthName(s.typed)}): ${figure}`
   const out = s.leftOut.length ? ` The cushion on Health leaves ${s.leftOut.join(' and ')} out until a balance is entered.` : ''
-  return `${head}.${out} Every mission is measured against this one balance, as on Projections.`
+  return `${head}.${out} Every mission is measured against this one balance, as on the Missions tab.`
 }
 
 function Missions({ ms }) {
-  if (!ms.rows.length) return <Lacks>No active mission with a target and a month. Missions are set on Projections.</Lacks>
+  if (!ms.rows.length) return <Lacks>No active mission with a target and a month. Set one up on the Missions tab.</Lacks>
   return (
     <>
       <p className="mt-2 text-sm text-slate-300">
@@ -281,7 +281,7 @@ function Missions({ ms }) {
           </li>
         ))}
       </ul>
-      <Fold>The pace kept is the average of the last complete months, up to 12, and it is shared: every mission and the cushion draw on the same money. Every active mission is listed here; the figure to save each month on Projections counts only the missions ticked there.</Fold>
+      <Fold>The pace kept is the average of the last complete months, up to 12, and it is shared: every mission and the cushion draw on the same money. Every active mission is listed here; the figure to save each month on the Missions tab counts only the missions ticked there.</Fold>
     </>
   )
 }

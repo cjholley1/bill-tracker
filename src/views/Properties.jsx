@@ -374,7 +374,7 @@ function PropertySheet({ p, onClose }) {
               with its last twelve months.
             </p>
             <p className="mt-2 text-xs text-slate-400">
-              <b>Stays as it is:</b> its past months, its rent in Trends, Projections, and its bills. Bills still live under it
+              <b>Stays as it is:</b> its past months, its rent in Trends and on Missions, and its bills. Bills still live under it
               keep coming due until you make them dormant; its Sold card lists them.
             </p>
             <div className="mt-4 flex gap-3">

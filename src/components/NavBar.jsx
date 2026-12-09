@@ -1,7 +1,7 @@
 const TABS = [
   { id: 'month', label: 'Month', icon: '📋' },
   { id: 'plan', label: 'Plan', icon: '🧮' },
-  { id: 'projections', label: 'Projections', icon: '🎯' },
+  { id: 'projections', label: 'Missions', icon: '🎯' },
   { id: 'trends', label: 'Trends', icon: '📈' },
   { id: 'more', label: 'More', icon: '⚙️' },
 ]

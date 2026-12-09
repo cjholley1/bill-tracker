@@ -173,7 +173,7 @@ export function sameMoneyWords(same, leftOut = []) {
   if (!same) return ''
   if (same.same) return ' Every mission and this cushion draw on the same money.'
   const out = leftOut.length ? ` and leaves ${leftOut.join(' and ')} out` : ''
-  return ` Missions are measured against ${usd(same.missions)} of savings (${monthName(same.at)}, as on Projections); this cushion counts ${usd(same.cushion)} of savings${out}.`
+  return ` Missions are measured against ${usd(same.missions)} of savings (${monthName(same.at)}, as on the Missions tab); this cushion counts ${usd(same.cushion)} of savings${out}.`
 }
 
 /** Whether every value a chart draws (nulls aside) prints as zero, so its bars have no height. */

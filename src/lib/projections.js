@@ -1050,7 +1050,7 @@ export function buildHistory({ templates, instances, today, basis = '12m', ancho
     return {
       ok: false, recoverable: false, complete: complete.length, completeList: complete, basis,
       window: { months: [], id: basis },
-      reason: `Projections need ${MIN_MONTHS} complete months of history — there ${complete.length === 1 ? 'is' : 'are'} ${complete.length}.`,
+      reason: `Forecasts need ${MIN_MONTHS} complete months of history — there ${complete.length === 1 ? 'is' : 'are'} ${complete.length}.`,
     }
   }
 

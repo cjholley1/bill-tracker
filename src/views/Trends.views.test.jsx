@@ -319,6 +319,13 @@ describe('no balance rows', () => {
     expect(t).not.toContain('0 months')
     expect(t).not.toMatch(BAD_TEXT)
   })
+  it('Flow with no mission says where to set one up', () => {
+    use(household(), [])
+    const t = text(html('flow'))
+    expect(t).toContain('No active mission with a target and a month. Set one up on the Missions tab.')
+    expect(t).not.toMatch(/Projections/)
+    use(household({ noBalances: true }))
+  })
   it('Flow cannot price the missions or the cushion, and says so', () => {
     const t = text(html('flow'))
     expect(t).toContain('No savings balance is on record, so the pace a mission needs cannot be worked out.')
@@ -448,14 +455,14 @@ describe('the reader\'s wording lines', () => {
   beforeAll(() => { use(household()); ht = text(html('health')); ft = text(html('flow')) })
   it("Health's cushion card says what each reads when the missions' savings and the cushion's differ, and the same money only when they match", () => {
     // this month's savings row is the app's estimate, 300 above the last one typed
-    expect(ht).toMatch(/Missions are measured against \$15,000 of savings \([A-Z][a-z]+ \d{4}, as on Projections\); this cushion counts \$14,700 of savings\./)
+    expect(ht).toMatch(/Missions are measured against \$15,000 of savings \([A-Z][a-z]+ \d{4}, as on the Missions tab\); this cushion counts \$14,700 of savings\./)
     expect(ht).not.toContain('draw on the same money')
     use(household().map((r) => ({ ...r, estimated: false })))
     expect(text(html('health'))).toContain('Every mission and this cushion draw on the same money.')
     use(household())
   })
-  it("Flow's missions panel says Projections counts only ticked missions", () => {
-    expect(ft).toContain('Every active mission is listed here; the figure to save each month on Projections counts only the missions ticked there.')
+  it("Flow's missions panel says the Missions tab counts only ticked missions", () => {
+    expect(ft).toContain('Every active mission is listed here; the figure to save each month on the Missions tab counts only the missions ticked there.')
   })
   it('the bills card says what the rule left out, a month', () => {
     expect(ht).toMatch(/Left out: \$[\d,]+ a month of steady bills paid by card, \$[\d,]+ a month of bills whose amount changed from one time to the next( \(largest: [^)]+\))?\./)
@@ -742,7 +749,7 @@ describe("the reader's second read on screen: carried cash, left-out bills and t
   const van = [{ id: 'van', description: 'Van', targetAmount: 20000, targetDate: { year: 2028, month: 3 }, checked: true, status: 'active' }]
   it("Flow's missions say when the savings figure is from an older month, in words that are not today's", () => {
     use(rowsOf((r, k) => { cash(r); if (k >= 2) sav(r, 10000) }), van)
-    expect(text(html('flow'))).toContain('Savings as last entered (January 2027): $10,000. Every mission is measured against this one balance, as on Projections.')
+    expect(text(html('flow'))).toContain('Savings as last entered (January 2027): $10,000. Every mission is measured against this one balance, as on the Missions tab.')
     use(rowsOf((r) => { cash(r); sav(r, 10000) }), van)
     expect(text(html('flow'))).toContain('Savings now: $10,000 (March 2027). Every mission')
   })
@@ -945,18 +952,18 @@ describe("the reader's fourth read on screen: typed zeros, nothing counted, drop
   const CHK = 'Cedar Checking Balance', SAV = 'Larkspur Savings Balance'
   const van = [{ id: 'van', description: 'Van', targetAmount: 20000, targetDate: { year: 2028, month: 3 }, checked: true, status: 'active' }]
   const cushionCard = (h) => text(h).match(/Cushion [^]*?(?=Bills that do not move)/)[0]
-  it('Z: savings typed $0 in November 2026: the card asks for nothing and prints no "$0" figure to restore; missions say what Projections still reads', () => {
+  it('Z: savings typed $0 in November 2026: the card asks for nothing and prints no "$0" figure to restore; missions say what is still read for them', () => {
     use(rowsOf((i) => [['chk', CHK, 2000, false], ['sav', SAV, i <= mo(2026, 10) ? 10000 : 0, i > mo(2026, 11)]]), van)
     const c = cushionCard(html('health'))
     expect(c).toMatch(/Checking and savings: \$2,000 in March 2027, over spending of \$3,000 a month\. (?![^.]*has no balance)/)
     expect(c).not.toMatch(/Enter this month|at its last figure|left out:|carried from/)
-    expect(c).toContain('Missions are measured against $10,000 of savings (October 2026, as on Projections); this cushion counts $0 of savings.')
-    expect(text(html('flow'))).toContain('Savings were entered as $0 in November 2026; Projections still measures missions against $10,000 from October 2026. Every mission is measured against this one balance, as on Projections.')
+    expect(c).toContain('Missions are measured against $10,000 of savings (October 2026, as on the Missions tab); this cushion counts $0 of savings.')
+    expect(text(html('flow'))).toContain('Savings were entered as $0 in November 2026; missions are still measured against $10,000 from October 2026. Every mission is measured against this one balance, as on the Missions tab.')
   })
   it('Z2: a $0 typed after an estimated chain never prints a "last entered" month later than the month the figure is for', () => {
     use(rowsOf((i) => [['chk', CHK, 2000, false], ['sav', SAV, i < mo(2027, 2) ? 10000 : 0, i > mo(2026, 10) && i !== mo(2027, 2)]]), van)
     const f = text(html('flow'))
-    expect(f).toContain('Savings were entered as $0 in February 2027; Projections still measures missions against $10,000 from January 2027.')
+    expect(f).toContain('Savings were entered as $0 in February 2027; missions are still measured against $10,000 from January 2027.')
     expect(f).not.toMatch(/last entered \((typed )?February 2027\)/)
   })
   it('N: nothing ever typed: "No balance counts now" and a neutral chip, not 0 months and Act; which accounts and what entering would show; no line', () => {
@@ -990,7 +997,7 @@ describe("the reader's fourth read on screen: typed zeros, nothing counted, drop
     expect(c).toContain('A square dot is a month that leaves an account out.')
     expect(c).toContain(`From April 2026 on, ${SAV} is left out.`)
     expect(c).toContain(`${SAV} has no balance entered since January 2026, so it is left out.`)
-    expect(c).toContain(`Missions are measured against $17,000 of savings (March 2027, as on Projections); this cushion counts $0 of savings and leaves ${SAV} out.`)
+    expect(c).toContain(`Missions are measured against $17,000 of savings (March 2027, as on the Missions tab); this cushion counts $0 of savings and leaves ${SAV} out.`)
     const lv = text(html('long'))
     expect(lv).toContain(`A square dot is a month that leaves an account out. From April 2026 on, ${SAV} is left out. The latest, $2,000 in March 2027. ${SAV} has no balance entered since January 2026, so it is left out.`)
   })
@@ -1006,19 +1013,19 @@ describe("the reader's fourth read on screen: typed zeros, nothing counted, drop
   it('a left-out checking account is never named in the missions line (reader mutant)', () => {
     use(rowsOf((i) => [['chk', CHK, 2000, i > mo(2026, 10)], ['sav', SAV, 10000, false]]), van)
     const f = text(html('flow'))
-    expect(f).toContain('Savings now: $10,000 (March 2027). Every mission is measured against this one balance, as on Projections.')
+    expect(f).toContain('Savings now: $10,000 (March 2027). Every mission is measured against this one balance, as on the Missions tab.')
     expect(f).not.toContain(`leaves ${CHK}`)
     expect(text(html('health'))).toContain('Every mission and this cushion draw on the same money.')
   })
   it('the missions line for savings with no balance ever typed (reader mutant)', () => {
     use(rowsOf(() => [['chk', CHK, 2000, false], ['sav', SAV, 1500, true]]), van)
-    expect(text(html('flow'))).toContain(`Savings as the app filled it in for March 2027, with no balance typed yet: $1,500. The cushion on Health leaves ${SAV} out until a balance is entered. Every mission is measured against this one balance, as on Projections.`)
+    expect(text(html('flow'))).toContain(`Savings as the app filled it in for March 2027, with no balance typed yet: $1,500. The cushion on Health leaves ${SAV} out until a balance is entered. Every mission is measured against this one balance, as on the Missions tab.`)
   })
   it('the same-money sentence in words: what differs, or nothing with no savings figure', () => {
     expect(P.sameMoneyWords(null)).toBe('')
     expect(P.sameMoneyWords({ same: true, missions: 100, cushion: 100, at: { y: 2027, m: 3 } })).toBe(' Every mission and this cushion draw on the same money.')
     expect(P.sameMoneyWords({ same: false, missions: 1100000, cushion: 1000000, at: { y: 2027, m: 2 } }, []))
-      .toBe(' Missions are measured against $11,000 of savings (February 2027, as on Projections); this cushion counts $10,000 of savings.')
+      .toBe(' Missions are measured against $11,000 of savings (February 2027, as on the Missions tab); this cushion counts $10,000 of savings.')
     expect(P.dropWords([{ name: 'Savings', from: { y: 2026, m: 4 }, last: { y: 2026, m: 1 } }, { name: 'Pine', from: { y: 2026, m: 5 }, last: null }]))
       .toBe(' From April 2026 on, Savings is left out. From May 2026 on, Pine is left out.')
     // one that drops out in the latest month is said by the missing words alone

@@ -77,7 +77,7 @@ export function Projections({ onNavigate }) {
 
   return (
     <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
-      <h1 className="text-xl font-extrabold text-slate-100">🎯 Projections</h1>
+      <h1 className="text-xl font-extrabold text-slate-100">🎯 Missions</h1>
       <p className="mt-1 text-sm text-slate-500">
         What you can save, and whether your {N.plural} land.
       </p>
@@ -103,7 +103,7 @@ export function Projections({ onNavigate }) {
 
           <Headline p={p} mode={mode} setMode={setMode} />
           {/* The tiles, then the chart; how they are worked out, Basis and Horizon below it. */}
-          <Metrics p={p} part="tiles" />
+          <Metrics p={p} part="tiles" today={today} />
           <Chart p={p} today={today} horizon={horizon} />
           {toggles}
           <Metrics p={p} part="explain" />
@@ -129,7 +129,7 @@ export function Projections({ onNavigate }) {
 function NotEnough({ p }) {
   return (
     <div className="mx-auto max-w-xl px-4 pt-4 pb-nav">
-      <h1 className="text-xl font-extrabold text-slate-100">🎯 Projections</h1>
+      <h1 className="text-xl font-extrabold text-slate-100">🎯 Missions</h1>
       <Card className="mt-4 border-amber-400/30 p-5">
         <div className="text-3xl">📉</div>
         <h2 className="mt-2 font-black text-slate-100">Not enough to forecast on yet</h2>
@@ -187,7 +187,7 @@ function Setup({ p, addTemplate, onNavigate, templates }) {
     missing.push({
       id: 'savings',
       title: 'No savings account yet',
-      body: 'Projections measures every mission against a savings balance you record each month, the same way you record the checking balances.',
+      body: 'Every mission is measured against a savings balance you record each month, the same way you record the checking balances.',
       action: 'Create savings account',
       run: () => addTemplate(newAccountFields('SAVINGS BALANCE', 'savings')),
     })
@@ -378,7 +378,19 @@ function Headline({ p, mode, setMode }) {
   )
 }
 
-function Metrics({ p, part }) {   // part: 'tiles' (above the chart) or 'explain' (below it)
+/**
+ * The Saved tile's month: its short name alone ("Nov") when it is one of the eleven
+ * months before `today`'s, which is nearly always; otherwise with its four-digit year
+ * ("Nov 2025", the month and year held together), so a month is never read as a day
+ * ("Nov 26" as the 26th of November).
+ */
+export function savedMonthLabel(month, today) {
+  const back = (today.y * 12 + today.m) - (month.y * 12 + month.m)
+  const name = MONTHS_FULL[month.m - 1].slice(0, 3)
+  return back >= 1 && back <= 11 ? name : `${name}\u00a0${month.y}`
+}
+
+function Metrics({ p, part, today }) {   // part: 'tiles' (above the chart) or 'explain' (below it)
   const r = p.rates
   const sm = p.savedMissions
   const blocked = p.savedBlocked
@@ -395,8 +407,9 @@ function Metrics({ p, part }) {   // part: 'tiles' (above the chart) or 'explain
         {/* A marked contribution set to take money back out commits a minus, and shows it. */}
         <Metric label="Committed" value={r.committed} tone={r.committed < 0 ? 'text-amber-300' : 'text-sky-300'} signed={r.committed < 0} />
         <Metric label="Capacity" value={r.capacity} tone={r.capacity >= 0 ? 'text-emerald-400' : 'text-red-400'} signed />
-        <Metric label="Saved" value={p.saved} tone={savedTone} signed
-          sub={p.saved == null ? 'balance not recorded' : landedIn} />
+        {/* Its month in its own label, so it reads as one month's change, never a running total. */}
+        <Metric label={`Saved in ${savedMonthLabel(p.savedMonth, today)}`} value={p.saved} tone={savedTone} signed
+          sub={p.saved == null ? 'balance not recorded' : null} />
       </Card>
       {gap != null && Math.abs(gap) >= 1 && (
         <p className={`mt-1 px-1 text-[11px] font-bold ${gap < 0 ? 'text-amber-300' : 'text-emerald-400'}`}>

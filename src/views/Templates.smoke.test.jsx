@@ -28,6 +28,28 @@ const data = { templates, saveTemplate: () => {}, addTemplate: () => {}, setDorm
 const sheet = (key) => { ctx.current = data; return renderToString(<Templates editKey={key} />).replace(/<!-- -->/g, '') }
 const checked = (html) => html.match(/role="radio" aria-checked="true"[^>]*>([^<]+)</)?.[1]
 
+describe('the bill sheet names the Missions tab', () => {
+  const more = [
+    tpl('sv', 'RAINY DAY SAVINGS', 'Balance', { accountKind: 'savings' }),
+    tpl('ins', 'CAR INSURANCE', 'Expense', { amount: -300, dueDay: 5, frequency: 'quarterly' }),
+  ]
+  const own = (key) => {
+    const all = [...templates, ...more]
+    ctx.current = { ...data, templates: all, templateFor: (k) => all.find((t) => t.key === k) }
+    return renderToString(<Templates editKey={key} />).replace(/<!-- -->/g, '')
+  }
+  it('on a balance: missions are tracked against the savings accounts only', () => {
+    const h = own('sv')
+    expect(h).toContain('Missions are tracked against the savings accounts only.')
+    expect(h).not.toMatch(/Projections/)
+  })
+  it('on a bill paid less often than monthly: the Missions tab works out the monthly figure', () => {
+    const h = own('ins')
+    expect(h).toContain('Enter one payment, not a monthly figure. The Missions tab works out the monthly figure from the schedule.')
+    expect(h).not.toMatch(/Projections/)
+  })
+})
+
 describe('the bill sheet for a transfer', () => {
   it('asks which way in words and shows the size, never a minus', () => {
     const h = sheet('save')
@@ -42,6 +64,8 @@ describe('the bill sheet for a transfer', () => {
     const h = sheet('save')
     expect(h).toContain('My savings contribution')
     expect(h).toContain('Turn this on for the transfer that is your regular saving.')
+    expect(h).toContain('like a bill, and its usual amount is what the Missions tab counts as committed.')
+    expect(h).not.toMatch(/Projections/)
     // Both notes under it balance their lines, so a phone never leaves one word alone.
     expect(h).toMatch(/text-pretty[^"]*">Turn this on for the transfer/)
     expect(h).toMatch(/text-pretty[^"]*">Not used: your savings contribution is counted from its usual amount\./)
@@ -65,7 +89,7 @@ describe("the current value note on a transfer", () => {
     ctx.current = { ...data, templates: [...templates, t], templateFor: (k) => [...templates, t].find((x) => x.key === k) }
     return renderToString(<Templates editKey="bare" />).replace(/<!-- -->/g, "")
   }
-  const OVERRIDES = "Overrides what Projections infers from history"
+  const OVERRIDES = "Overrides what the Missions tab infers from history"
 
   it("says a marked contribution with no usual amount uses it as the contribution", () => {
     const h = drawWith({ savingsContribution: true })
