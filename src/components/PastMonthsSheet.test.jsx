@@ -609,7 +609,7 @@ describe('what the sheet says a Save came to', () => {
     expect(outcomeText({ status: 'saved', written: ['a'], left: ['b'] }, label)).toBe('Saved 1 entry. Left as it was: Sep 2026, filled in on another phone first.')
     expect(outcomeText({ status: 'saved', written: ['a', 'c'], left: ['b'] }, label)).toBe('Saved 2 entries. Left as it was: Sep 2026, filled in on another phone first.')
     expect(outcomeText({ status: 'saved', written: ['a'], left: [] }, label)).toBe(null)
-    expect(outcomeText({ status: 'busy', written: [], left: [] }, label)).toBe(null)
+    expect(outcomeText({ status: 'busy', written: [], left: [] }, label)).toBe("Not sent: a Save of this bill made before is still waiting for the server's answer, for at most 30 seconds more, so this one sent nothing. What you typed is kept; what that Save came to is said once it is in.")
   })
 })
 
@@ -861,5 +861,110 @@ describe('after a Save whose Undo did not go through, and a month taken out else
     s.rerender()
     expect(textOf(s.tree)).toContain('Oct 2026 already has exactly the entry you asked for, so it is in.')
     expect(textOf(s.tree)).not.toMatch(/Nov 2026 (already|and)|and Nov 2026 already/)
+  })
+})
+
+// pastsave: a Save or Remove whose answer is slow, lost or never comes, the usage limit, and a tap
+// turned away because one made before is still out. The sheet never ends one of them silently.
+describe('no answer, the usage limit, and one made before still out', () => {
+  const NOV_ROW = { id: 'phone_2026-11', templateKey: 'phone', year: 2026, month: 11, name: 'Comet Mobile', type: 'Expense', amount: -61, paid: true }
+  const { id: _novId, ...NOV_DATA } = NOV_ROW
+  const removeBtn = (s) => s.find((e) => e.type === 'button' && e.props['aria-label'] === 'Remove the entry for Nov 2026: $61, paid')
+  const RESET = /Most often that is the free plan's daily limit, which starts again at midnight Pacific time: \d{1,2}:\d\d [AP]M (today|tomorrow), your time\./
+
+  it('a Save of this bill from an earlier opening still waiting: Save stays off and the sheet says why and that it comes back; it comes back once that answer is in', () => {
+    ctx.current.pastSaving = (key) => key === 'phone'
+    const { s } = open()
+    choose(s, '2026-11')
+    expect(save(s).props.disabled).toBe(true)
+    expect(textOf(save(s))).toBe('Save 1')
+    expect(textOf(s.tree)).toContain("A Save of this bill made before is still waiting for the server's answer, for at most 30 seconds more. Save comes back on once it is in, and what it came to is said.")
+    ctx.current = { ...ctx.current, pastSaving: () => false }
+    s.rerender()
+    expect(save(s).props.disabled).toBe(false)
+    expect(textOf(s.tree)).not.toContain('made before is still waiting')
+  })
+
+  it('every way a Save can end with no result is said in words, and none says "refused" for the usage limit', async () => {
+    const { outcomeText } = await import('./PastMonthsSheet.jsx')
+    const label = (id) => ({ a: 'Oct 2026', b: 'Nov 2026' })[id]
+    const at = Date.parse('2026-12-10T06:30:00Z')
+    expect(outcomeText({ status: 'slow', written: [], left: [] }, label)).toBe('Not saved: 30 seconds passed with no answer from the server, so the app stopped waiting. The months had not been sent yet, so nothing was changed. What you typed is kept; tap Save again.')
+    const limit = outcomeText({ status: 'limit', at, written: [], left: [] }, label)
+    expect(limit).toMatch(/^Not saved: the database's usage limit was reached, so nothing was changed\. What you typed is kept\. Most often .+ Tap Save again after that\.$/)
+    expect(limit).toMatch(RESET)
+    expect(limit).not.toMatch(/refused/)
+    expect(outcomeText({ status: 'unsure', why: 'slow', written: [], left: [] }, label)).toBe('Not sure it was saved: no answer came within 30 seconds after Save was sent, so this phone cannot tell whether the server took it. Once there is signal, the list shows what is there: a month that holds it reads "Has the entry you asked for", with Remove beside it. Save again adds only the months still missing. What you typed is kept.')
+    const sentThenLimit = outcomeText({ status: 'unsure', why: 'limit', at, written: [], left: [] }, label)
+    expect(sentThenLimit).toMatch(/^Not sure it was saved: the database's usage limit was reached while Save was being sent, so this phone cannot tell whether the server took it\./)
+    expect(sentThenLimit).toMatch(RESET)
+    // An earlier Save of the bill may have landed: never "nothing was changed", the limit still named.
+    const earlier = outcomeText({ status: 'limit', at, written: [], left: [], unsure: true }, label)
+    expect(earlier).toMatch(/^Not sure it was saved/)
+    expect(earlier).toContain("This try sent nothing: the database's usage limit was reached.")
+    expect(earlier).toMatch(RESET)
+    expect(earlier).not.toMatch(/nothing was changed/)
+  })
+
+  it('a Save answered after the app stopped waiting: the "not sure" words give way to what landed, and its month says this phone saved it, with Remove and no Undo', async () => {
+    ctx.current.instances = []
+    ctx.current.addPastMonths = vi.fn(async () => ({ status: 'unsure', why: 'slow', written: [], same: [], left: [] }))
+    const { s } = open()
+    choose(s, '2026-11')
+    await save(s).props.onClick()
+    s.rerender()
+    expect(textOf(s.tree)).toContain('Not sure it was saved: no answer came within 30 seconds after Save was sent')
+    const { notePastLate } = await import('../lib/pastAsked.js')
+    notePastLate('phone', [{ id: 'phone_2026-11', data: NOV_DATA }])
+    ctx.current = { ...ctx.current, instances: [NOV_ROW], pastAsAsked: (id, d) => id === 'phone_2026-11' && JSON.stringify(d) === JSON.stringify(NOV_DATA) }
+    s.rerender()
+    expect(textOf(s.tree)).toContain('Saved after all: Nov 2026 went through once the server answered, after the app had stopped waiting. There is no Undo for it: Remove is beside it in the list.')
+    expect(textOf(s.tree)).not.toContain('Not sure it was saved')
+    expect(textOf(s.tree)).toContain('Nov 2026Has the entry this phone saved: $61, paid. Its Save was answered too late to offer an Undo: Remove takes it out.Remove')
+    expect(removeBtn(s)).toBeTruthy()
+  })
+
+  describe('Remove', () => {
+    // Nov 2026 saved by a Save whose answer was lost: on the list as asked, with Remove.
+    function withRemove() {
+      notePastWrote('phone', [{ id: 'phone_2026-11', data: NOV_DATA }])
+      ctx.current = { ...ctx.current, instances: [NOV_ROW], pastAsAsked: (id, d) => id === 'phone_2026-11' && JSON.stringify(d) === JSON.stringify(NOV_DATA) }
+      const { s } = open()
+      choose(s, '2026-11')
+      return s
+    }
+    it('turned away because a Remove of it made before is still out: said on its line, never silent', async () => {
+      const s = withRemove()
+      ctx.current.removePastEntry = vi.fn(async () => ({ status: 'busy' }))
+      s.rerender()
+      await removeBtn(s).props.onClick()
+      s.rerender()
+      expect(textOf(s.tree)).toContain("Not sent: a Remove of this entry made before is still waiting for the server's answer, for at most 30 seconds more. What it came to is said once it is in.")
+      expect(removeBtn(s)).toBeTruthy()
+    })
+    it('a Remove of it from an earlier opening still out: its button reads Removing… and is off', () => {
+      const s = withRemove()
+      ctx.current = { ...ctx.current, pastRemoving: (id) => id === 'phone_2026-11' }
+      s.rerender()
+      expect(removeBtn(s).props.disabled).toBe(true)
+      expect(textOf(removeBtn(s))).toBe('Removing…')
+    })
+    it('no answer before anything was sent, and the usage limit: each in words on its line, Remove kept', async () => {
+      for (const [answer, words] of [
+        [{ status: 'slow', sent: false, now: null }, /^Not removed: 30 seconds passed with no answer from the server, so the app stopped waiting\. Remove had not been sent yet, so nothing was changed\. Tap Remove again\.$/],
+        [{ status: 'limit', at: Date.parse('2026-12-10T06:30:00Z'), sent: false, now: null }, /^Not removed: the database's usage limit was reached, so nothing was changed\. Most often .+ Tap Remove again after that\.$/],
+        [{ status: 'unsure', why: 'slow', sent: false, now: null }, /^Not sure it was removed: no answer came within 30 seconds after Remove was sent, so this phone cannot tell whether the server took it\. Once there is signal, Nov 2026 shows what is there\.$/],
+      ]) {
+        _clearPastUnsure()
+        const s = withRemove()
+        ctx.current.removePastEntry = vi.fn(async () => answer)
+        s.rerender()
+        await removeBtn(s).props.onClick()
+        s.rerender()
+        const note = s.find((e) => e.props?.role === 'status' && /Remove/.test(textOf(e)))
+        expect(textOf(note)).toMatch(words)
+        expect(textOf(note)).not.toMatch(/refused/)
+      }
+    })
   })
 })

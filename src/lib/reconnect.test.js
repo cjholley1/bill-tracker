@@ -1,7 +1,7 @@
 // lib/reconnect: the gaps between tries, when a restart is owed and due, the
 // address tried, the try itself, and a restart that always ends with the network
 // switched on.
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { RECONNECT, probeGap, shouldKick, kickDueAt, serverOrigin, probeServer, restartSafely } from './reconnect'
 
 // Tries made in `ms` of a wait with no way through: the first at FIRST_MS, each
@@ -146,5 +146,46 @@ describe('restartSafely: the network always ends switched on', () => {
     })
     expect(out).toBe(false)
     expect(calls).toEqual(['off', 'on', 'on'])
+  })
+})
+
+describe('restartSafely never waits for good on a switch (the SDK queue held up behind a commit)', () => {
+  // The SDK runs the switches in one queue in the order asked: a held queue answers neither
+  // until it goes on, then both, off first.
+  const heldQueue = () => {
+    const calls = []
+    const queue = []
+    const queued = (what) => () => new Promise((done) => queue.push(() => { calls.push(what); done() }))
+    return { calls, release: () => queue.splice(0).forEach((f) => f()), disable: queued('off'), enable: queued('on'), wait: async () => {}, report: vi.fn() }
+  }
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+  it('is 25 s a switch', () => { expect(RECONNECT.STEP_MS).toBe(25_000) })
+  it('off with no answer: switched on all the same at 25 s; on with no answer: the restart ends at 50 s, false, and both said', async () => {
+    const q = heldQueue()
+    let out = 'waiting'
+    restartSafely(q).then((x) => { out = x })
+    await vi.advanceTimersByTimeAsync(24_999)
+    expect(out).toBe('waiting')
+    await vi.advanceTimersByTimeAsync(25_001)
+    expect(out).toBe(false)
+    expect(q.report.mock.calls.map(([what, e]) => [what, e.code])).toEqual([['switching the network off', 'app/too-slow'], ['switching the network on', 'app/too-slow']])
+    // The queue goes on: off, then on. The network ends switched on.
+    q.release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(q.calls).toEqual(['off', 'on'])
+  })
+  it('off answering late but within 25 s: an ordinary restart, true', async () => {
+    const q = heldQueue()
+    let out = 'waiting'
+    restartSafely(q).then((x) => { out = x })
+    await vi.advanceTimersByTimeAsync(20_000)
+    q.release()
+    await vi.advanceTimersByTimeAsync(0)
+    q.release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(out).toBe(true)
+    expect(q.calls).toEqual(['off', 'on'])
+    expect(q.report).not.toHaveBeenCalled()
   })
 })

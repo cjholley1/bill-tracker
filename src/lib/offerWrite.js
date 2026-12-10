@@ -1,3 +1,5 @@
+import { limitHit, limitResetText } from './usageLimit'
+
 // A change made from the Month screen that does not wait for the server: the
 // sheet closes and its Undo is offered at once. If the change then fails, the
 // screen must not go on saying it was made:
@@ -16,10 +18,10 @@
 export function offerWrite({ write, action }, { setUndo, notify, refused, failed = FAILED }) {
   setUndo(action)
   write.catch((e) => {
-    const byServer = refusedByServer(e)
-    console.error(byServer ? refused : failed, e)
+    const words = limitHit(e) ? LIMIT_FAILED() : refusedByServer(e) ? refused : failed
+    console.error(words, e)
     setUndo((cur) => (cur === action ? null : cur))
-    notify(byServer ? refused : failed)
+    notify(words)
   })
   return write
 }
@@ -28,12 +30,17 @@ export function offerWrite({ write, action }, { setUndo, notify, refused, failed
 // words of its own for that.
 export const FAILED = 'That change was not made: it went wrong on this phone before it was sent. Nothing was changed.'
 
+// Said when the database's usage limit turned the change down (lib/usageLimit: the SDK is not
+// expected to fail a queued write with that code, but should it, these are the true words).
+export const LIMIT_FAILED = (now = Date.now()) => `That change was not made: the database's usage limit was reached, so it is back as it was. ${limitResetText(now)} Try again after that.`
+
 // Firestore's codes for a write the server itself turned down. Anything else
 // (invalid-argument for bad data, a plain JavaScript error) happened on the
-// phone, before or instead of sending.
+// phone, before or instead of sending. The usage limit (resource-exhausted) is
+// not among them: it is said in its own words (lib/usageLimit limitHit).
 const SERVER_CODES = new Set([
   'permission-denied', 'unauthenticated', 'not-found', 'already-exists',
-  'failed-precondition', 'resource-exhausted', 'aborted', 'out-of-range',
+  'failed-precondition', 'aborted', 'out-of-range',
 ])
 export const refusedByServer = (e) => SERVER_CODES.has(e?.code)
 

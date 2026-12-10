@@ -31,6 +31,10 @@ export const RECONNECT = {
   // A restart whose enableNetwork failed is tried again after these gaps, the last
   // one repeated until the network is on: the network is never left switched off.
   ENABLE_RETRY_MS: [0, 1000, 5000, 30_000],
+  // The longest a restart waits on one switch (restartSafely). A switch waits in the SDK's
+  // queue behind a transaction's commit, which the browser ends at 20 s (lib/rpcTimeout); a
+  // little more than that, so a restart never waits for good and a working one is not cut short.
+  STEP_MS: 25_000,
 }
 
 /** The gap before the next try of the way to the server, `waited` ms into a wait. */
@@ -93,6 +97,18 @@ export async function probeServer(origin, { timeoutMs = RECONNECT.PROBE_TIMEOUT_
   }
 }
 
+// What a switch that did not answer within RECONNECT.STEP_MS resolves to (see restartSafely).
+const NO_ANSWER = Symbol('no answer')
+
+// Runs `run` and answers with its result, or NO_ANSWER at `ms` if it has not answered by then
+// (it is not stopped: the SDK still runs it in its turn). A throw at once is a rejection.
+function within(run, ms) {
+  let timer
+  const late = new Promise((done) => { timer = setTimeout(() => done(NO_ANSWER), ms) })
+  return Promise.race([Promise.resolve().then(run), late]).finally(() => clearTimeout(timer))
+}
+const noAnswer = (ms) => Object.assign(new Error(`no answer within ${ms} ms`), { code: 'app/too-slow' })
+
 /**
  * Switches the network off and on again (disableNetwork, then enableNetwork), and
  * makes sure it ends switched on whatever throws: when switching it on fails, it is
@@ -101,11 +117,21 @@ export async function probeServer(origin, { timeoutMs = RECONNECT.PROBE_TIMEOUT_
  * network was switched off and on again, false when switching off failed (it was
  * then only switched on, which does nothing to a network already on). `wait(ms)`
  * is the pause between tries; `report(label, e)` hears every failure.
+ *
+ * Never waits more than `stepMs` on one switch. The SDK runs both in one queue, in the
+ * order asked, and a step before them (a transaction's commit whose answer is lost) can hold
+ * that queue up (lib/rpcTimeout). So a switch-off with no answer by then is followed by the
+ * switch-on all the same: it runs after it, and the network still ends on. A switch-on with no
+ * answer by then is left to run in its turn, and the restart ends there. Both resolve false:
+ * whether a restart happened is not known.
  */
-export async function restartSafely({ disable, enable, wait, report = () => {} }) {
+export async function restartSafely({ disable, enable, wait, report = () => {}, stepMs = RECONNECT.STEP_MS }) {
   let off = true
   try {
-    await disable()
+    if (await within(disable, stepMs) === NO_ANSWER) {
+      off = false
+      report('switching the network off', noAnswer(stepMs))
+    }
   } catch (e) {
     off = false
     report('switching the network off', e)
@@ -114,7 +140,10 @@ export async function restartSafely({ disable, enable, wait, report = () => {} }
     const gap = RECONNECT.ENABLE_RETRY_MS[Math.min(i, RECONNECT.ENABLE_RETRY_MS.length - 1)]
     if (gap > 0) await wait(gap)
     try {
-      await enable()
+      if (await within(enable, stepMs) === NO_ANSWER) {
+        report('switching the network on', noAnswer(stepMs))
+        return false
+      }
       return off
     } catch (e) {
       report('switching the network on', e)

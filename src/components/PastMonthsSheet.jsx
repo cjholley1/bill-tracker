@@ -5,12 +5,13 @@ import { takeDraft, useKeepDraft } from '../lib/drafts'
 import { fmtExact } from '../lib/money'
 import {
   PAST_YEARS, pastMonthsOffer, pastSpan, startChoices, pastLines, pastOffMonths, usualText, lineProblem,
-  pastRowsToWrite, monthLabel, transferDirection, removeText,
+  pastRowsToWrite, monthLabel, transferDirection, removeText, unsureCause, unsureTail, SLOW_WORDS, LIMIT_WORDS, TX_LIMIT_S,
 } from '../lib/pastMonths'
+import { limitResetText } from '../lib/usageLimit'
 import { Sheet, SheetFooter, Field, Btn, inputCls } from './ui'
 import { DraftBack } from './DraftBack'
 import { SheetUndo } from './MissedSheet'
-import { pastAskedOf, pastWroteOf, notePastSave, _clearPastAsked } from '../lib/pastAsked'
+import { pastAskedOf, pastWroteOf, pastLateOf, notePastSave, _clearPastAsked } from '../lib/pastAsked'
 import { useLongWait } from './useLongWait'
 
 // The waiting line: why Save waits, and that it comes on by itself.
@@ -24,6 +25,9 @@ export const SHEET_WAIT = "Waiting for the saved copy online, so another phone's
 // typed elsewhere and not saved: drafts live in memory only (lib/drafts.js), so closing the
 // app forgets them. The short line is at most three lines at 360 wide, this one five.
 export const SHEET_LONG_WAIT = 'Still waiting for the saved copy online. Save can still come on by itself. If it stays off a minute after signal is back, close every copy of the app and reopen it. That loses what you set here; all you saved stays, offline saves too.'
+
+// While a Save of the bill made from an earlier opening of the sheet still waits for its answer.
+export const SHEET_BEFORE = `A Save of this bill made before is still waiting for the server's answer, for at most ${TX_LIMIT_S} seconds more. Save comes back on once it is in, and what it came to is said.`
 
 const PROBLEM = {
   blank: 'Type an amount, or leave this one out.',
@@ -41,9 +45,13 @@ const said = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', '
 // For tests.
 export function _clearPastUnsure() { _clearPastAsked() }
 
-const UNSURE = 'Not sure it was saved: the connection was lost after Save was sent, so this phone cannot tell whether the server took it. '
-  + 'Once there is signal, the list shows what is there: a month that holds it reads "Has the entry you asked for", with Remove beside it. '
-  + 'Save again adds only the months still missing. What you typed is kept.'
+// `why`: what ended the wait (lib/pastMonths unsureCause); `at`: when, for the usage limit's reset.
+const UNSURE = (why = 'lost', at = Date.now()) => {
+  const cause = unsureCause(why, 'Save')
+  return `Not sure it was saved: ${cause}, so this phone cannot tell whether the server took it. `
+    + 'Once there is signal, the list shows what is there: a month that holds it reads "Has the entry you asked for", with Remove beside it. '
+    + `Save again adds only the months still missing. What you typed is kept.${unsureTail({ why, at })}`
+}
 
 // What the sheet says after a Save that did not simply write every kept line
 // (DataContext addPastMonths); `labelOf` names a line by its id. `o.unsure`: an earlier Save of
@@ -51,7 +59,20 @@ const UNSURE = 'Not sure it was saved: the connection was lost after Save was se
 export function outcomeText(o, labelOf) {
   if (!o) return null
   const kept = 'What you typed is kept'
-  if (o.status === 'unsure' || (o.unsure && ['offline', 'refused', 'failed'].includes(o.status))) return UNSURE
+  const at = o.at ?? Date.now()
+  // `o.late`: ids this Save wrote after the app had stopped waiting for it (lib/pastAsked late).
+  if (o.status === 'unsure' && o.late?.length) {
+    const one = o.late.length === 1
+    const rest = (o.ids || []).filter((id) => !o.late.includes(id))
+    return `Saved after all: ${said(o.late.map(labelOf))} went through once the server answered, after the app had stopped waiting. `
+      + `There is no Undo for ${one ? 'it' : 'them'}: Remove is beside ${one ? 'it' : 'each'} in the list.`
+      + (rest.length ? ` For ${said(rest.map(labelOf))}, the list shows what is there.` : '')
+  }
+  if (o.status === 'unsure') return UNSURE(o.why, at)
+  if (o.unsure && ['offline', 'refused', 'failed', 'slow', 'limit'].includes(o.status)) return UNSURE('lost', at) + (o.status === 'limit' ? ` This try sent nothing: ${LIMIT_WORDS}. ${limitResetText(at)}` : '')
+  if (o.status === 'busy') return `Not sent: a Save of this bill made before is still waiting for the server's answer, for at most ${TX_LIMIT_S} seconds more, so this one sent nothing. ${kept}; what that Save came to is said once it is in.`
+  if (o.status === 'slow') return `Not saved: ${SLOW_WORDS} The months had not been sent yet, so nothing was changed. ${kept}; tap Save again.`
+  if (o.status === 'limit') return `Not saved: ${LIMIT_WORDS}, so nothing was changed. ${kept}. ${limitResetText(at)} Tap Save again after that.`
   if (o.status === 'offline') return `Not saved: there is no connection to the server. A past month is written only while the server can check that no other phone filled it in first, so it is not kept to send later. ${kept}; tap Save again once you have signal.`
   if (o.status === 'refused') return `Not saved: the server refused it, so nothing was changed. ${kept}.`
   if (o.status === 'failed') return `Not saved: it went wrong on this phone before it was sent, so nothing was changed. ${kept}.`
@@ -88,6 +109,9 @@ export function offMonthsText(months) {
     + `${one ? 'That month is' : 'Those months are'} not listed, and nothing is added to ${one ? 'it' : 'them'}.`
 }
 
+// The answers to a Remove that changed nothing (DataContext removePastEntry).
+const NOTHING_DONE = ['offline', 'refused', 'failed', 'slow', 'limit', 'busy']
+
 // The first draw of the sheet for bill t: no start chosen, nothing typed.
 const SEED = { start: '', picks: {}, all: '' }
 
@@ -98,7 +122,7 @@ const SEED = { start: '', picks: {}, all: '' }
 // before Save: choosing, typing, Cancel and the back gesture write nothing, and
 // what was typed is kept aside like any sheet's (lib/drafts).
 export function PastMonthsSheet({ t, onClose }) {
-  const { instances, offSchedule, effectiveAmount, addPastMonths, pastAsAsked, removePastEntry, viewConfirmed, undoAction, retireUndo } = useData()
+  const { instances, offSchedule, effectiveAmount, addPastMonths, pastAsAsked, removePastEntry, viewConfirmed, undoAction, retireUndo, pastSaving, pastRemoving } = useData()
   const today = useToday()
   const open = !!t
   const [form, setForm] = useState(SEED)
@@ -178,7 +202,10 @@ export function PastMonthsSheet({ t, onClose }) {
   // filled in may not show here as held. The list stays open to typing, and
   // what is typed stays when the copy arrives.
   const waiting = !viewConfirmed
-  const canSave = !waiting && !busy && !!planned && planned.length > 0
+  // A Save of this bill made from an earlier opening of the sheet, still waiting for its answer
+  // (at most the time limit, lib/txLimit): Save stays off until it is in.
+  const before = !busy && !!pastSaving?.(t.key)
+  const canSave = !waiting && !busy && !before && !!planned && planned.length > 0
   const isIncome = t.type === 'Income'
   const { first, last } = pastSpan(today)
   const choices = startChoices(today)
@@ -209,14 +236,17 @@ export function PastMonthsSheet({ t, onClose }) {
     notePastSave(t.key, planned, o)
     if (!still()) return
     if (o.status === 'saved' && !o.left.length && !o.same?.length) { close(); return }
-    setOutcome({ ...o, labels, unsure: earlier })
+    setOutcome({ ...o, labels, unsure: earlier, ids: planned.map((p) => p.id) })
   }
   // A held month's row that is just as a Save asked for, with no Undo (lib/pastAsked asked): Remove.
   // An entry this Save wrote whose Undo did not go through (lib/pastAsked wrote) also has Remove,
-  // and its month says it is the one this phone saved.
+  // and its month says it is the one this phone saved; so does one a Save wrote with an answer too
+  // late to offer an Undo (lib/pastAsked late).
   const wrote = pastWroteOf(key)
-  const asked = new Map([...wrote, ...pastAskedOf(key)])
-  const wroteHere = (r) => wrote.has(r.id) && !pastAskedOf(key).has(r.id)
+  const lateRows = pastLateOf(key)
+  const asked = new Map([...wrote, ...lateRows, ...pastAskedOf(key)])
+  const wroteHere = (r) => wrote.has(r.id) && !lateRows.has(r.id) && !pastAskedOf(key).has(r.id)
+  const lateHere = (r) => lateRows.has(r.id) && !pastAskedOf(key).has(r.id)
   const removable = (r) => asked.has(r.id) && pastAsAsked(r.id, asked.get(r.id))
   // Remove waits for the server (DataContext removePastEntry, a transaction that deletes the entry
   // only if it still reads as asked when the server applies it; nothing is queued). Its answer is
@@ -231,15 +261,17 @@ export function PastMonthsSheet({ t, onClose }) {
     try { o = await removePastEntry(t, r.id, asked.get(r.id), still) } finally {
       if (still()) setRemoving((x) => { const n = new Set(x); n.delete(r.id); return n })
     }
-    if (!still() || o.status === 'busy') return
+    if (!still()) return
     // The last Save's words no longer claim this month holds what was asked, unless nothing happened.
-    if (!['offline', 'refused', 'failed'].includes(o.status)) setRemoved((x) => new Set([...x, r.id]))
+    if (!NOTHING_DONE.includes(o.status)) setRemoved((x) => new Set([...x, r.id]))
     const words = removeText({ ...o, now: o.now ? heldText(o.now, isIncome) : null }, monthLabel(line.y, line.m))
     if (words) setRemoveNotes((m) => new Map(m).set(month, { status: o.status, words }))
   }
-  // A Remove that changed nothing (no connection, refused, failed) is said only while its line still
+  // An entry whose Remove is on its way, asked here or from an earlier opening (DataContext pastRemoving).
+  const removingNow = (id) => removing.has(id) || !!pastRemoving?.(id)
+  // A Remove that changed nothing (no connection, no answer before anything was sent, the usage
+  // limit, refused, failed, or one made before still on its way) is said only while its line still
   // offers Remove; the other answers say what is there and stay.
-  const NOTHING_DONE = ['offline', 'refused', 'failed']
   const removeNote = (line, offered) => { const n = removeNotes.get(`${line.y}-${line.m}`); return n && (offered || !NOTHING_DONE.includes(n.status)) ? n.words : null }
   // Enter in an amount goes on to the next kept line's amount, as a phone
   // keyboard's Next does; on the last one it closes the keyboard.
@@ -261,7 +293,11 @@ export function PastMonthsSheet({ t, onClose }) {
   const offered = new Set(lines.filter((l) => l.kind === 'held' && l.rows.length && l.rows.every(removable)).flatMap((l) => l.rows.map((r) => r.id)))
   for (const id of offered) seenOffered.current.add(id)
   const stillOffered = (id) => offered.has(id) || !seenOffered.current.has(id)
-  const outcomeWords = outcome && outcomeText({ ...outcome, same: (outcome.same || []).filter((id) => !removed.has(id) && stillAsAsked(id) && stillOffered(id)) }, (id) => outcome.labels.get(id) ?? id)
+  const outcomeWords = outcome && outcomeText({
+    ...outcome,
+    same: (outcome.same || []).filter((id) => !removed.has(id) && stillAsAsked(id) && stillOffered(id)),
+    late: (outcome.ids || []).filter((id) => lateRows.has(id) && !removed.has(id)),
+  }, (id) => outcome.labels.get(id) ?? id)
   const allProblem = form.all !== '' ? lineProblem(form.all) : null
   let n = -1
 
@@ -361,15 +397,17 @@ export function PastMonthsSheet({ t, onClose }) {
                       <div className="text-xs text-slate-400">
                         {asAskedAll && mine.every(wroteHere)
                           ? <>Has the {mine.length === 1 ? 'entry' : 'entries'} this phone saved: {mine.map((r) => heldText(r, isIncome)).join('; ')}. Its Undo did not go through: Remove takes {mine.length === 1 ? 'it' : 'them'} out.</>
+                          : asAskedAll && mine.every(lateHere)
+                          ? <>Has the {mine.length === 1 ? 'entry' : 'entries'} this phone saved: {mine.map((r) => heldText(r, isIncome)).join('; ')}. Its Save was answered too late to offer an Undo: Remove takes {mine.length === 1 ? 'it' : 'them'} out.</>
                           : asAskedAll
                           ? <>Has the {mine.length === 1 ? 'entry' : 'entries'} you asked for: {mine.map((r) => heldText(r, isIncome)).join('; ')}. No Undo: this phone cannot tell your Save wrote {mine.length === 1 ? 'it' : 'them'}.</>
                           : <>Already has {line.rows.length === 1 ? 'an entry' : `${line.rows.length} entries`}: {line.rows.map((r) => heldText(r, isIncome)).join('; ')}. Left as it is.</>}
                       </div>
                       {note && <p role="status" className="mt-1 text-pretty text-xs font-bold text-amber-200">{note}</p>}
                       {asAskedAll && mine.map((r) => (
-                        <button key={r.id} type="button" onClick={() => remove(r, line)} disabled={removing.has(r.id)}
+                        <button key={r.id} type="button" onClick={() => remove(r, line)} disabled={removingNow(r.id)}
                           aria-label={`Remove the entry for ${monthLabel(line.y, line.m)}: ${heldText(r, isIncome)}`}
-                          className="mt-1 min-h-11 rounded-lg px-2 text-sm font-bold text-red-300 disabled:opacity-50">{removing.has(r.id) ? 'Removing…' : 'Remove'}</button>
+                          className="mt-1 min-h-11 rounded-lg px-2 text-sm font-bold text-red-300 disabled:opacity-50">{removingNow(r.id) ? 'Removing…' : 'Remove'}</button>
                       ))}
                     </li>
                   )
@@ -419,6 +457,9 @@ export function PastMonthsSheet({ t, onClose }) {
         )}
         {listed && longWait && (
           <p role="status" className="mb-2 text-pretty text-xs font-bold text-amber-200">{SHEET_LONG_WAIT}</p>
+        )}
+        {listed && before && (
+          <p role="status" className="mb-2 text-pretty text-xs font-bold text-amber-200">{SHEET_BEFORE}</p>
         )}
         <div className="flex gap-3">
           <Btn tone="dark" className="flex-1" onClick={close}>{['saved', 'unsure'].includes(outcome?.status) ? 'Done' : 'Cancel'}</Btn>

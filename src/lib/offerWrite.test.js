@@ -56,9 +56,24 @@ describe('a change offered without waiting for the server', () => {
 
 describe('who a failure is blamed on', () => {
   it('the server, only for the codes Firestore gives a write the server turned down', () => {
-    for (const code of ['permission-denied', 'unauthenticated', 'not-found', 'failed-precondition', 'resource-exhausted', 'aborted']) {
+    for (const code of ['permission-denied', 'unauthenticated', 'not-found', 'failed-precondition', 'aborted']) {
       expect(refusedByServer({ code })).toBe(true)
     }
+  })
+  it('the usage limit (resource-exhausted) is never called a refusal: it has its own words, in local time', async () => {
+    expect(refusedByServer({ code: 'resource-exhausted' })).toBe(false)
+    const u = slot()
+    const notify = vi.fn()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const action = { label: 'Added: Gutter repair', undo: () => {} }
+    offerWrite({ write: Promise.reject(Object.assign(new Error('Quota exceeded.'), { code: 'resource-exhausted' })), action },
+      { setUndo: u.set, notify, refused: 'Gutter repair was not added: the server refused it.', failed: 'Gutter repair was not added: it went wrong on this phone.' })
+    await settle()
+    errors.mockRestore()
+    const [[words]] = notify.mock.calls
+    expect(words).toMatch(/^That change was not made: the database's usage limit was reached, so it is back as it was\. Most often that is the free plan's daily limit, which starts again at midnight Pacific time: \d{1,2}:\d\d [AP]M (today|tomorrow), your time\. Try again after that\.$/)
+    expect(words).not.toMatch(/refused|on this phone/)
+    expect(u.cur).toBe(null)
   })
   it('never for bad data caught on the phone, a plain error, or nothing at all', () => {
     for (const e of [{ code: 'invalid-argument' }, new TypeError('x'), new Error('x'), undefined, null]) expect(refusedByServer(e)).toBe(false)

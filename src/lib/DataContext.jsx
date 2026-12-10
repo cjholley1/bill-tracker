@@ -12,14 +12,17 @@ import { withCards } from './paidWith'
 import { withSchedule } from './offSchedule'
 import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
 import { writeSlots, refusedByServer } from './offerWrite'
+import { limitHit, limitNotSaved, limitResetText } from './usageLimit'
+import { runWithin, TX_LIMIT_MS, TOO_SLOW } from './txLimit'
 import { saveBalancesWith } from './balances'
 import { signed, newTemplateDoc, billKeyOf, templateChanges, dormantRemovable, autopayDue, oneOffRow, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
 import { payAheadPlan } from './payAhead'
 import { newRow, planMonthWrites, fillPartialRows, overlayRows, plannedIds, fillKey, opsToSend, rowIdFields, isPartialRow, viewConfirmed, VIEW_FOR } from './materialize'
 import { planBillRows, billChangeRemovesRows, rowsFromRecord, pendingBillRows } from './billRows'
 import { planNewProperty, undoOfAddBlocked } from './properties'
-import { stillFree, pastSaidMonths, asAsked, monthLabel, removeText, removeUndoText, undoSaveText } from './pastMonths'
-import { notePastWrote } from './pastAsked'
+import { stillFree, pastSaidMonths, asAsked, monthLabel, removeText, removeUndoText, undoSaveText, unsureCause, unsureTail, SLOW_WORDS, LIMIT_WORDS, TX_LIMIT_S } from './pastMonths'
+import { notePastWrote, notePastLate } from './pastAsked'
+import { fmtExact } from './money'
 import { RECONNECT, probeGap, shouldKick, kickDueAt, serverOrigin, probeServer, restartSafely } from './reconnect'
 
 const Ctx = createContext(null)
@@ -106,10 +109,51 @@ const pastLeft = (name, n, left, same = []) => `Past months of ${name}: ${n ? `$
   + (same.length ? ` ${pastSaidMonths(same)} ${same.length === 1 ? 'holds' : 'hold'} exactly what you asked for, with no Undo, as this phone cannot tell it wrote ${same.length === 1 ? 'it' : 'them'}: until the app is closed, Past months of the bill has Remove beside ${same.length === 1 ? 'it' : 'each'}.` : '')
   + (left.length ? ` Left as ${left.length === 1 ? 'it was' : 'they were'}: ${pastSaidMonths(left)}, filled in on another phone first.` : '')
 // A Save sent to the server whose answer never came back: it may or may not have been applied.
-const pastUnsure = (name) => `Past months of ${name}: not sure they were saved. The connection was lost after Save was sent, so this phone cannot tell whether the server took it. Open Past months of the bill once you have signal: its months show what is there, with Remove beside an entry just as you asked for it until the app is closed.`
+// `why`: what ended the wait (lib/pastMonths unsureCause); `at`: when, for the usage limit's reset.
+const pastUnsure = (name, why = 'lost', at = Date.now()) => {
+  const cause = unsureCause(why, 'Save')
+  return `Past months of ${name}: not sure they were saved. ${cause[0].toUpperCase()}${cause.slice(1)}, so this phone cannot tell whether the server took it. Open Past months of the bill once you have signal: its months show what is there, with Remove beside an entry just as you asked for it until the app is closed.${unsureTail({ why, at })}`
+}
+// A Save the app stopped waiting for before it had sent the months (lib/txLimit).
+const pastSlow = (name) => `Not saved: past months of ${name}. ${SLOW_WORDS} The months had not been sent yet, so nothing was changed. Try again from Past months of the bill.`
+// A Save the database's usage limit turned down before it had sent the months.
+const pastLimit = (name, at) => `Not saved: past months of ${name}. ${LIMIT_WORDS[0].toUpperCase()}${LIMIT_WORDS.slice(1)}, so nothing was changed. ${limitResetText(at)} Try again from Past months of the bill after that.`
+// What a Save ended in that wrote nothing (or may have), in a notice.
+const pastEndText = (name, end) => (end.status === 'unsure' ? pastUnsure(name, end.why, end.at)
+  : end.status === 'slow' ? pastSlow(name)
+  : end.status === 'limit' ? pastLimit(name, end.at)
+  : end.status === 'offline' ? pastOffline(name)
+  : notSaved(`past months of ${name}`, end.status === 'refused'))
+// A Save the app stopped waiting for that the server applied after all (lib/txLimit late).
+const pastLate = (name, written) => {
+  const one = written.length === 1
+  return `Past months of ${name}: the Save that had no answer within ${TX_LIMIT_S} seconds went through after all: ${pastSaidMonths(written)} added. `
+    + `There is no Undo for ${one ? 'it' : 'them'}; until the app is closed, Past months of the bill has Remove beside ${one ? 'it' : 'each'}.`
+}
+// Said to an account other than the one a Past months change was made in, when it ends after the
+// sign-in on this phone changed: no bill, month or figure of the other account is named.
+export const OTHER_ACCOUNT = 'A change made in Past months before the sign-in on this phone changed ended after the change. To see what is stored, sign in to the account it was made in and open Past months of the bill.'
 
 // Firestore's codes for a server it could not reach in time.
 const NO_SERVER = new Set(['unavailable', 'deadline-exceeded'])
+
+// How one of the four Past months transactions ended when it did not answer with its result
+// (lib/pastMonths says each in words). `sent`: a try of it staged its writes, so they may have been
+// applied, and only an answer could say whether: with none (the connection lost, the time limit,
+// or the usage limit on a later try) it is not sure. Otherwise nothing was written:
+//   slow     the app stopped waiting (lib/txLimit) before anything was sent
+//   limit    the database's usage limit was reached (lib/usageLimit), also when the time limit
+//            ended a wait in which a try was turned down for it (`limit` on the TOO_SLOW error)
+//   offline  the server could not be reached
+//   refused / failed   the server turned it down / it went wrong on this phone
+const txEnd = (e, sent) => {
+  const slow = e?.code === TOO_SLOW, limit = limitHit(e) || (slow && e.limit === true)
+  if (sent && (slow || limit || NO_SERVER.has(e?.code))) return { status: 'unsure', why: limit ? 'limit' : slow ? 'slow' : 'lost', at: Date.now() }
+  if (limit) return { status: 'limit', at: Date.now() }
+  if (slow) return { status: 'slow' }
+  if (NO_SERVER.has(e?.code)) return { status: 'offline' }
+  return { status: refusedByServer(e) ? 'refused' : 'failed' }
+}
 
 const pastHeld = (name) => `Not saved: past months of ${name}. They wait for the saved copy of your entries online, so a month another phone filled in is never written over, and this phone does not have it yet. Nothing was changed; try again with signal.`
 
@@ -178,6 +222,9 @@ export function DataProvider({ children }) {
   const sessionUid = useRef(undefined)
   // Counts sessions, so a sign-out and the same account signing back in are two.
   const session = useRef(0)
+  // Past months changes that ended while no one was signed in: [{ uid, text }], said at the next
+  // sign-in (sayAs).
+  const carried = useRef([])
   // A sign-in made on this page (after a sign-out) shows nothing the SDK's cache
   // answers before the server does: that cache belongs to the device, not to the
   // account, and still holds whatever the last account could read. Signing in
@@ -196,6 +243,12 @@ export function DataProvider({ children }) {
         setTemplates(null); setInstances(null); setProperties(null); setMissions(null)
         setPlan(null); setPrefs(null); setCategoryConfig(undefined)
         setMeta({}); setUndoAction(null); setInFlight(0); setNotice(null)
+        // What a Past months change of an earlier session came to, held while no one was signed in.
+        if (uid && carried.current.length) {
+          const texts = [...new Set(carried.current.map((c) => (c.uid === uid ? c.text : OTHER_ACCOUNT)))]
+          carried.current = []
+          setNotice({ text: texts.join(' '), at: Date.now() })
+        }
         confirmedOnce.current = false
         sentOps.current.clear(); refusedOps.current.clear(); refusedMarks.current.clear()
         refusedSettles.current.clear(); tickLog.current.clear()
@@ -299,16 +352,51 @@ export function DataProvider({ children }) {
   const unsent = inFlight > 0 || Object.values(meta).some((x) => x.pending)
 
   // Every transaction goes through here: it starts only once a restart under way
-  // has ended, and while it runs no restart is made (restartNetwork).
-  const runTx = useCallback(async (fn) => {
+  // has ended, and while the app waits for it no restart is made (restartNetwork).
+  // The app waits at most TX_LIMIT_MS, the wait for a restart included (lib/txLimit):
+  // then the call fails with TOO_SLOW, and the transaction, if it goes on in the SDK,
+  // can no longer stage a write; `late(value, error)` hears how it ends, if it does.
+  // Once the app has stopped waiting, it no longer holds restarts back: a restart
+  // only switches the SDK's listen and write streams off and on, and a transaction's
+  // reads and commit are single requests that do not go through them (Firestore web
+  // SDK 4.8.0, Datastore invokeRPC), so a restart neither cuts one off nor sends it twice.
+  const runTx = useCallback(async (fn, late) => {
     txLive.current++
     try {
-      while (restarting.current) await restarting.current
-      return await runTransaction(db, fn)
+      return await runWithin(TX_LIMIT_MS, async ({ guard, stop }) => {
+        while (restarting.current) await restarting.current
+        stop()
+        return runTransaction(db, (tx) => fn(guard(tx)))
+      }, late)
     } finally {
       txLive.current--
     }
   }, [])
+
+  // Saying what a Past months change came to once the session that made it has ended (a
+  // sign-out, or another account): to the same account signed in again, in full; to another
+  // account, only that something ended (OTHER_ACCOUNT); with no one signed in, held for the next
+  // sign-in (carried). `uid`: the account that made it.
+  const sayAs = useCallback((uid, text) => {
+    if (!text) return
+    const now = sessionUid.current
+    if (now === uid) notify(text)
+    else if (now) notify(OTHER_ACCOUNT)
+    else carried.current.push({ uid, text })
+  }, [notify])
+
+  // Bills with a Past months Save, and entries with a Remove, on their way to the server
+  // ('save:<bill key>', 'remove:<entry id>'): the sheet keeps that Save or Remove off until the
+  // answer is in, whichever opening of it asked (pastSaving, pastRemoving).
+  const [pastGoing, setPastGoing] = useState(() => new Set())
+  const markGoing = useCallback((k, on) => setPastGoing((s) => {
+    if (s.has(k) === on) return s
+    const n = new Set(s)
+    if (on) n.add(k); else n.delete(k)
+    return n
+  }), [])
+  const pastSaving = useCallback((key) => pastGoing.has(`save:${key}`), [pastGoing])
+  const pastRemoving = useCallback((id) => pastGoing.has(`remove:${id}`), [pastGoing])
 
   // Restarts the SDK's network: its streams are closed and opened again, so a
   // connection that went bad is dropped. Nothing is written; every change the SDK
@@ -490,7 +578,7 @@ export function DataProvider({ children }) {
   const report = useCallback((label, e, made = session.current) => {
     console.error(`not saved: ${label}`, e)
     if (made !== session.current) return // the session that made it has ended
-    notify(notSaved(label, refusedByServer(e)))
+    notify(limitHit(e) ? limitNotSaved(label) : notSaved(label, refusedByServer(e)))
   }, [notify])
 
   // `quiet`: the caller says what went wrong itself (lib/offerWrite.js), so
@@ -893,10 +981,16 @@ export function DataProvider({ children }) {
   // (lib/pastMonths undoSaveText), which never sends the person to this Undo: when it did not go
   // through, the rows are noted (lib/pastAsked notePastWrote) so Past months of the bill offers
   // Remove beside each that still reads as written.
+  // It waits at most TX_LIMIT_MS (runTx). If the app stops waiting, the rows are noted as above
+  // and the notice says whether the deletes had been sent; should they be applied after all, a
+  // notice says so then. Once the session that asked has ended, its words go to sayAs.
   const undoPastSave = useCallback(async (t, written) => {
-    const made = session.current
+    const made = session.current, madeUid = sessionUid.current
+    const ours = () => made === session.current
+    const say = (text) => { if (!text) return; if (ours()) notify(text); else sayAs(madeUid, text) }
     let sent = false, out
     setInFlight((n) => n + 1)
+    const late = (v) => { if (v?.removed?.length) say(`Undo of the past entries of ${t.name} went through after all: ${pastSaidMonths(v.removed)} taken out.`) }
     try {
       out = await runTx(async (tx) => {
         const there = await Promise.all(written.map(({ id }) => tx.get(doc(db, 'instances', id))))
@@ -908,20 +1002,19 @@ export function DataProvider({ children }) {
         })
         if (res.removed.length) sent = true
         return res
-      })
+      }, late)
     } catch (e) {
       console.error(`undo of past months of ${t.name}`, e)
-      if (made !== session.current) return
-      const unreached = NO_SERVER.has(e?.code)
-      out = { status: unreached && sent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed' }
-      if (unreached) notePastWrote(t.key, written)
+      out = txEnd(e, sent)
+      // Rows that may still read as written: Past months offers Remove beside each.
+      if (['offline', 'unsure', 'slow', 'limit'].includes(out.status)) notePastWrote(t.key, written)
     } finally {
-      if (made === session.current) setInFlight((n) => n - 1)
+      if (ours()) setInFlight((n) => n - 1)
     }
-    if (made !== session.current) return
     const words = undoSaveText(out, t.name, written, t.type === 'Income')
-    if (words) notify(words)
-  }, [notify])
+    if (ours()) { if (words) notify(words); return }
+    say(words ?? `Undo of the past entries of ${t.name}: ${pastSaidMonths(out.removed)} taken out.`)
+  }, [notify, sayAs])
 
   // A bill's past months (lib/pastMonths), saved from its Past months sheet:
   // the rows pastRowsToWrite made, each written whole at its own id, and an
@@ -937,17 +1030,24 @@ export function DataProvider({ children }) {
   //    nothing is written, so the sheet keeps what was typed.
   // It is counted in flight while it runs, as every change is (the unsent
   // note), and its Undo is offered once the server has taken it. A second save
-  // of the same bill while one runs writes nothing, and a new try takes down
+  // of the same bill while one runs writes nothing (the sheet keeps Save off
+  // meanwhile: pastSaving), and a new try takes down
   // the last try's Not saved notice for the bill. What went wrong, or which
   // months were left, is told in a notice unless shown() says the sheet that
-  // saved is still open to say it itself. Answers
+  // saved is still open to say it itself. The app waits at most TX_LIMIT_MS
+  // (runTx): a Save it stopped waiting for frees the bill, the unsent note and
+  // the reconnect loop at once, and if the server applies it after all a notice
+  // says which months it added (and Past months offers Remove beside them).
+  // Once the session that saved has ended (a sign-out), nothing is offered to
+  // Undo and its words go to sayAs. Answers
   //   { status: 'saved', written, same, left }   ids written; ids already holding exactly the
   //       row asked for (asAsked: this Save's own when the server's answer to it was lost and the
   //       SDK ran it again, or another phone's just the same), with no Undo as this phone cannot
   //       know who wrote them; ids left as they were (another row there)
-  //   { status: 'unsure' }   the connection was lost after the write was sent: it may have been
-  //       applied, and nothing says it was not
-  //   { status: 'held' | 'busy' | 'offline' | 'refused' | 'failed' }   nothing written
+  //   { status: 'unsure', why, at }   the write was sent and no answer came (why: the connection
+  //       lost, the time limit, or the usage limit on a later try): it may have been applied,
+  //       and nothing says it was not
+  //   { status: 'held' | 'busy' | 'slow' | 'limit' | 'offline' | 'refused' | 'failed' }   nothing written
   // (PastMonthsSheet outcomeText says each in words).
   const pastBusy = useRef(new Set())
   const addPastMonths = useCallback(async (t, planned, shown = () => false) => {
@@ -963,14 +1063,31 @@ export function DataProvider({ children }) {
     if (!rows.length) {
       return { status: 'saved', written: [], same: seenSame.map((p) => p.id), left: seenLeft.map((p) => p.id) }
     }
-    const made = session.current
+    const made = session.current, madeUid = sessionUid.current
+    const ours = () => made === session.current
+    const say = (text) => { if (!text) return; if (ours()) notify(text); else sayAs(madeUid, text) }
     pastBusy.current.add(t.key)
+    markGoing(`save:${t.key}`, true)
     setInFlight((n) => n + 1)
     let written, same
     // Whether a try got as far as sending its writes. The SDK runs the function again when a
     // commit's answer is lost, so a later try can find the first one's rows there (asAsked), or
     // the whole call can end in "unavailable" after a commit the server applied.
     let sent = false
+    // The Save the app stopped waiting for, applied after all: only a try that staged its writes
+    // before then can be (lib/txLimit), so the rows it wrote are this phone's.
+    // A later try that found the months already as asked (a commit applied whose answer was lost or
+    // cut at lib/rpcTimeout's limit, or another phone's same entry) wrote nothing: what is there is
+    // said, not who wrote it, which this phone cannot know.
+    const late = (v) => {
+      if (v?.written?.length) {
+        notePastLate(t.key, v.written)
+        say(pastLate(t.name, v.written))
+      } else if (v?.same?.length) {
+        const one = v.same.length === 1
+        say(`Past months of ${t.name}: ${pastSaidMonths(v.same)} ${one ? 'has' : 'have'} exactly the ${one ? 'entry' : 'entries'} you asked for, found there once the server answered the Save that had no answer within ${TX_LIMIT_S} seconds.`)
+      }
+    }
     try {
       ({ written, same } = await runTx(async (tx) => {
         const there = await Promise.all(rows.map(({ id }) => tx.get(doc(db, 'instances', id))))
@@ -978,33 +1095,33 @@ export function DataProvider({ children }) {
         for (const { id, data } of free) tx.set(doc(db, 'instances', id), data)
         if (free.length) sent = true
         return { written: free, same: rows.filter((r, i) => there[i].exists() && asAsked(there[i].data(), r.data)) }
-      }))
+      }, late))
     } catch (e) {
       console.error(`not saved: past months of ${t.name}`, e)
-      if (made !== session.current) return { status: 'refused', written: [], same: [], left: [] }
-      // No connection (the SDK gives up on reaching the server), the server
-      // turning it down, or something on this phone before it was sent. With no
-      // connection after a try was sent, nobody knows whether the server applied it.
-      const unreached = NO_SERVER.has(e?.code)
-      const status = unreached && sent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed'
-      if (!shown()) notify(status === 'unsure' ? pastUnsure(t.name) : status === 'offline' ? pastOffline(t.name) : notSaved(`past months of ${t.name}`, status === 'refused'))
-      return { status, written: [], same: [], left: [] }
+      // No connection (the SDK gives up on reaching the server), no answer in time, the usage
+      // limit, the server turning it down, or something on this phone before it was sent. With no
+      // answer after a try was sent, nobody knows whether the server applied it.
+      const end = txEnd(e, sent)
+      if (!shown()) say(pastEndText(t.name, end))
+      return { ...end, written: [], same: [], left: [] }
     } finally {
       pastBusy.current.delete(t.key)
-      if (made === session.current) setInFlight((n) => n - 1)
+      markGoing(`save:${t.key}`, false)
+      if (ours()) setInFlight((n) => n - 1)
     }
-    if (made !== session.current) return { status: 'saved', written: [], same: [], left: [] }
     same = [...seenSame, ...same]
     const left = [...seenLeft, ...rows.filter((r) => !written.includes(r) && !same.includes(r))]
-    if (written.length) {
-      const n = written.length
-      const label = `Added ${n} past ${n === 1 ? 'entry' : 'entries'}: ${t.name}`
-      const token = takeToken()
-      offer(label, () => undoPastSave(t, written), token)
+    const n = written.length
+    if (!ours()) {
+      // The session that saved has ended: the sheet that asked is gone, and no Undo is offered.
+      if (n) notePastLate(t.key, written)
+      say(pastLeft(t.name, n, left, same) + (n ? ` ${n === 1 ? 'It was' : 'They were'} added by a Save that ended after the sign-in changed, so there is no Undo: until the app is closed, Past months of the bill has Remove beside ${n === 1 ? 'it' : 'each'}.` : ''))
+    } else {
+      if (n) offer(`Added ${n} past ${n === 1 ? 'entry' : 'entries'}: ${t.name}`, () => undoPastSave(t, written), takeToken())
+      if ((left.length || same.length) && !shown()) notify(pastLeft(t.name, n, left, same))
     }
-    if ((left.length || same.length) && !shown()) notify(pastLeft(t.name, written.length, left, same))
-    return { status: 'saved', written: written.map((r) => r.id), same: same.map((r) => r.id), left: left.map((r) => r.id) }
-  }, [synced, notify, offer, undoPastSave])
+    return { status: 'saved', written: written.map((r) => r.id), same: same.map((r) => r.id), left: left.map((r) => r.id), ...(ours() ? {} : { noUndo: true }) }
+  }, [synced, notify, offer, undoPastSave, sayAs, markGoing])
 
   // Remove on a Past months line: the entry `id` of bill `t`, which a Save asked to read `data`.
   // One transaction, like the Save: the row is read on the server and deleted only if it still
@@ -1015,21 +1132,30 @@ export function DataProvider({ children }) {
   // no row at that id and this phone sees no other entry of the bill in that month. Answers
   //   { status: 'removed' }                       taken off; Undo offered
   //   { status: 'gone' | 'changed', sent, now }   not there, or not as asked (`now`: the server's row)
-  //   { status: 'unsure' }                        the delete was sent and its answer lost
-  //   { status: 'busy' | 'offline' | 'refused' | 'failed' }   nothing deleted
+  //   { status: 'unsure', why, at }               the delete was sent and no answer came
+  //   { status: 'busy' | 'slow' | 'limit' | 'offline' | 'refused' | 'failed' }   nothing deleted
   // `sent`: an earlier try of this call staged its delete and the SDK ran the function again (the
   // commit turned down as the row changed meanwhile, or its answer lost), so the row's state may be
   // that try's doing; the words then claim neither (lib/pastMonths removeText). When the sheet that asked
   // is gone (shown() false), a notice says what happened instead (lib/pastMonths removeText).
+  // Each transaction waits at most TX_LIMIT_MS (runTx); one the app stopped waiting for frees the
+  // entry and the unsent note at once, and if the server applies it after all a notice says so.
+  // Once the session that asked has ended, nothing is offered to Undo and the words go to sayAs.
   const removeBusy = useRef(new Set())
   const removePastEntry = useCallback(async (t, id, data, shown = () => false) => {
     if (removeBusy.current.has(id)) return { status: 'busy' }
     const label = monthLabel(data.year, data.month)
-    const made = session.current
+    const made = session.current, madeUid = sessionUid.current
+    const ours = () => made === session.current
+    const say = (text) => { if (!text) return; if (ours()) notify(text); else sayAs(madeUid, text) }
     const ref = doc(db, 'instances', id)
+    // To put an entry back once there is no Undo for it.
+    const again = (row) => `To put it back, open Past months of the bill, keep ${label}${row && 'amount' in row ? ` at ${fmtExact(row.amount)}` : ''} and Save.`
     removeBusy.current.add(id)
+    markGoing(`remove:${id}`, true)
     setInFlight((n) => n + 1)
     let sent = false, out
+    const late = (v) => { if (v?.status === 'removed') say(`Past months of ${t.name}: the entry for ${label} was removed after all, by the Remove that had no answer within ${TX_LIMIT_S} seconds. There is no Undo for it. ${again(v.row)}`) }
     try {
       out = await runTx(async (tx) => {
         const snap = await tx.get(ref)
@@ -1039,27 +1165,33 @@ export function DataProvider({ children }) {
         tx.delete(ref)
         sent = true
         return { status: 'removed', row }
-      })
+      }, late)
     } catch (e) {
       console.error(`not removed: past month ${label} of ${t.name}`, e)
-      if (made !== session.current) return { status: 'refused' }
-      const unreached = NO_SERVER.has(e?.code)
-      out = { status: unreached && sent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed' }
+      out = txEnd(e, sent)
     } finally {
       removeBusy.current.delete(id)
-      if (made === session.current) setInFlight((n) => n - 1)
+      markGoing(`remove:${id}`, false)
+      if (ours()) setInFlight((n) => n - 1)
     }
-    if (made !== session.current) return { status: 'refused' }
+    if (out.status === 'removed' && !ours()) {
+      say(`Past months of ${t.name}: the entry for ${label} was removed, by a Remove that ended after the sign-in changed. There is no Undo for it. ${again(out.row)}`)
+      return { status: 'removed' }
+    }
     if (out.status === 'removed') {
       const { row } = out
       const undoLabelText = `Removed: ${t.name}, ${label}`
       offer(undoLabelText, async () => {
         // Another entry of the bill in that month on this phone: not put back beside it.
         const other = latest.current.stored.some((r) => r.id !== id && r.templateKey === row.templateKey && r.year === row.year && r.month === row.month)
-        const said = (o) => { const w = removeUndoText(o, t.name, label, row); if (w) notify(w) }
+        const undoMade = session.current, undoUid = sessionUid.current
+        const undoOurs = () => undoMade === session.current
+        const sayUndo = (text) => { if (!text) return; if (undoOurs()) notify(text); else sayAs(undoUid, text) }
+        const said = (o) => sayUndo(removeUndoText(o, t.name, label, row))
         if (other) return said({ status: 'occupied' })
         let undoSent = false, back
         setInFlight((n) => n + 1)
+        const lateBack = (v) => { if (v === 'back') sayUndo(`Past months of ${t.name}: the entry for ${label} is back in place, after the Undo that had no answer within ${TX_LIMIT_S} seconds.`) }
         try {
           back = await runTx(async (tx) => {
             const snap = await tx.get(ref)
@@ -1067,25 +1199,23 @@ export function DataProvider({ children }) {
             tx.set(ref, row)
             undoSent = true
             return 'back'
-          })
+          }, lateBack)
         } catch (e) {
           console.error(`undo of remove: past month ${label} of ${t.name}`, e)
-          if (made !== session.current) return
-          const unreached = NO_SERVER.has(e?.code)
-          const status = unreached && undoSent ? 'unsure' : unreached ? 'offline' : refusedByServer(e) ? 'refused' : 'failed'
-          said({ status })
+          said(txEnd(e, undoSent))
           return
         } finally {
-          if (made === session.current) setInFlight((n) => n - 1)
+          if (undoOurs()) setInFlight((n) => n - 1)
         }
         if (back === 'occupied') said({ status: 'occupied' })
+        else if (!undoOurs()) sayUndo(`Past months of ${t.name}: the entry for ${label} is back in place, by an Undo that ended after the sign-in changed.`)
       }, takeToken())
       return { status: 'removed' }
     }
-    const answer = { status: out.status, sent: !!out.sent, now: out.now || null }
-    if (!shown()) { const w = removeText({ ...answer, now: null }, label); if (w) notify(`Past months of ${t.name}: ${w}`) }
+    const answer = { ...out, sent: !!out.sent, now: out.now || null }
+    if (!shown()) { const w = removeText({ ...answer, now: null }, label); if (w) say(`Past months of ${t.name}: ${w}`) }
     return answer
-  }, [notify, offer])
+  }, [notify, offer, sayAs, markGoing])
 
   // Whether entry `id` is stored on this phone exactly as `data` asked (lib/pastMonths asAsked).
   const pastAsAsked = useCallback((id, data) => asAsked(latest.current.byId.get(id), data), [])
@@ -1442,14 +1572,14 @@ export function DataProvider({ children }) {
     setDormant, saveProperty, addProperty, markPropertySold, savePlan, savePlanUndoable, savePrefs, deleteInstance, signOut,
     addMission, saveMission, deleteMission, effectiveAmount, contributionKeys,
     undoAction, clearUndo, unsent, planned, viewConfirmed: synced,
-    saveBalances, payAhead, addPastMonths, pastAsAsked, removePastEntry,
+    saveBalances, payAhead, addPastMonths, pastAsAsked, removePastEntry, pastSaving, pastRemoving,
   }), [effectiveAmount, contributionKeys, user, ready, error, templates, instances, offSchedule, properties, missions, plan, prefs, categorySignature,
     notice, dismissNotice, retireAction,
     materializeMonth, setPaid, updateInstance, addAdhoc, saveTemplate, addTemplate,
     addOneOff,
     setDormant, saveProperty, addProperty, markPropertySold, savePlan, savePlanUndoable, savePrefs, deleteInstance, templateFor, needsReview, addMission, saveMission, deleteMission,
     undoAction, clearUndo, unsent, planned, synced,
-    saveBalances, payAhead, addPastMonths, pastAsAsked, removePastEntry])
+    saveBalances, payAhead, addPastMonths, pastAsAsked, removePastEntry, pastSaving, pastRemoving])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

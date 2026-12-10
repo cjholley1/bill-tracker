@@ -132,13 +132,20 @@ const F = vi.hoisted(() => {
       }
     },
   }
-  // The SDK's network switch: each call is counted, in order.
+  // The SDK's network switch: each switch is counted, in order, when the SDK runs it. The SDK
+  // runs them in its one queue, in the order asked, each once the one before has answered.
   f.net = []
   // netOff and netOn stand in for the SDK's switch (a test can make one hang or throw).
   f.netOff = async () => {}
   f.netOn = async () => {}
-  f.api.disableNetwork = (...x) => { f.net.push('off'); return f.netOff(...x) }
-  f.api.enableNetwork = (...x) => { f.net.push('on'); return f.netOn(...x) }
+  f.queue = Promise.resolve()
+  const queued = (what, run) => {
+    const out = f.queue.then(() => { f.net.push(what); return run() })
+    f.queue = out.catch(() => {})
+    return out
+  }
+  f.api.disableNetwork = (...x) => queued('off', () => f.netOff(...x))
+  f.api.enableNetwork = (...x) => queued('on', () => f.netOn(...x))
   f.DEL = DEL
   return f
 })
@@ -193,7 +200,7 @@ const row = (m) => ({ id: `phone_2026-${String(m).padStart(2, '0')}`, data: { te
 
 function seed({ cached = false } = {}) {
   F.cols = new Map(); F.subs = []; F.writes = []; F.commits = []; F.fromCache = cached; F.hold = false; F.held = []; F.net = []
-  F.netOff = async () => {}; F.netOn = async () => {}
+  F.netOff = async () => {}; F.netOn = async () => {}; F.queue = Promise.resolve()
   F.tx = { runs: 0, reads: [], fail: null, meanwhile: null }
   H.slots = []
   F.cols.set('templates', new Map([[phone.key, { ...phone }]]))
@@ -329,7 +336,7 @@ describe('the way to the server gone, then back', () => {
     F.hold = true
     const saving = value.addPastMonths(phone, [row(7)])
     await pass(0)
-    await outage(30_000)
+    await outage(10_000)
     await pass(RECONNECT.GRACE_MS)
     expect(F.net).toEqual([])
     NET.through = false
@@ -439,6 +446,9 @@ describe('never tried before this session\'s view was the server\'s once', () =>
   })
 })
 
+// The app waits at most 30 s for a transaction (lib/txLimit TX_LIMIT_MS); the outages below end
+// within it, so the answer comes while the app still waits. Past it, see 'a transaction the app
+// stopped waiting for'.
 describe('never during a transaction', () => {
   it('a Past months Save under way: the restart owed waits for its answer, then is made', async () => {
     seed()
@@ -446,8 +456,8 @@ describe('never during a transaction', () => {
     const saving = value.addPastMonths(phone, [row(11)])
     await pass(0)
     expect(F.held).toHaveLength(1)
-    await outage(30_000)
-    await pass(60_000)
+    await outage(10_000)
+    await pass(5000)
     expect(F.net).toEqual([])
     F.held.shift()()
     await saving
@@ -464,8 +474,8 @@ describe('never during a transaction', () => {
     const undoing = value.undoAction.undo()
     await pass(0)
     expect(F.held).toHaveLength(1)
-    await outage(30_000)
-    await pass(60_000)
+    await outage(10_000)
+    await pass(5000)
     expect(F.net).toEqual([])
     F.held.shift()()
     await undoing
@@ -481,8 +491,8 @@ describe('never during a transaction', () => {
     const removing = value.removePastEntry(phone, row(8).id, row(8).data)
     await pass(0)
     expect(F.held).toHaveLength(1)
-    await outage(30_000)
-    await pass(60_000)
+    await outage(10_000)
+    await pass(5000)
     expect(F.net).toEqual([])
     F.held.shift()()
     expect((await removing).status).toBe('removed')
@@ -493,8 +503,8 @@ describe('never during a transaction', () => {
     const undoing = value.undoAction.undo()
     await pass(0)
     expect(F.held).toHaveLength(1)
-    await outage(30_000)
-    await pass(60_000)
+    await outage(10_000)
+    await pass(5000)
     expect(offs()).toBe(1)
     F.held.shift()()
     await undoing
@@ -519,6 +529,61 @@ describe('never during a transaction', () => {
     expect(F.net).toEqual(['off', 'on'])
     expect(F.tx.runs).toBe(1)
     expect(F.writes.map(([op, ref]) => [op, ref.id])).toEqual([['set', 'phone_2026-09']])
+  })
+})
+
+// A transaction whose answer never comes holds nothing back for good: the app stops waiting at
+// 30 s, and from then on a restart owed is made even though the request may still be out.
+describe('a transaction the app stopped waiting for', () => {
+  it('a Save whose answer is lost on a connection that stays open: answered at 30 s, the bill and the unsent note freed, the restart owed made; the late answer is then said and nothing is written twice', async () => {
+    seed()
+    F.hold = true
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let answer = null
+    value.addPastMonths(phone, [row(11)]).then((o) => { answer = o })
+    await pass(0)
+    expect(F.held).toHaveLength(1)
+    await pass(29_999)
+    expect(answer).toBe(null)
+    expect(value.unsent).toBe(true)
+    await pass(1)
+    expect(answer).toEqual({ status: 'unsure', why: 'slow', at: expect.any(Number), written: [], same: [], left: [] })
+    expect(value.unsent).toBe(false)
+    expect(value.pastSaving(phone.key)).toBe(false)
+    expect(value.notice.text).toBe('Past months of Comet Mobile: not sure they were saved. No answer came within 30 seconds after Save was sent, so this phone cannot tell whether the server took it. Open Past months of the bill once you have signal: its months show what is there, with Remove beside an entry just as you asked for it until the app is closed.')
+    // The way gone and back while the request is still out: the restart is made.
+    await outage(10_000)
+    await pass(RECONNECT.GRACE_MS + 100)
+    expect(F.net).toEqual(['off', 'on'])
+    expect(F.held).toHaveLength(1)
+    // The answer comes after all: the row was written once, and the notice says so.
+    F.held.shift()()
+    await pass(0)
+    expect(F.writes.map(([op, ref]) => [op, ref.id])).toEqual([['set', 'phone_2026-11']])
+    expect(value.notice.text).toBe('Past months of Comet Mobile: the Save that had no answer within 30 seconds went through after all: Nov 2026 added. There is no Undo for it; until the app is closed, Past months of the bill has Remove beside it.')
+    expect(value.undoAction).toBe(null)
+    err.mockRestore()
+  })
+  it('a Save asked for while a restart hangs: answered at 30 s, "not saved" (nothing was sent), and it never starts once the restart ends', async () => {
+    seed()
+    const off = gate()
+    F.netOff = () => off.p
+    await outage(20_000)
+    await pass(RECONNECT.GRACE_MS)
+    expect(F.net).toEqual(['off'])
+    confirm()
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let answer = null
+    value.addPastMonths(phone, [row(9)]).then((o) => { answer = o })
+    await pass(30_000)
+    expect(answer).toEqual({ status: 'slow', written: [], same: [], left: [] })
+    expect(value.notice.text).toBe('Not saved: past months of Comet Mobile. 30 seconds passed with no answer from the server, so the app stopped waiting. The months had not been sent yet, so nothing was changed. Try again from Past months of the bill.')
+    expect(value.unsent).toBe(false)
+    off.open()
+    await pass(60_000)
+    expect(F.tx.runs).toBe(0)
+    expect(F.writes).toEqual([])
+    err.mockRestore()
   })
 })
 

@@ -571,7 +571,7 @@ describe('a Save whose answer was lost', () => {
     const planned = plan(phone, { y: 2026, m: 10 })
     F.tx.failAfter = Object.assign(new Error('unavailable'), { code: 'unavailable' })
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect(await value.addPastMonths(phone, planned)).toEqual({ status: 'unsure', written: [], same: [], left: [] })
+    expect(await value.addPastMonths(phone, planned)).toEqual({ status: 'unsure', why: 'lost', at: expect.any(Number), written: [], same: [], left: [] })
     err.mockRestore()
     render(); await settle()
     for (const p of planned) expect(storedDoc('instances', p.id)).toEqual(p.data)
@@ -607,19 +607,29 @@ describe('a Save whose answer was lost', () => {
     expect([...F.cols.get('instances').keys()].filter((k) => k.startsWith('phone_2026-')).sort()).toEqual(['phone_2026-09', 'phone_2026-10'])
   })
 
-  it('an answer that comes after a sign-out offers no Undo and claims nothing written for the new session', async () => {
-    seed(ALL, {})
-    const planned = plan(phone, { y: 2026, m: 10 })
-    F.hold = true
-    const going = value.addPastMonths(phone, planned)
-    for (let i = 0; i < 20 && !F.held.length; i++) await Promise.resolve()
-    expect(F.held.length).toBe(1)
-    AUTH.cb(null)
-    render()
-    F.held.splice(0).forEach((r) => r())
-    expect(await going).toEqual({ status: 'saved', written: [], same: [], left: [] })
-    render()
-    expect(value.undoAction).toBe(null)
+  it('an answer that comes after a sign-out offers no Undo, and is said in words when that account signs in again; another account hears only that something ended', async () => {
+    for (const next of ['u1', 'u2']) {
+      seed(ALL, {})
+      AUTH.cb({ uid: 'u1' }); render(); await settle()
+      const planned = plan(phone, { y: 2026, m: 10 })
+      F.hold = true
+      const going = value.addPastMonths(phone, planned)
+      for (let i = 0; i < 20 && !F.held.length; i++) await Promise.resolve()
+      expect(F.held.length).toBe(1)
+      AUTH.cb(null)
+      render()
+      F.held.splice(0).forEach((r) => r())
+      // What the server did, as it did it (the sheet notes it), with nothing to Undo.
+      expect(await going).toEqual({ status: 'saved', written: ids, same: [], left: [], noUndo: true })
+      render()
+      expect(value.undoAction).toBe(null)
+      expect(value.notice).toBe(null)   // no one is signed in to read it
+      AUTH.cb({ uid: next }); render()
+      expect(value.notice.text).toBe(next === 'u1'
+        ? 'Past months of Comet Mobile: 2 added. They were added by a Save that ended after the sign-in changed, so there is no Undo: until the app is closed, Past months of the bill has Remove beside each.'
+        : 'A change made in Past months before the sign-in on this phone changed ended after the change. To see what is stored, sign in to the account it was made in and open Past months of the bill.')
+      expect(value.notice.text).not.toMatch(next === 'u1' ? /^$/ : /Comet|Oct|Nov|61/)
+    }
   })
 })
 
@@ -784,7 +794,7 @@ describe('Remove on a Past months line (removePastEntry, lead 19:22 M1)', () => 
     oct = asked()
     F.tx.failAfter = UNAVAILABLE()
     const err = quiet()
-    expect(await value.removePastEntry(phone, oct.id, oct.data)).toEqual({ status: 'unsure', sent: false, now: null })
+    expect(await value.removePastEntry(phone, oct.id, oct.data)).toEqual({ status: 'unsure', why: 'lost', at: expect.any(Number), sent: false, now: null })
     err.mockRestore()
     render(); await settle()
     expect(value.undoAction).toBe(null)
@@ -803,8 +813,9 @@ describe('Remove on a Past months line (removePastEntry, lead 19:22 M1)', () => 
     expect(String(said() ?? '')).not.toContain('Not put back')
   })
 
-  it('a second tap while one is on its way does nothing; an answer after a sign-out offers no Undo', async () => {
+  it('a second tap while one is on its way does nothing; an answer after a sign-out offers no Undo and is said at the next sign-in', async () => {
     const oct = asked()
+    AUTH.cb({ uid: 'u1' }); render(); await settle()
     F.hold = true
     const going = value.removePastEntry(phone, oct.id, oct.data)
     for (let i = 0; i < 20 && !F.held.length; i++) await Promise.resolve()
@@ -812,9 +823,11 @@ describe('Remove on a Past months line (removePastEntry, lead 19:22 M1)', () => 
     AUTH.cb(null)
     render()
     F.held.splice(0).forEach((r) => r())
-    expect((await going).status).toBe('refused')
+    expect((await going).status).toBe('removed')
     render()
     expect(value.undoAction).toBe(null)
+    AUTH.cb({ uid: 'u1' }); render()
+    expect(said()).toBe('Past months of Comet Mobile: the entry for Oct 2026 was removed, by a Remove that ended after the sign-in changed. There is no Undo for it. To put it back, open Past months of the bill, keep Oct 2026 at $61 and Save.')
   })
 
   it('when the sheet that asked is still open it says nothing in the app notice', async () => {

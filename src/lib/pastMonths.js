@@ -24,6 +24,26 @@ import { newRow } from './materialize'
 import { addMonths, MONTHS, ordinalDay } from './dates'
 import { parseAmount, amountProblem, amountText, fmtExact } from './money'
 import { directionOf, storedTransfer } from './savings'
+import { TX_LIMIT_MS } from './txLimit'
+import { limitResetText } from './usageLimit'
+
+// How the four Past months transactions (Save, its Undo, Remove, its Undo) can end with no result,
+// in words shared by the sheet and the app's notice (DataContext txEnd gives the status):
+//   'slow'     no answer within TX_LIMIT_MS and nothing had been sent, so nothing was changed
+//   'limit'    the database's usage limit was reached and nothing had been sent; `at` is when
+//   'unsure'   something was sent and no answer says whether it was applied; `why` says what
+//              ended the wait: 'lost' (the connection), 'slow' (the time limit) or 'limit'
+export const TX_LIMIT_S = TX_LIMIT_MS / 1000
+export const SLOW_WORDS = `${TX_LIMIT_S} seconds passed with no answer from the server, so the app stopped waiting.`
+export const LIMIT_WORDS = "the database's usage limit was reached"
+/** "the connection was lost after Save was sent", and so on, for `why`. */
+export function unsureCause(why, what) {
+  if (why === 'slow') return `no answer came within ${TX_LIMIT_S} seconds after ${what} was sent`
+  if (why === 'limit') return `${LIMIT_WORDS} while ${what} was being sent`
+  return `the connection was lost after ${what} was sent`
+}
+/** The reset sentence after a not-sure answer that ended on the usage limit, with its leading space. */
+export const unsureTail = ({ why, at }) => (why === 'limit' ? ` ${limitResetText(at)}` : '')
 
 // How far back a start can be chosen: 36 months before this month, so three
 // whole years end at last month. One Save is one transaction, and the busiest
@@ -198,8 +218,10 @@ export function asAsked(row, data) {
 // `now` is what the month's entry reads now when it was changed elsewhere (or null). `sent`: a try
 // of this Remove staged its delete and the SDK ran it again (its commit turned down because another phone
 // changed the row meanwhile, or its answer lost), so what is there now may be that try's doing or another
-// phone's, and the words claim neither. Null for a Remove that took the entry (its Undo says so) or is under way.
-export function removeText({ status, sent = false, now = null }, label) {
+// phone's, and the words claim neither. Null for a Remove that took the entry (its Undo says so).
+// 'busy': a Remove of the same entry made before (from an earlier opening of the sheet) is still
+// waiting for its answer, which comes within the time limit; this one sent nothing.
+export function removeText({ status, sent = false, now = null, why = 'lost', at = Date.now() }, label) {
   const reads = now ? ` and now reads ${now}` : ''
   if (status === 'gone') return sent
     ? `The entry for ${label} is no longer there. This phone cannot tell whether this Remove took it or another phone did, so there is no Undo for it.`
@@ -208,7 +230,10 @@ export function removeText({ status, sent = false, now = null }, label) {
     ? `${label} holds an entry another phone changed or wrote${now ? `: ${now}` : ''}. It is left as it is.`
     : `Not removed: the entry for ${label} was changed on another phone${reads}, so it is left as it is.`
   if (status === 'offline') return 'Not removed: there is no connection to the server. An entry is removed only while the server can check that it is still just as you asked for it, so Remove is not kept to send later. Tap Remove again once you have signal.'
-  if (status === 'unsure') return `Not sure it was removed: the connection was lost after Remove was sent, so this phone cannot tell whether the server took it. Once there is signal, ${label} shows what is there.`
+  if (status === 'unsure') return `Not sure it was removed: ${unsureCause(why, 'Remove')}, so this phone cannot tell whether the server took it. Once there is signal, ${label} shows what is there.${unsureTail({ why, at })}`
+  if (status === 'slow') return `Not removed: ${SLOW_WORDS} Remove had not been sent yet, so nothing was changed. Tap Remove again.`
+  if (status === 'limit') return `Not removed: ${LIMIT_WORDS}, so nothing was changed. ${limitResetText(at)} Tap Remove again after that.`
+  if (status === 'busy') return `Not sent: a Remove of this entry made before is still waiting for the server's answer, for at most ${TX_LIMIT_S} seconds more. What it came to is said once it is in.`
   if (status === 'refused') return 'Not removed: the server refused it, so nothing was changed.'
   if (status === 'failed') return 'Not removed: it went wrong on this phone before it was sent, so nothing was changed.'
   return null
@@ -220,12 +245,14 @@ export const entryText = (r, isIncome = false) => `${'amount' in r ? fmtExact(r.
 // What an Undo of such a Remove came to, when it did not put the entry back (DataContext). `row` is
 // the entry removed. The words never send the person to an Undo: the bar does not stay up, so they
 // say what can be done instead (save the month again from Past months).
-export function removeUndoText({ status }, name, label, row = null) {
+export function removeUndoText({ status, why = 'lost', at: when = Date.now() }, name, label, row = null) {
   const at = row && 'amount' in row ? ` at ${fmtExact(row.amount)}` : ''
   const again = `To put it back, open Past months of the bill once you have signal, keep ${label}${at} and Save.`
   if (status === 'occupied') return `Not put back: ${label} of ${name} has an entry again, so the removed one is not written over it. It is left as it is.`
   if (status === 'offline') return `Not undone: there is no connection to the server, so the entry for ${label} of ${name} is still removed. Nothing was kept to send later. ${again}`
-  if (status === 'unsure') return `Not sure the entry for ${label} of ${name} was put back: the connection was lost after Undo was sent. Once there is signal, Past months of the bill shows what is there; if ${label} is listed to fill in, it is not back. ${again}`
+  if (status === 'unsure') return `Not sure the entry for ${label} of ${name} was put back: ${unsureCause(why, 'Undo')}. Once there is signal, Past months of the bill shows what is there; if ${label} is listed to fill in, it is not back. ${again}${unsureTail({ why, at: when })}`
+  if (status === 'slow') return `Not undone: ${SLOW_WORDS} The Undo had not been sent yet, so the entry for ${label} of ${name} is still removed. ${again}`
+  if (status === 'limit') return `Not undone: ${LIMIT_WORDS}, so the entry for ${label} of ${name} is still removed. ${limitResetText(when)} ${again}`
   if (status === 'refused') return `Not undone: the server refused it, so the entry for ${label} of ${name} is still removed.`
   if (status === 'failed') return `Not undone: it went wrong on this phone before it was sent, so the entry for ${label} of ${name} is still removed.`
   return null
@@ -236,7 +263,7 @@ export function removeUndoText({ status }, name, label, row = null) {
 //   { status: 'done', removed, left, gone, sent }  removed: taken out; left: [{ ...row, now }] changed
 //       since the Save wrote them, left as they are; gone: already not there. `sent`: an earlier try
 //       of this Undo staged its deletes and the SDK ran it again, so a row gone may be its doing.
-//   { status: 'offline' | 'unsure' | 'refused' | 'failed' }
+//   { status: 'offline' | 'unsure' | 'slow' | 'limit' | 'refused' | 'failed', why, at }
 // Null when every entry was taken out. As with Remove, the words never send the person to an Undo.
 export function undoSaveText(o, name, written, isIncome = false) {
   const n = written.length
@@ -244,7 +271,9 @@ export function undoSaveText(o, name, written, isIncome = false) {
   const are = n === 1 ? 'is' : 'are'
   const where = 'Once you have signal, open Past months of the bill: until this app is closed, a month still holding the entry this Save wrote has Remove beside it.'
   if (o.status === 'offline') return `Not undone: there is no connection to the server, so ${entries} ${are} still in. Nothing was kept to send later. ${where}`
-  if (o.status === 'unsure') return `Not sure ${entries} ${n === 1 ? 'was' : 'were'} taken out: the connection was lost after Undo was sent, so this phone cannot tell whether the server took it. ${where}`
+  if (o.status === 'unsure') return `Not sure ${entries} ${n === 1 ? 'was' : 'were'} taken out: ${unsureCause(o.why, 'Undo')}, so this phone cannot tell whether the server took it. ${where}${unsureTail({ why: o.why, at: o.at ?? Date.now() })}`
+  if (o.status === 'slow') return `Not undone: ${SLOW_WORDS} The Undo had not been sent yet, so ${entries} ${are} still in. ${where}`
+  if (o.status === 'limit') return `Not undone: ${LIMIT_WORDS}, so ${entries} ${are} still in. ${limitResetText(o.at ?? Date.now())} ${where}`
   if (o.status === 'refused') return `Not undone: the server refused it, so ${entries} ${are} still in.`
   if (o.status === 'failed') return `Not undone: it went wrong on this phone before it was sent, so ${entries} ${are} still in.`
   const { removed = [], left = [], gone = [], sent = false } = o
