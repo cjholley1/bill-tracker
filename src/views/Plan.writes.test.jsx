@@ -86,29 +86,25 @@ describe('a slider writes once, when it is let go', () => {
     expect(savePlan).not.toHaveBeenCalled()
     expect(sliders(p)[0].props.value).toBe(30)
   })
-  it('leaving the screen with a slider held keeps what it was set to', () => {
+  it('leaving the screen with a slider held, not let go, writes nothing', () => {
     const savePlan = plan()
     const p = mount(Plan)
     sliders(p)[0].props.onDrag(22)
     p.unmount()
-    expect(savePlan).toHaveBeenCalledTimes(1)
-    expect(savePlan.mock.calls[0][0].envelopes[0].pct).toBe(22)
+    expect(savePlan).not.toHaveBeenCalled()
   })
-  it('the phone leaving the app with a slider held keeps what it was set to, once', () => {
+  it('the phone leaving the app with a slider held writes nothing: the slider puts its figure back, and the card shows what is stored', () => {
     const savePlan = plan()
     const p = mount(Plan)
+    expect(doc.handlers.size).toBe(0)                    // the Plan itself does nothing when the app is left
     sliders(p)[0].props.onDrag(22)
     doc.visibilityState = 'hidden'
     for (const h of [...doc.handlers]) h()
-    expect(savePlan).toHaveBeenCalledTimes(1)
-    expect(savePlan.mock.calls[0][0].envelopes[0].pct).toBe(22)
-    doc.visibilityState = 'visible'
-    sliders(p)[0].props.onDrag(25)
-    for (const h of [...doc.handlers]) h()                // coming back writes nothing
-    expect(savePlan).toHaveBeenCalledTimes(1)
+    sliders(p)[0].props.onDrag(30); sliders(p)[0].props.onCancel()   // what the slider does then (Plan.slider.test.jsx)
+    p.rerender()
+    expect(sliders(p)[0].props.value).toBe(30)
     p.unmount()
-    expect(savePlan).toHaveBeenCalledTimes(2)
-    expect(doc.handlers.size).toBe(0)
+    expect(savePlan).not.toHaveBeenCalled()
   })
   it('the write is not waited for, and a refused one puts the stored figure back on screen', () => {
     const savePlan = plan()

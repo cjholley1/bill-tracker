@@ -202,7 +202,7 @@ describe('what it says about the bill and the connection', () => {
   it('without the server\'s confirmed copy, says it is waiting and why; the list can be typed in but Save writes nothing', () => {
     ctx.current.viewConfirmed = false
     const { s } = open()
-    expect(textOf(s.tree)).toContain('Waiting for the server\'s copy, so a month another phone filled in is never written over. What you type is kept; Save comes on by itself.')
+    expect(textOf(s.tree)).toContain('Waiting for the saved copy online, so another phone\'s months are never written over. Your typing is kept; Save comes on by itself.')
     choose(s, '2026-09')
     amountFor(s, 'Sep 2026').props.onChange({ target: { value: '58.20' } })
     expect(amountFor(s, 'Sep 2026').props.value).toBe('58.20')
@@ -223,7 +223,7 @@ describe('what it says about the bill and the connection', () => {
     const nov = { id: 'phone_2026-11', templateKey: 'phone', year: 2026, month: 11, name: 'Comet Mobile', type: 'Expense', amount: -70, paid: true }
     ctx.current = { ...ctx.current, viewConfirmed: true, instances: [oct, nov] }
     s.rerender()
-    expect(textOf(s.tree)).not.toContain('Waiting for the server')
+    expect(textOf(s.tree)).not.toContain('Waiting for the saved copy online')
     expect(amountFor(s, 'Sep 2026').props.value).toBe('58.20')
     expect(boxFor(s, 'Aug 2026').props['aria-checked']).toBe(false)
     expect(textOf(s.tree)).toContain('Nov 2026Already has an entry: $70, paid. Left as it is.')
@@ -241,7 +241,7 @@ describe('what it says about the bill and the connection', () => {
     ctx.current = { ...ctx.current, viewConfirmed: false }
     s.rerender()
     expect(save(s).props.disabled).toBe(true)
-    expect(textOf(s.tree)).toContain('Waiting for the server')
+    expect(textOf(s.tree)).toContain('Waiting for the saved copy online')
   })
   it('is closed when there is no bill', () => {
     expect(mount(PastMonthsSheet, { t: null, onClose: vi.fn() }).tree).toBeNull()
@@ -253,7 +253,7 @@ describe('what it says about the bill and the connection', () => {
 // wait starts young again. Typed figures stay throughout; nothing is handed over. The
 // wait is counted while the sheet is closed too (it stays mounted under Bills & Income).
 describe('a wait that goes on', () => {
-  const YOUNG = 'Waiting for the server\'s copy, so a month another phone filled in is never written over. What you type is kept; Save comes on by itself.'
+  const YOUNG = 'Waiting for the saved copy online, so another phone\'s months are never written over. Your typing is kept; Save comes on by itself.'
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
   it('young, long, confirmed, young again; one line at a time; what was typed stays', async () => {
@@ -284,8 +284,27 @@ describe('a wait that goes on', () => {
     expect(lines()).toEqual([SHEET_LONG_WAIT])
     expect(ctx.current.addPastMonths).not.toHaveBeenCalled()
   })
-  it('the long line says what clears it and what it costs, in these words', () => {
-    expect(SHEET_LONG_WAIT).toBe("Still waiting for the server's copy, so Save is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses the start month, months kept and amounts typed; saved changes stay, even unsent.")
+  it('the long line, in these words: never the server', () => {
+    expect(SHEET_LONG_WAIT).toBe('Still waiting for the saved copy online. Save can still come on by itself. If it stays off a minute after signal is back, close every copy of the app and reopen it. That loses what you set here; all you saved stays, offline saves too.')
+    expect(SHEET_LONG_WAIT).not.toMatch(/server/i)
+    expect(SHEET_LONG_WAIT).not.toMatch(/no saved copy/i)
+  })
+  it('the long line has each part: still waiting, Save can still come on by itself, what to do if not, what it costs here, and that all else stays', () => {
+    for (const [what, part] of [
+      ['still waiting, and a saved copy exists', /^Still waiting for the saved copy online\./],
+      ['Save can still come on by itself', /\bSave can still come on by itself\./],
+      ['what to do, only if it stays off a minute after signal is back', /If it stays off a minute after signal is back, close every copy of the app and reopen it\./],
+      ['what closing and reopening costs here, said as its cost', /reopen it\. That loses what you set here;/],
+      ['what was saved stays, saves made with no signal included', /; all you saved stays, offline saves too\.$/],
+    ]) expect([what, part.test(SHEET_LONG_WAIT)]).toEqual([what, true])
+    // the loss is the cost of closing and reopening, never said flat; and it promises only what was saved, not "all else"
+    expect(SHEET_LONG_WAIT).not.toMatch(/\b(is|are) lost\b/)
+    expect(SHEET_LONG_WAIT).not.toMatch(/\b(all|everything) else\b/)
+  })
+  it('the long line says Save can still come on by itself before it says what to do if it stays off', () => {
+    const byItself = SHEET_LONG_WAIT.indexOf('can still come on by itself'), stays = SHEET_LONG_WAIT.indexOf('stays off a minute after signal is back')
+    expect(byItself).toBeGreaterThan(-1)
+    expect(stays).toBeGreaterThan(byItself)
   })
   it('a short wait, then another: the timer starts again, so the long line never comes early', async () => {
     ctx.current.viewConfirmed = false
@@ -315,7 +334,7 @@ describe('a wait that goes on', () => {
   it('no waiting line, young or long, on a sheet that lists no months (next due month not set)', async () => {
     ctx.current.viewConfirmed = false
     // Only the waiting lines: the sheet has other status lines of its own.
-    const waitLines = (s) => s.all((e) => e.type === 'p' && e.props.role === 'status' && /^(Waiting|Still waiting)/.test(textOf(e).trim())).map((e) => textOf(e).replace(/\s+/g, ' ').trim())
+    const waitLines = (s) => s.all((e) => e.type === 'p' && e.props.role === 'status' && /^(Waiting for the saved copy online|Still waiting for the saved copy online)/.test(textOf(e).trim())).map((e) => textOf(e).replace(/\s+/g, ' ').trim())
     const unlisted = open({ ...water, nextDue: null }).s
     const listed = open().s
     choose(listed, '2026-09')

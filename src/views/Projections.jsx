@@ -200,13 +200,13 @@ function Setup({ p, addTemplate, onNavigate, templates }) {
   }
 
   if (p.committedDetail.value == null) {
-    // Committed counts only the transfer you mark, so the transfers you already
+    // Set to save counts only the transfer you mark, so the transfers you already
     // have are named: one of them may be it.
     const transfers = templates.filter((t) => t.active && t.type === 'Transfer')
     missing.push({
       id: 'contribution',
       title: 'No savings contribution marked',
-      body: 'Committed counts only the transfer you mark as your savings contribution. Once marked, it is due and ticked off like a bill.',
+      body: '“Set to save” counts only the transfer you mark as your savings contribution. Once marked, it is due and ticked off like a bill.',
       note: transfers.length
         ? `Your transfers: ${transfers.slice(0, 3).map((t) => t.name).join(' · ')}${transfers.length > 3 ? ` +${transfers.length - 3} more` : ''}. If one of them is it, open it in Bills & Income and turn on "My savings contribution".`
         : null,
@@ -405,7 +405,7 @@ function Metrics({ p, part, today }) {   // part: 'tiles' (above the chart) or '
       {part === 'tiles' && <>
       <Card className="mt-3 grid grid-cols-3 divide-x divide-slate-800 text-center">
         {/* A marked contribution set to take money back out commits a minus, and shows it. */}
-        <Metric label="Committed" value={r.committed} tone={r.committed < 0 ? 'text-amber-300' : 'text-sky-300'} signed={r.committed < 0} />
+        <Metric label="Set to save" value={r.committed} tone={r.committed < 0 ? 'text-amber-300' : 'text-sky-300'} signed={r.committed < 0} />
         <Metric label="Capacity" value={r.capacity} tone={r.capacity >= 0 ? 'text-emerald-400' : 'text-red-400'} signed />
         {/* Its month in its own label, so it reads as one month's change, never a running total. */}
         <Metric label={`Saved in ${savedMonthLabel(p.savedMonth, today)}`} value={p.saved} tone={savedTone} signed
@@ -414,8 +414,8 @@ function Metrics({ p, part, today }) {   // part: 'tiles' (above the chart) or '
       {gap != null && Math.abs(gap) >= 1 && (
         <p className={`mt-1 px-1 text-[11px] font-bold ${gap < 0 ? 'text-amber-300' : 'text-emerald-400'}`}>
           {gap < 0
-            ? `${fmt(-gap)} less went in during ${landedIn} than you committed to.`
-            : `${fmt(gap)} more went in during ${landedIn} than you committed to.`}
+            ? `${fmt(-gap)} less went in during ${landedIn} than you set out to save.`
+            : `${fmt(gap)} more went in during ${landedIn} than you set out to save.`}
         </p>
       )}
       {sm && (
@@ -424,14 +424,14 @@ function Metrics({ p, part, today }) {   // part: 'tiles' (above the chart) or '
           If {sm.items.length === 1 ? 'it' : 'they'} came out of savings, {fmtSigned(sm.ifSpent)} went in
           {sm.shortIfNot == null ? '.'
             : sm.committed > 0
-              ? `, which covers what you committed to. If ${sm.items.length === 1 ? 'it was' : 'they were'} paid from elsewhere, ${fmt(sm.shortIfNot)} less went in than you committed to.`
+              ? `, which covers what you set out to save. If ${sm.items.length === 1 ? 'it was' : 'they were'} paid from elsewhere, ${fmt(sm.shortIfNot)} less went in than you set out to save.`
               : `. If ${sm.items.length === 1 ? 'it was' : 'they were'} paid from elsewhere, savings fell by ${fmt(sm.shortIfNot)}.`}
         </p>
       )}
       {sm && sm.short >= 1 && (
         <p className="mt-1 px-1 text-[11px] font-bold text-amber-300">
           {sm.committed > 0
-            ? `${fmt(sm.short)} less went in during ${landedIn} than you committed to, even counting the mission money as spent.`
+            ? `${fmt(sm.short)} less went in during ${landedIn} than you set out to save, even counting the mission money as spent.`
             : `Savings fell by ${fmt(sm.short)} during ${landedIn}, even counting the mission money as spent.`}
         </p>
       )}
@@ -462,9 +462,9 @@ function Metrics({ p, part, today }) {   // part: 'tiles' (above the chart) or '
                 : p.minBurnIsOverride ? 'using your own figure' : 'from your leanest stretches'} />
           </dl>
         </Explain>
-        <Explain title="Where Committed and Saved come from">
+        <Explain title="Where “Set to save” and “Saved” come from">
           <Formula>
-            committed = the transfer you marked as your savings contribution, its usual amount
+            set to save = the transfer you marked as your savings contribution, its usual amount
             <br />saved = what landed in savings in a month = the balance at the start of the next month − the balance at its start
             <br />(both balances recorded, never estimated)
           </Formula>
@@ -475,7 +475,7 @@ function Metrics({ p, part, today }) {   // part: 'tiles' (above the chart) or '
             {!p.committedDetail.rows.length && (
               <p className="text-slate-500">{p.committedDetail.reason}</p>
             )}
-            <Row k="= Committed" v={r.committed == null ? '—' : fmtSigned(r.committed)} strong />
+            <Row k="= Set to save" v={r.committed == null ? '—' : fmtSigned(r.committed)} strong />
             <Row k={`Saved in ${landedIn}`} v={p.saved == null ? '—' : fmtSigned(p.saved)}
               note={p.saved == null ? 'needs a recorded savings balance at both ends'
                 : `${monthLabel(addMonths(p.savedMonth.y, p.savedMonth.m, 1))} balance − ${monthLabel(p.savedMonth)} balance`}
@@ -487,10 +487,10 @@ function Metrics({ p, part, today }) {   // part: 'tiles' (above the chart) or '
           </dl>
           <p className="mt-2 text-[11px] text-slate-500">
             Saved is what actually landed in the savings account, so it can differ from what you
-            committed to. When a {N.singular} fell due in the month and Saved is short, the app
+            set out to save. When a {N.singular} fell due in the month and Saved is short, the app
             cannot tell whether its money came out of savings or was paid from elsewhere, so the
             screen gives both readings and only calls it a shortfall when it is one either way.
-            With nothing committed, short means savings fell.
+            With nothing set to save, short means savings fell.
           </p>
         </Explain>
       </Card>}
@@ -1336,7 +1336,7 @@ export function Assumptions({ p, prefs, savePrefs }) {
           </section>
 
           <section>
-            <H>Committed</H>
+            <H>Set to save</H>
             <dl className="space-y-1">
               {p.committedDetail.rows.map((r) => (
                 <Row key={r.name} k={r.name} v={r.value == null ? '—' : fmtSigned(r.value)} note={r.how} />

@@ -589,8 +589,28 @@ describe("paying ahead without the server's copy", () => {
       expect(held()).toEqual([HELD_LONG_LINE])
     } finally { vi.useRealTimers() }
   })
-  it('the long held line, in these words', () => {
-    expect(HELD_LONG_LINE).toBe("Waiting for the server's copy, so paying ahead is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses these ticks; saved changes stay, even unsent.")
+  it('the held lines, in these words: the saved copy online, never the server', () => {
+    expect(HELD_LINE).toBe("Paying ahead moves this bill's next due date, so it waits for the saved copy of your bills online.")
+    expect(HELD_LONG_LINE).toBe('Still waiting for the saved copy online. Pay can still come on by itself. If it stays off a minute after signal is back, close every copy of the app and reopen it. That loses these ticks; all you saved stays, offline saves too.')
+    for (const line of [HELD_LINE, HELD_LONG_LINE]) expect(line).not.toMatch(/server/i)
+    expect(HELD_LONG_LINE).not.toMatch(/no saved copy/i)
+  })
+  it('the long held line has each part: still waiting, Pay can still come on by itself, what to do if not, what it costs here, and that all else stays', () => {
+    for (const [what, part] of [
+      ['still waiting, and a saved copy exists', /^Still waiting for the saved copy online\./],
+      ['Pay can still come on by itself', /\bPay can still come on by itself\./],
+      ['what to do, only if it stays off a minute after signal is back', /If it stays off a minute after signal is back, close every copy of the app and reopen it\./],
+      ['what closing and reopening costs here, said as its cost', /reopen it\. That loses these ticks;/],
+      ['what was saved stays, saves made with no signal included', /; all you saved stays, offline saves too\.$/],
+    ]) expect([what, part.test(HELD_LONG_LINE)]).toEqual([what, true])
+    // the loss is the cost of closing and reopening, never said flat; and it promises only what was saved, not "all else"
+    expect(HELD_LONG_LINE).not.toMatch(/\b(is|are) lost\b/)
+    expect(HELD_LONG_LINE).not.toMatch(/\b(all|everything) else\b/)
+  })
+  it('the long held line says Pay can still come on by itself before it says what to do if it stays off', () => {
+    const byItself = HELD_LONG_LINE.indexOf('can still come on by itself'), stays = HELD_LONG_LINE.indexOf('stays off a minute after signal is back')
+    expect(byItself).toBeGreaterThan(-1)
+    expect(stays).toBeGreaterThan(byItself)
   })
   it('with nothing ticked there is nothing to hold, and no line', () => {
     const p = mount(PanelBody, { row: rowOf(QUART, 2027), m: 1, year: 2027, onTick: vi.fn(), onPayAhead: vi.fn(), confirmed: false })

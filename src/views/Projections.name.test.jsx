@@ -115,7 +115,7 @@ describe('the Saved tile names its month in its label', () => {
   it('the label is the only month that changes form: the notes under the tiles keep theirs', () => {
     const html = render({ templates: withSavings, instances: ledger((m) => (m === 8 ? 19000 : 20000)), prefs: { autoMarkAutopay: true } })
     expect(savedTile(html)[2]).toBe('Saved in Jul')
-    expect(html).toMatch(/less went in during JUL 26 than you committed to/)
+    expect(html).toMatch(/less went in during JUL 26 than you set out to save/)
     expect(html).not.toMatch(/Saved in (JUL|Jul)\u00a0?26/)
   })
   it('never the bare word "Saved" as the tile\'s label', () => {

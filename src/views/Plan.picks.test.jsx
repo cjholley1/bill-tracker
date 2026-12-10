@@ -62,16 +62,38 @@ describe('Reset defaults and a delete act at once and offer Undo', () => {
     expect(names()[0].props.value).toBe('Groceries')
   })
   it('the Undo shows inside the sheet, only for a change made since it opened', () => {
-    const now = Date.now()
-    const retireUndo = () => {}
-    const a = editor({ undoAction: { label: 'Deleted: Gasoline', at: now + 5, undo: () => {} }, retireUndo })
-    const shown = a.p.all((e) => e.type === SheetUndo)
-    expect(shown).toHaveLength(1)
-    expect(shown[0].props.retireUndo).toBe(retireUndo)
-    const b = editor({ undoAction: { label: 'Marked paid: Rent', at: now - 60000, undo: () => {} }, retireUndo })
-    expect(b.p.all((e) => e.type === SheetUndo)).toHaveLength(0)
-    const c = editor({ undoAction: null, retireUndo })
-    expect(c.p.all((e) => e.type === SheetUndo)).toHaveLength(0)
+    // The sheet notes when it opened from the clock; the clock stands still here, so the opening
+    // time is known exactly however slowly the machine runs.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(Date.UTC(2026, 11, 4, 15, 0, 0))
+      const opened = Date.now()
+      const retireUndo = () => {}
+      const undoAt = (at) => editor({ undoAction: { label: 'Deleted: Gasoline', at, undo: () => {} }, retireUndo }).p.all((e) => e.type === SheetUndo)
+      const shown = undoAt(opened + 5)
+      expect(shown).toHaveLength(1)
+      expect(shown[0].props.retireUndo).toBe(retireUndo)
+      // a change in the same millisecond the sheet opened counts as made since; one a moment before does not
+      expect(undoAt(opened)).toHaveLength(1)
+      expect(undoAt(opened - 1)).toHaveLength(0)
+      expect(undoAt(opened - 60000)).toHaveLength(0)
+      expect(editor({ undoAction: null, retireUndo }).p.all((e) => e.type === SheetUndo)).toHaveLength(0)
+      // open, then a change made a second later, then the sheet drawn again a second after that, and
+      // again: its Undo shows each time, because the sheet keeps the time it opened, not the time of
+      // its latest draw or of the latest change
+      const later = editor({ undoAction: null, retireUndo })
+      vi.setSystemTime(opened + 1000)
+      const change = { label: 'Deleted: Gasoline', at: Date.now(), undo: () => {} }
+      vi.setSystemTime(opened + 2000)
+      const props = { open: true, onClose: () => {}, envelopes: ENV, savePlan: later.savePlan, savePlanUndoable: later.savePlanUndoable, undoAction: change, retireUndo }
+      later.p.rerender(props)
+      expect(later.p.all((e) => e.type === SheetUndo)).toHaveLength(1)
+      vi.setSystemTime(opened + 3000)
+      later.p.rerender({ ...props })
+      expect(later.p.all((e) => e.type === SheetUndo)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('the sheet has no confirm row and no percent box', () => {
     const { p, crosses } = editor()

@@ -26,7 +26,10 @@ export function Plan() {
   // A slider writes once, when it is let go. While it is held its percent lives
   // here (`held`, shown at once, figures and all) and nothing is written; on
   // release the stored list changes once. The held figure stays on screen until
-  // the stored list says the same, so the slider never jumps back.
+  // the stored list says the same, so the slider never jumps back. A figure not
+  // let go is never written: the phone leaving the app ends the drag as the
+  // page taking it over does (the slider puts its figure back), and leaving the
+  // screen mid-drag writes nothing.
   const [held, setHeld] = useState(null)        // { id, pct }
   const heldRef = useRef(null)                  // the same, while not yet written
   const latest = useRef(null)
@@ -47,6 +50,10 @@ export function Plan() {
     })
   }, [])
   const hold = (id, pct) => { heldRef.current = { id, pct }; setHeld({ id, pct }) }
+  // A drag the page took over, or the app left: the slider has put its figure back (hold), and nothing is written.
+  // The held figure is looked at again (below): it goes now if the stored list says the same, so a change
+  // made elsewhere later shows; it stays only while an earlier write of it is still on its way.
+  const dropHeld = () => { heldRef.current = null; setHeld((h) => (h ? { ...h } : h)) }
   // A percent typed beside a slider: one write, from the stored list.
   const writePct = (id, pct) => {
     const { stored: list, savePlan: save } = latest.current
@@ -56,13 +63,6 @@ export function Plan() {
   }
   // Acts at once; the Undo bar puts the list back exactly as it was stored.
   const reset = () => savePlanUndoable({ envelopes: DEFAULT_ENVELOPES }, 'Envelopes reset to the defaults')
-  // Leaving the screen, or the phone leaving the app, with a slider still held
-  // keeps what it was set to.
-  useEffect(() => {
-    const away = () => { if (document.visibilityState === 'hidden') writeHeld() }
-    document.addEventListener('visibilitychange', away)
-    return () => { document.removeEventListener('visibilitychange', away); writeHeld() }
-  }, [writeHeld])
   useEffect(() => {
     if (!held || heldRef.current) return
     const e = stored.find((x) => x.id === held.id)
@@ -195,9 +195,9 @@ export function Plan() {
                   <span className="ml-2 font-mono text-xs font-bold text-sky-400">≈{fmt(weekly(amt))}/wk</span>
                 </div>
               </div>
-              <div className="mt-2 flex items-center gap-3">
+              <div className="mt-2 flex items-center gap-4">
                 <PctSlider value={e.pct || 0} max={Math.max(60, stored.find((x) => x.id === e.id)?.pct || 0)}
-                  onDrag={(pct) => hold(e.id, pct)} onLetGo={writeHeld} />
+                  onDrag={(pct) => hold(e.id, pct)} onLetGo={writeHeld} onCancel={dropHeld} />
                 <PctTap value={e.pct || 0} name={e.name} onSave={(pct) => writePct(e.id, pct)} />
               </div>
             </Card>
@@ -298,19 +298,113 @@ function Line({ k, v, strong }) {
   )
 }
 
-// A range input that says when it is let go. React's onChange fires on every
-// step of a drag; the input's own change event fires once on release (and once
-// per arrow-key step), so that is when the owner writes.
-export function PctSlider({ value, max, onDrag, onLetGo }) {
-  const letGo = useRef(onLetGo)
-  letGo.current = onLetGo
+// A slider that a swipe to scroll never moves. The range input stays for the
+// keyboard and screen readers: React's onChange fires on every arrow-key step,
+// and the input's own change event once per step, so that is when the owner
+// writes. Fingers and the mouse never reach the input (pointer-events: none);
+// the strip around it, 44 px tall, decides what they mean:
+// - a finger moves the value only when it lands on the thumb (within GRAB px of
+//   its centre) and moves sideways SLOP px before it moves as far up or down.
+//   The value follows the finger; lifting it is the write.
+// - anything else a finger does is left to the page (touch-action: pan-y), which
+//   scrolls. A finger the page takes over (pointercancel), even mid-drag, puts
+//   the value back and writes nothing; so does the phone leaving the app
+//   mid-drag, whichever of the two comes first, and the slider leaving the screen.
+// - a mouse works as a desktop slider does: pressed on the thumb it drags, on
+//   the track it jumps there and drags; letting go is the write.
+// - the strip reaches PAD px past each end of the input, so the thumb's 44 px
+//   target is whole at 0 and at the top of the range too. Chrome moves a touch
+//   to the nearest element that answers taps (touch adjustment); its active:
+//   style makes the strip one, so a finger at its right end is not handed to
+//   the percent button beside it.
+// - a press whose finger never came up (no pointerup or pointercancel ever
+//   arrived) cannot hold the slider: the next first finger, or the mouse, ends
+//   it as a cancel and starts afresh. A second finger while one is down is not
+//   the first (isPrimary false) and is ignored.
+export const THUMB = 16   // the range thumb's width in Chrome, px
+export const GRAB = 22    // half a 44 px touch target, either side of the thumb's centre
+export const SLOP = 8     // px sideways before a finger on the thumb is a drag
+export const PAD = 14     // px the strip reaches past each end of the input: GRAB less half the thumb
+const clampPct = (v, max) => Math.min(max, Math.max(0, Math.round(v)))
+export const thumbCentre = (value, max, left, width) => left + THUMB / 2 + (max > 0 ? value / max : 0) * (width - THUMB)
+export const pctAt = (x, max, left, width) => clampPct(((x - left - THUMB / 2) / (width - THUMB)) * max, max)
+export const pctDragged = (v0, dx, max, width) => clampPct(v0 + (dx / (width - THUMB)) * max, max)
+export function PctSlider({ value, max, onDrag, onLetGo, onCancel }) {
+  const live = useRef(null)
+  live.current = { value, max, onDrag, onLetGo, onCancel }
+  const input = useRef(null)
+  const press = useRef(null)   // { id, x0, y0, start, v0, left, width, dragging }
   // A callback ref: React hands over the input once, when it is put on screen.
-  const attach = useCallback((el) => { if (el) el.addEventListener('change', () => letGo.current()) }, [])
+  const attach = useCallback((el) => {
+    input.current = el
+    if (el) el.addEventListener('change', () => live.current.onLetGo())
+  }, [])
+  // The press ends without a let-go: a drag's figure goes back to where it started, and nothing is written.
+  const drop = (putBack = true) => {
+    const p = press.current
+    press.current = null
+    if (!p?.dragging) return p
+    if (putBack) live.current.onDrag(p.start)
+    live.current.onCancel?.()
+    return p
+  }
+  useEffect(() => {
+    const away = () => { if (document.visibilityState === 'hidden') drop() }
+    document.addEventListener('visibilitychange', away)
+    return () => { document.removeEventListener('visibilitychange', away); drop(false) }
+  }, [])
+  const down = (ev) => {
+    if (press.current && ev.isPrimary === false) return    // a second finger: ignored
+    const { value: v0, max: m, onDrag: drag } = live.current
+    const mouse = ev.pointerType === 'mouse'
+    if (mouse && ev.button !== 0) return
+    // a press still here is one whose end never came: it ends as a cancel (its figure goes back). This
+    // press moves the thumb from where it is shown, and a cancel of it puts back the figure the stuck one started at.
+    const stale = drop()
+    const start = stale ? stale.start : v0
+    // the thumb runs along the input, which sits PAD px inside the strip at each end
+    const box = input.current?.getBoundingClientRect?.() ?? ev.currentTarget.getBoundingClientRect()
+    const r = { left: box.left, width: box.width }
+    const onThumb = Math.abs(ev.clientX - thumbCentre(v0, m, r.left, r.width)) <= GRAB
+    if (!mouse && !onThumb) return                         // a finger on the track: the page's
+    press.current = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, start, v0, left: r.left, width: r.width, dragging: mouse }
+    if (mouse) {
+      ev.preventDefault()                                  // no text selection; focus by hand
+      input.current?.focus()
+      ev.currentTarget.setPointerCapture?.(ev.pointerId)
+      if (!onThumb) { press.current.v0 = pctAt(ev.clientX, m, r.left, r.width); drag(press.current.v0) }
+    }
+  }
+  const move = (ev) => {
+    const p = press.current
+    if (!p || ev.pointerId !== p.id) return
+    const dx = ev.clientX - p.x0, dy = ev.clientY - p.y0
+    if (!p.dragging) {
+      if (Math.abs(dx) < SLOP || Math.abs(dx) <= Math.abs(dy)) return
+      p.dragging = true
+      ev.currentTarget.setPointerCapture?.(ev.pointerId)
+    }
+    live.current.onDrag(pctDragged(p.v0, dx, live.current.max, p.width))
+  }
+  const up = (ev) => {
+    const p = press.current
+    if (!p || ev.pointerId !== p.id) return
+    press.current = null
+    if (p.dragging) live.current.onLetGo()
+  }
+  const cancel = (ev) => {
+    const p = press.current
+    if (!p || ev.pointerId !== p.id) return
+    drop()
+  }
   return (
-    <input ref={attach} type="range" min="0" max={max} step="1" value={value}
-      onChange={(ev) => onDrag(Number(ev.target.value))}
-      className="h-2 flex-1"
-    />
+    <div className="flex h-11 flex-1 cursor-pointer items-center active:cursor-grabbing" style={{ touchAction: 'pan-y', marginInline: -PAD, paddingInline: PAD }}
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}>
+      <input ref={attach} type="range" min="0" max={max} step="1" value={value}
+        onChange={(ev) => live.current.onDrag(Number(ev.target.value))}
+        className="pointer-events-none h-2 w-full"
+      />
+    </div>
   )
 }
 

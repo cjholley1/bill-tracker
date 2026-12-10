@@ -24,6 +24,7 @@ vi.mock('recharts', async () => {
     ResponsiveContainer: ({ children, height }) => <div data-box-h={height}>{children}</div>, Tooltip,
     LineChart: chart('line'), BarChart: chart('bar'), ComposedChart: chart('composed'),
     ReferenceLine: ({ y, label }) => <i data-ref={y} data-label={label?.value ?? ''} data-pos={label?.position ?? ''} />,
+    Customized: ({ component }) => component,
     Line: none, Bar: none, Cell: none, XAxis: none, YAxis, CartesianGrid: none, LabelList: none,
   }
 })

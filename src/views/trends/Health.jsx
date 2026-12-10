@@ -1,10 +1,10 @@
 // Health: one sentence on what was kept of each dollar, the vital signs, and
 // "Look here first". Every figure comes from lib/advisor. Display-only.
 import { useMemo } from 'react'
-import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from 'recharts'
+import { LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine, Customized } from 'recharts'
 import { healthRead, spanName, YARDSTICKS, WINDOW, MIN_MONTHS, FIXED_TOLERANCE, FIXED_MIN_TIMES, FIXED_MIN_STRETCH, CARRY_MONTHS, LEFT_OUT_NAMED, REPRICED_MAX_RUNS } from '../../lib/advisor'
 import {
-  Vital, Fold, Panel, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, refLabel, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, plural,
+  Vital, Fold, Panel, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, Yardsticks, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, plural,
   axisWidthFor, autoAxisLabels, AXIS_ROOM,
   monthName, monthShort, zeroScale, allZero, ZeroNote, carriedWords, missingWords, gapWords, dropWords, sameMoneyWords, GOOD, BAD, LINE, GRID, MUTED,
 } from './parts'
@@ -161,8 +161,10 @@ export function Health({ L }) {
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
               <YAxis tick={tick} width={shareAxis(recent(kept.history).map((p) => p.value), keptDomain, centsLabel)} tickFormatter={centsLabel} domain={keptDomain} allowDecimals={false} />
               <Tooltip content={<MonthTip lines={(d) => [['Kept of each $1, 12 months to here', `${d.value}¢`]]} />} />
-              <ReferenceLine y={Y.kept.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.kept.onTrack}¢ on track`, ABOVE)} />
-              <ReferenceLine y={Y.kept.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.kept.watch}¢`, BELOW)} />
+              <Customized component={<Yardsticks lines={[
+                { y: Y.kept.onTrack, stroke: GOOD, text: `${Y.kept.onTrack}¢ on track`, position: ABOVE },
+                { y: Y.kept.watch, stroke: BAD, text: `${Y.kept.watch}¢`, position: BELOW },
+              ]} />} />
               <Line type="monotone" dataKey="value" name="Kept of each $1" stroke={LINE} strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
             </LineChart>
           </ChartBox>
@@ -191,8 +193,10 @@ export function Health({ L }) {
                 <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
                 <YAxis tick={tick} width={shareAxis(recent(cushion.history).map((p) => p.value), cushionDomain, String)} tickFormatter={(v) => String(v)} domain={cushionDomain} allowDecimals={false} />
                 <Tooltip content={<MonthTip lines={(d) => [['Months of spending', `${d.value}${d.estimated ? ' (estimated balance)' : ''}${d.partial ? ' (an account left out)' : ''}`]]} />} />
-                <ReferenceLine y={Y.cushion.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.cushion.onTrack} mo on track`, ABOVE)} />
-                <ReferenceLine y={Y.cushion.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.cushion.watch} mo`, BELOW)} />
+                <Customized component={<Yardsticks lines={[
+                  { y: Y.cushion.onTrack, stroke: GOOD, text: `${Y.cushion.onTrack} mo on track`, position: ABOVE },
+                  { y: Y.cushion.watch, stroke: BAD, text: `${Y.cushion.watch} mo`, position: BELOW },
+                ]} />} />
                 <Line type="monotone" dataKey="value" name="Months of spending" stroke={LINE} strokeWidth={2.5} isAnimationActive={false}
                   connectNulls={false} dot={<ReadingDot dataKey="value" />} activeDot={{ r: 4 }} />
               </LineChart>
@@ -213,8 +217,10 @@ export function Health({ L }) {
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
               <YAxis tick={tick} width={shareAxis(recent(fixed.history).map((p) => p.value), fixedDomain, pctLabel)} tickFormatter={pctLabel} domain={fixedDomain} allowDecimals={false} />
               <Tooltip content={<MonthTip lines={(d) => [['Share of income, 12 months to here', `${d.value}%`]]} />} />
-              <ReferenceLine y={Y.fixed.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.fixed.onTrack}% on track`, BELOW)} />
-              <ReferenceLine y={Y.fixed.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.fixed.watch}% act above`, ABOVE)} />
+              <Customized component={<Yardsticks lines={[
+                { y: Y.fixed.onTrack, stroke: GOOD, text: `${Y.fixed.onTrack}% on track`, position: BELOW },
+                { y: Y.fixed.watch, stroke: BAD, text: `${Y.fixed.watch}% act above`, position: ABOVE },
+              ]} />} />
               <Line type="monotone" dataKey="value" name="Share of income" stroke={LINE} strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
             </LineChart>
           </ChartBox>
@@ -293,8 +299,10 @@ export function Health({ L }) {
               <XAxis dataKey="label" tick={tick} interval="preserveStartEnd" minTickGap={24} />
               <YAxis tick={tick} width={axisWidthFor(debtAxis.ticks.map(pctLabel), AXIS_ROOM, 40)} tickFormatter={(v) => `${v}%`} domain={debtAxis.domain} ticks={debtAxis.ticks} interval={0} />
               <Tooltip content={<MonthTip lines={(d) => [['Share of income to debt, 12 months to here', `${d.value}%`]]} />} />
-              <ReferenceLine y={Y.debt.onTrack} stroke={GOOD} strokeDasharray="4 3" label={refLabel(`${Y.debt.onTrack}% on track`, BELOW)} />
-              <ReferenceLine y={Y.debt.watch} stroke={BAD} strokeDasharray="4 3" label={refLabel(`${Y.debt.watch}% act above`, ABOVE)} />
+              <Customized component={<Yardsticks lines={[
+                { y: Y.debt.onTrack, stroke: GOOD, text: `${Y.debt.onTrack}% on track`, position: BELOW },
+                { y: Y.debt.watch, stroke: BAD, text: `${Y.debt.watch}% act above`, position: ABOVE },
+              ]} />} />
               <Line type="monotone" dataKey="value" name="Share of income to debt" stroke={LINE} strokeWidth={2.5} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
             </LineChart>
           </ChartBox>

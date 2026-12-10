@@ -1,6 +1,6 @@
 // Shared pieces of the Health, Flow and Long views: the verdict chip, a card
 // frame, chart styling and a tooltip that names the month in full. Display-only.
-import { ResponsiveContainer } from 'recharts'
+import { Label, ReferenceLine, ResponsiveContainer } from 'recharts'
 import { getNiceTickValues, getTickValuesFixedDomain } from 'recharts-scale' // recharts' own tick choice (a dependency of recharts)
 import { Card, Chip } from '../../components/ui'
 import { fmt, fmtSigned } from '../../lib/money'
@@ -14,15 +14,59 @@ export const MUTED = '#64748b'
 export const GRID = '#1e293b'
 // Labels and values in text colours, at 11 px or more.
 export const tick = { fill: '#94a3b8', fontSize: 11 }
-export const refLabel = (value, position = 'insideTopLeft') => ({ value, position, fill: '#cbd5e1', fontSize: 11 })
+/** A yardstick line's label. `others`: the values of the chart's other yardstick lines, which its text keeps clear of. */
+export const refLabel = (value, position = 'insideTopLeft', others = []) => ({ value, position, others, fill: '#cbd5e1', fontSize: 11, content: KeptInLabel })
 /**
- * Where a yardstick line's label goes when a chart has two: the upper line's label just above it,
- * the lower line's just below it, so each points away from the other line and the two never meet,
- * however close the lines sit on the scale. (Recharts' "insideBottom" places text above a
- * horizontal line, "insideTop" below it.)
+ * Where a yardstick line's label goes when a chart has two: the upper line's label just above it
+ * at the right, the lower line's just below it at the left, so each points away from the other
+ * line and the two never meet, however close the lines sit on the scale. (Recharts' "insideBottom"
+ * places text above a horizontal line, "insideTop" below it.)
  */
 export const ABOVE = 'insideBottomRight'
 export const BELOW = 'insideTopLeft'
+/**
+ * Measured in Chrome at 11 px: a label placed above its line reaches 15 px above the line. A
+ * line nearer the top of the chart than that (a scale that runs far below zero puts "on track"
+ * at the very top) would cut the label at the chart's edge, so that label goes just below its
+ * line instead, still at the right: apart from the lower line's label, which is at the left.
+ */
+export const ROOM_ABOVE = 15
+export const BELOW_RIGHT = 'insideTopRight'
+export const fitPosition = (position, lineY) => (position === ABOVE && lineY < ROOM_ABOVE ? BELOW_RIGHT : position)
+/**
+ * Measured in Chrome at 11 px: a label placed below its line has its text from 2.8 px to 16 px
+ * below the line. When another yardstick line runs inside that band, its dashes go through the text
+ * (two lines a few pixels apart at the very top of a scale that runs far below zero), so the label
+ * goes below that line instead, and past any further one the same way. A line above the label, or
+ * one in the 2.8 px between its own line and its text, leaves it where it is.
+ */
+export const TEXT_FROM_BELOW = 2.8
+export const REACH_BELOW = 16
+export function clearBelow(lineY, otherYs) {
+  let y = lineY
+  for (const o of otherYs.filter(Number.isFinite).sort((a, b) => a - b)) if (o - y > TEXT_FROM_BELOW && o - y < REACH_BELOW) y = o
+  return y
+}
+const BELOW_ITS_LINE = [BELOW, BELOW_RIGHT]
+export function KeptInLabel({ others = [], yScale, ...props }) {
+  const lineY = props.viewBox?.y ?? ROOM_ABOVE
+  const position = fitPosition(props.position, lineY)
+  const y = BELOW_ITS_LINE.includes(position) && yScale ? clearBelow(lineY, others.map((v) => yScale(v))) : lineY
+  return <Label {...props} content={undefined} position={position} viewBox={y === lineY ? props.viewBox : { ...props.viewBox, y }} />
+}
+/**
+ * A chart's yardstick lines, each a dashed recharts ReferenceLine with its label. Put in a chart as
+ * `<Customized component={<Yardsticks lines={[...]} />} />`: recharts hands a Customized element the
+ * chart's own y scale, and each label is given it with the other lines' values, so it can see where
+ * they are drawn. `lines`: [{ y, stroke, text, position }].
+ */
+export function Yardsticks({ lines, yAxisMap }) {
+  const yScale = yAxisMap?.[0]?.scale
+  return lines.map((line) => (
+    <ReferenceLine key={line.text} y={line.y} stroke={line.stroke} strokeDasharray="4 3"
+      label={{ ...refLabel(line.text, line.position, lines.filter((o) => o !== line).map((o) => o.y)), yScale }} />
+  ))
+}
 
 /** Cents to "$1,234" / "-$1,234". */
 export const usd = (c) => fmtSigned((c || 0) / 100)

@@ -780,7 +780,7 @@ describe('paying ahead', () => {
     v().payAhead(q, [{ y: 2027, m: 2 }])
     expect(writes()).toEqual([])
     expect(v().undoAction).toBe(null)
-    expect(v().notice.text).toBe("Not saved: paying WATER ahead. It moves the bill's next due date, which waits for the server's copy of your bills, and this phone does not have it yet. Nothing was changed; try again with signal.")
+    expect(v().notice.text).toBe("Not saved: paying WATER ahead. It moves the bill's next due date, which waits for the saved copy of your bills online, and this phone does not have it yet. Nothing was changed; try again with signal.")
     // A bill whose ticks move no date goes from the same view.
     v().payAhead(gym(v), [MAR])
     expect(writes().map((o) => [o.path, o.merge])).toEqual([['instances/gym_2027-03', true]])

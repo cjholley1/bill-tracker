@@ -64,7 +64,8 @@ describe('the bill sheet for a transfer', () => {
     const h = sheet('save')
     expect(h).toContain('My savings contribution')
     expect(h).toContain('Turn this on for the transfer that is your regular saving.')
-    expect(h).toContain('like a bill, and its usual amount is what the Missions tab counts as committed.')
+    expect(h).toContain('like a bill, and its usual amount is what the Missions tab shows as “Set to save”.')
+    expect(h).not.toMatch(/commit/i)
     expect(h).not.toMatch(/Projections/)
     // Both notes under it balance their lines, so a phone never leaves one word alone.
     expect(h).toMatch(/text-pretty[^"]*">Turn this on for the transfer/)
@@ -100,7 +101,8 @@ describe("the current value note on a transfer", () => {
   it("says it is not used once there is a usual amount, or when the transfer is not marked", () => {
     expect(drawWith({ savingsContribution: true, amount: -300 })).toContain("Not used: your savings contribution is counted from its usual amount.")
     const unmarked = drawWith({})
-    expect(unmarked).toContain("Not used: only the transfer marked as your savings contribution counts toward Committed.")
+    expect(unmarked).toContain("Not used: only the transfer marked as your savings contribution counts toward “Set to save” on the Missions tab.")
+    expect(unmarked).not.toMatch(/commit/i)
     expect(unmarked).not.toContain("With no usual amount")
   })
 

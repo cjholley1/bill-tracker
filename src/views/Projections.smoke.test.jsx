@@ -423,32 +423,32 @@ describe('Saved tile in a mission month (S54)', () => {
     // other 3,000 is a real fall, so -3,000 went in against 500 committed.
     const html = render({ templates, instances: ledger(5000), missions: [trip] })
     const text = html.replace(/<!-- -->/g, '')
-    expect(text).toContain('$3,500 less went in during JUL 26 than you committed to, even counting the mission money as spent')
+    expect(text).toContain('$3,500 less went in during JUL 26 than you set out to save, even counting the mission money as spent')
     expect(text).toMatch(/text-amber-300">\$3,500 less went in/)
   })
 
   it('a balance that held gets both readings, in neutral, not a verdict', () => {
     // 20,000 -> 20,000: Saved 0 against 500 committed, with the 12,000 trip due.
     const text = render({ templates, instances: ledger(20000), missions: [trip] }).replace(/<!-- -->/g, '')
-    expect(text).toContain('If it came out of savings, $12,000 went in, which covers what you committed to.')
-    expect(text).toContain('If it was paid from elsewhere, $500 less went in than you committed to.')
+    expect(text).toContain('If it came out of savings, $12,000 went in, which covers what you set out to save.')
+    expect(text).toContain('If it was paid from elsewhere, $500 less went in than you set out to save.')
     expect(text).not.toContain('less went in during')
     expect(text).not.toMatch(/text-amber-300">[^<]*less went in/)
   })
 
-  it('with nothing committed, a fall beyond the mission money is said in amber and worded as a fall', () => {
+  it('with nothing set to save, a fall beyond the mission money is said in amber and worded as a fall', () => {
     const none = templates.filter((t) => t.key !== 'go')
     // 20,000 -> 5,000 with the 12,000 trip due: savings fell 3,000 either way.
     const text = render({ templates: none, instances: ledger(5000), missions: [trip] }).replace(/<!-- -->/g, '')
     expect(text).toMatch(/text-amber-300">Savings fell by \$3,000 during JUL 26, even counting the mission money as spent\./)
-    expect(text).not.toContain('than you committed to')
+    expect(text).not.toContain('than you set out to save')
     // 20,000 -> 8,500: a fall only if the trip was paid from elsewhere.
     const soft = render({ templates: none, instances: ledger(8500), missions: [trip] }).replace(/<!-- -->/g, '')
     expect(soft).toContain('If it came out of savings, $500 went in. If it was paid from elsewhere, savings fell by $11,500.')
     expect(soft).not.toMatch(/text-amber-300">Savings fell/)
   })
 
-  it('with nothing committed, cents either side of a dollar read the way the tile prints them', () => {
+  it('with nothing set to save, cents either side of a dollar read the way the tile prints them', () => {
     const none = templates.filter((t) => t.key !== 'go')
     // The Saved tile: its figure and colour, as rendered.
     const tile = (html) => html.replace(/<!-- -->/g, '').match(/font-mono font-bold (text-[a-z]+-\d+)">([^<]*)<\/div><div[^>]*>Saved in[^<]*</)
@@ -463,10 +463,10 @@ describe('Saved tile in a mission month (S54)', () => {
   })
 
   it('the line under the tiles is worked out from the dollars the tiles print', () => {
-    // Committed prints $499 and Saved prints $501 both times: the line says $2 more both times.
+    // Set to save prints $499 and Saved prints $501 both times: the line says $2 more both times.
     const page = (go, aug) => render({ templates: templates.map((t) => (t.key === 'go' ? { ...t, amount: go } : t)), instances: ledger(aug), missions: [trip] }).replace(/<!-- -->/g, '')
     for (const text of [page(-499.4, 20500.6), page(-499, 20501)]) {
-      expect(text).toContain('$2 more went in during JUL 26 than you committed to.')
+      expect(text).toContain('$2 more went in during JUL 26 than you set out to save.')
       expect(text).not.toContain('$1 more went in')
     }
   })
@@ -557,30 +557,30 @@ describe('Projections and the savings contribution', () => {
     const h = html(household())
     expect(h).toMatch(/>⚠️ No savings contribution marked<\/span><span[^>]*>Show ▸</)
     expect(h).not.toContain('Create contribution bill')
-    expect(h).toMatch(/>—<\/div><div[^>]*>Committed</)
+    expect(h).toMatch(/>—<\/div><div[^>]*>Set to save</)
     expect(h).not.toContain('No savings contribution biller')
   })
 
   it('a marked contribution is committed at its usual amount, and the prompt goes', () => {
     const h = html(household(tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500, savingsContribution: true })))
     expect(h).not.toContain('No savings contribution marked')
-    expect(h).toMatch(/>\$500<\/div><div[^>]*>Committed</)
+    expect(h).toMatch(/>\$500<\/div><div[^>]*>Set to save</)
   })
 
   it('puts the tiles, then the chart, then Basis and Horizon, then how the figures are worked out', () => {
     const h = html(household(tpl('go', 'TO SAVINGS', 'Transfer', { amount: -500, savingsContribution: true })))
     const at = (re) => { const i = h.search(re); expect(i, String(re)).toBeGreaterThan(-1); return i }
-    const tiles = at(/>Committed</), chart = at(/<svg/), basis = at(/>Basis</), how = at(/Where Capacity comes from/)
+    const tiles = at(/>Set to save</), chart = at(/<svg/), basis = at(/>Basis</), how = at(/Where Capacity comes from/)
     expect(tiles).toBeLessThan(chart)
     expect(chart).toBeLessThan(basis)
     expect(basis).toBeLessThan(how)
-    expect(h.match(/>Committed</g)).toHaveLength(1)
+    expect(h.match(/>Set to save</g)).toHaveLength(1)
     expect(h.match(/Where Capacity comes from/g)).toHaveLength(1)
   })
 
   it('a marked contribution set to take money back out shows its minus', () => {
     const h = html(household(tpl('go', 'TO SAVINGS', 'Transfer', { amount: 200, savingsContribution: true })))
-    expect(h).toMatch(/>-\$200<\/div><div[^>]*>Committed</)
+    expect(h).toMatch(/>-\$200<\/div><div[^>]*>Set to save</)
   })
 })
 

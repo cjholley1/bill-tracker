@@ -282,7 +282,7 @@ describe('the server\'s confirmed copy', () => {
     expect(F.tx.runs).toBe(0)
     expect(dump()).toEqual(before)
     expect(value.undoAction).toBeFalsy()
-    expect(value.notice?.text ?? value.notice).toContain('Not saved: past months of Comet Mobile. They wait for the server\'s copy of your entries')
+    expect(value.notice?.text ?? value.notice).toBe('Not saved: past months of Comet Mobile. They wait for the saved copy of your entries online, so a month another phone filled in is never written over, and this phone does not have it yet. Nothing was changed; try again with signal.')
   })
 
   it('a row another phone added while this one read its cache is never written over: once confirmed it is left out', async () => {

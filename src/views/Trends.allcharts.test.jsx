@@ -26,7 +26,7 @@ vi.mock('recharts', () => {
   return {
     ResponsiveContainer: ({ height, children }) => <div data-frame data-height={height}>{children}</div>,
     LineChart: chart('line'), BarChart: chart('bar'), XAxis: axis('x'), YAxis: axis('y'),
-    Line: none, Bar: none, Cell: none, CartesianGrid: none, Tooltip: none, ReferenceLine: none, LabelList: none,
+    Line: none, Bar: none, Cell: none, CartesianGrid: none, Tooltip: none, ReferenceLine: none, Customized: none, LabelList: none,
     Text: ({ children, x, y, textAnchor, verticalAnchor, fontSize }) => <text data-x={x} data-y={y} data-anchor={textAnchor} data-v={verticalAnchor} data-font={fontSize}>{children}</text>,
   }
 })
@@ -504,8 +504,9 @@ describe('All charts: a money axis whose months are all below zero and all alike
 })
 
 describe('All charts, category chart: 36 px right of the bars wherever every figure fits, else the least room that fits them all', () => {
-  // 36 px where every figure ends no more than half a pixel past the chart's edge (inside the last letter's
-  // own blank side); wider only where one would end further out, and then every figure ends inside the chart
+  // 36 px where every figure ends inside the chart's edge; wider only where one would end past it, and then
+  // every figure ends inside the chart. (A figure half a pixel past the edge lost the end of its "k": its
+  // own blank side is a quarter of a pixel, measured in Chrome.)
   // the drawn geometry, worked independently: recharts' scale from its lowest nice tick to its highest
   // (from 0, or below it where a category is below zero), the plot from 8 + 92 px to the chart's width less
   // the room r; a figure starts 5 px past its bar's end (a bar below zero has its figure on its left)
@@ -519,9 +520,9 @@ describe('All charts, category chart: 36 px right of the bars wherever every fig
   it('a category below zero (refunds over spending): the scale starts below 0, and the room is worked from there', () => {
     for (const [rows, S] of [[[-1500, 1990], 314], [[-900, 1990], 314], [[-4000, 300], 314], [[-1500, 1990, 0], 366], [[-2000000, 2000000], 314]]) {
       const r = catRightFor(rows, S)
-      ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + (r > 36 ? 0 : 0.5) + 1e-9))
+      ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + 1e-9))
       if (r > 36) expect(Math.max(...ends(rows, S, r - 1))).toBeGreaterThan(S)
-      if (r > 36) expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S + 0.5)
+      if (r > 36) expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S)
     }
     expect(catRightFor([-2000000, 2000000], 314)).toBeGreaterThan(36)
     expect(catRightFor([-4000, 300], 314)).toBe(36)
@@ -554,16 +555,16 @@ describe('All charts, category chart: 36 px right of the bars wherever every fig
     for (const S of [366, 314]) {
       const rows = [1650, 930, 412, 0]
       expect(catRightFor(rows, S)).toBe(36)
-      ends(rows, S, 36).forEach((e) => expect(e).toBeLessThanOrEqual(S + 0.5))
+      ends(rows, S, 36).forEach((e) => expect(e).toBeLessThanOrEqual(S + 1e-9))
     }
   })
   it('a longest bar at its scale\'s very top with a six-character figure (the live site\'s): wider, and the figure ends inside the chart', () => {
     // $2,000 a month tops the scale exactly; "$2000" is not cut, a 9-character figure is
     for (const [rows, S] of [[[2000, 900], 314], [[1999999, 1200], 314], [[1234597, 1700], 366]]) {
       const r = catRightFor(rows, S)
-      ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + (r > 36 ? 0 : 0.5) + 1e-9))
+      ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + 1e-9))
       if (r > 36) expect(Math.max(...ends(rows, S, r - 1))).toBeGreaterThan(S)
-      if (r > 36) expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S + 0.5)
+      if (r > 36) expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S)
     }
     expect(catRightFor([1999999, 1200], 314)).toBeGreaterThan(36)
   })
@@ -595,8 +596,8 @@ describe('All charts, category chart: 36 px right of the bars wherever every fig
         const r = catRightFor(rows, S)
         expect(r).toBeGreaterThanOrEqual(36)
         expect(r).toBeLessThanOrEqual(catRight(rows))
-        ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + (r > 36 ? 0 : 0.5) + 1e-9))
-        if (r > 36) { expect(Math.max(...ends(rows, S, r - 1))).toBeGreaterThan(S); expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S + 0.5) }
+        ends(rows, S, r).forEach((e) => expect(e).toBeLessThanOrEqual(S + 1e-9))
+        if (r > 36) { expect(Math.max(...ends(rows, S, r - 1))).toBeGreaterThan(S); expect(Math.max(...ends(rows, S, 36))).toBeGreaterThan(S) }
       }
     })
   }
@@ -633,7 +634,7 @@ describe('All charts, category chart, on the page: the room right of the bars is
     const values = catChart(page).props.data.map((r) => r.value)
     expect(catChart(page).props.margin.right).toBe(catRight(values))
     const resized = page.find((e) => typeof e.props?.onResize === 'function')
-    for (const w of [317.4, 323, 356.6]) {
+    for (const w of [317.4, 323, 325.6]) {
       resized.props.onResize(w, 300)
       const right = catChart(page).props.margin.right
       expect(right).toBe(catRightFor(values, Math.round(w)))

@@ -15,7 +15,7 @@ vi.mock('recharts', () => {
   const none = () => null
   const chart = (name) => ({ data, children }) => <><pre data-chart={name}>{JSON.stringify(data)}</pre>{children}</>
   return { ResponsiveContainer: pass, LineChart: chart('line'), BarChart: chart('bar'), Line: none, Bar: none, Cell: none,
-    XAxis: none, YAxis: none, Tooltip: none, CartesianGrid: none, ReferenceLine: none, LabelList: none }
+    XAxis: none, YAxis: none, Tooltip: none, CartesianGrid: none, ReferenceLine: none, Customized: none, LabelList: none }
 })
 const { Month } = await import('./Month.jsx')
 const { Trends } = await import('./Trends.jsx')

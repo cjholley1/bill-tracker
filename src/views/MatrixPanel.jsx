@@ -91,11 +91,13 @@ export function cardLines(row, picked) {
 }
 
 // Why a payment that moves the next due date waits.
-// The held line once the wait has gone on (useLongWait), in its place: that it can end
-// by itself with signal, and, only if paying ahead is still off a minute after signal is
-// back, what clears it and what that costs here.
-export const HELD_LONG_LINE = "Waiting for the server's copy, so paying ahead is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses these ticks; saved changes stay, even unsent."
-export const HELD_LINE = "Paying this bill ahead moves its next due date, so it waits for signal: the date is only moved from the server's copy of your bills."
+// The held line once the wait has gone on (useLongWait), in its place: Pay can still come
+// on by itself, said first; only if it is still off a minute after signal is back, what
+// clears it; that doing so loses these ticks (only then), and that what was saved stays, saves
+// made with no signal included; nothing about unsaved typing elsewhere, which closing the app
+// forgets. HELD_LINE is at most three lines at 360 wide, HELD_LONG_LINE five.
+export const HELD_LONG_LINE = 'Still waiting for the saved copy online. Pay can still come on by itself. If it stays off a minute after signal is back, close every copy of the app and reopen it. That loses these ticks; all you saved stays, offline saves too.'
+export const HELD_LINE = "Paying ahead moves this bill's next due date, so it waits for the saved copy of your bills online."
 
 // The row's kind. Money back on a bill; a credit on income (it went back out) is
 // "Credit", the Month screen's word for it.

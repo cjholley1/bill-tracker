@@ -37,12 +37,12 @@ describe('the setup warning', () => {
     expect(m.tree.props.children.type).toBe(Card)
     expect(m.all((e) => e.type === SetupLine)).toHaveLength(0)
     expect(count(words(m), 'No savings contribution marked')).toBe(1)
-    expect(words(m)).toContain('Committed counts only the transfer you mark')
+    expect(words(m)).toContain('“Set to save” counts only the transfer you mark')
     expect(m.all((e) => typeof e.props?.onClick === 'function').map((b) => textOf(b))).toEqual(['⚠️ No savings contribution markedHide ▾', 'Create contribution bill', 'Open Bills & Income'])
     // the transfers there are, named; both lines of the prompt balance their wraps
     expect(words(m)).toContain('Your transfers: Savings Transfer · Rainy Day Transfer.')
     const pretty = m.all((e) => /text-pretty/.test(e.props?.className || '')).map((e) => textOf(e))
-    expect(pretty.some((t) => t.startsWith('Committed counts only the transfer you mark'))).toBe(true)
+    expect(pretty.some((t) => t.startsWith('“Set to save” counts only the transfer you mark'))).toBe(true)
     expect(pretty.some((t) => t.startsWith('Your transfers:'))).toBe(true)
   })
   it('open, the first title is the one control at the top: it says Hide, is expanded, and folds the card', () => {

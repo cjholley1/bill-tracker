@@ -111,11 +111,11 @@ const pastUnsure = (name) => `Past months of ${name}: not sure they were saved. 
 // Firestore's codes for a server it could not reach in time.
 const NO_SERVER = new Set(['unavailable', 'deadline-exceeded'])
 
-const pastHeld = (name) => `Not saved: past months of ${name}. They wait for the server's copy of your entries, so a month another phone filled in is never written over, and this phone does not have it yet. Nothing was changed; try again with signal.`
+const pastHeld = (name) => `Not saved: past months of ${name}. They wait for the saved copy of your entries online, so a month another phone filled in is never written over, and this phone does not have it yet. Nothing was changed; try again with signal.`
 
 // Paying ahead a bill whose ticks move its next due date, asked from a view the
 // server has not confirmed (see payAhead in the provider).
-const dateHeld = (name) => `Not saved: paying ${name} ahead. It moves the bill's next due date, which waits for the server's copy of your bills, and this phone does not have it yet. Nothing was changed; try again with signal.`
+const dateHeld = (name) => `Not saved: paying ${name} ahead. It moves the bill's next due date, which waits for the saved copy of your bills online, and this phone does not have it yet. Nothing was changed; try again with signal.`
 
 // Listeners whose metadata is watched: whether each answer is confirmed by the
 // server (fromCache false) and whether this device still holds unsent changes.

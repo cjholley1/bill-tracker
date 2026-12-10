@@ -2,10 +2,10 @@
 // the cushion lines, and each rental as a business. Every figure comes from
 // lib/advisor. Display-only.
 import { useMemo, useState } from 'react'
-import { BarChart, Bar, LineChart, Line, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from 'recharts'
+import { BarChart, Bar, LineChart, Line, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine, Customized } from 'recharts'
 import { yearsRead, seasonsRead, cashSeries, healthRead, rentalBusiness, dollars, YARDSTICKS, MONTH_LETTERS, CARRY_MONTHS } from '../../lib/advisor'
 import {
-  Panel, Fold, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, refLabel, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, axisWidthFor, plural,
+  Panel, Fold, ChartBox, MonthTip, ReadingDot, Lacks, Key, tick, Yardsticks, ABOVE, BELOW, usd, usdAbs, usdSigned, axisUsd, axisWidthFor, plural,
   monthName, monthShort, zeroScale, allZero, ZeroNote, carriedWords, missingWords, gapWords, dropWords, GOOD, BAD, LINE, GRID, MUTED,
 } from './parts'
 
@@ -187,10 +187,8 @@ function Cash({ cash, avgSpend, n, latest, gaps, dropped, ifEntered }) {
             <YAxis tick={tick} width={axisWidthFor(scale.ticks.map(axisUsd), MONEY_ROOM)} tickFormatter={axisUsd} domain={scale.domain} ticks={scale.ticks} interval={0} />
             <Tooltip content={<MonthTip lines={(d) => [['Checking and savings', `${usd(d.cash)}${d.estimated ? ' (estimated)' : ''}${d.partial ? ' (an account left out)' : ''}`],
               ...(d.months == null ? [] : [['Months of spending', String(d.months)]])]} />} />
-            {lines.map(({ k, v }) => (
-              <ReferenceLine key={k} y={v} stroke={k === YARDSTICKS.cushion.onTrack ? GOOD : BAD} strokeDasharray="4 3"
-                label={refLabel(`${k} mo ${usdAbs(v)}`, k === YARDSTICKS.cushion.onTrack ? ABOVE : BELOW)} />
-            ))}
+            <Customized component={<Yardsticks lines={lines.map(({ k, v }) => (
+              { y: v, stroke: k === YARDSTICKS.cushion.onTrack ? GOOD : BAD, text: `${k} mo ${usdAbs(v)}`, position: k === YARDSTICKS.cushion.onTrack ? ABOVE : BELOW }))} />} />
             <Line type="monotone" dataKey="cash" name="Checking and savings" stroke={LINE} strokeWidth={2.5} isAnimationActive={false}
               connectNulls={false} dot={<ReadingDot dataKey="cash" />} activeDot={{ r: 4 }} />
           </LineChart>

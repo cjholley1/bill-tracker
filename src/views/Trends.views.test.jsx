@@ -36,7 +36,9 @@ vi.mock('recharts', async () => {
   return {
     ResponsiveContainer: ({ children, height }) => <div data-box-h={height}>{children}</div>, Tooltip,
     LineChart: chart('line'), BarChart: chart('bar'), ComposedChart: chart('composed'),
-    ReferenceLine: ({ y, label }) => <i data-ref={y} data-label={label?.value ?? ''} data-pos={label?.position ?? ''} />,
+    ReferenceLine: ({ y, label }) => <i data-ref={y} data-label={label?.value ?? ''} data-pos={label?.position ?? ''} data-others={(label?.others ?? []).join(' ')} />,
+    // a chart's yardsticks are drawn inside a Customized element, which recharts hands the chart's scale
+    Customized: ({ component }) => component,
     Line: none, Bar: none, Cell: none, XAxis: none, YAxis, CartesianGrid: none, LabelList: none,
   }
 })
@@ -364,6 +366,14 @@ describe('yardstick labels', () => {
       expect(upper[2]).toMatch(/^insideBottom/) // Recharts draws "insideBottom" text above a horizontal line
       expect(lower[2]).toMatch(/^insideTop/) // and "insideTop" text below it
     }
+  })
+  it('each label in a pair is told where the other line is, so it can keep clear of it when the two lines run close', () => {
+    use(household())
+    const pairs = [...html('health').split('<pre data-chart='), ...html('long').split('<pre data-chart=')].slice(1)
+      .map((c) => [...c.matchAll(/data-ref="([^"]*)" data-label="([^"]*)" data-pos="[^"]*" data-others="([^"]*)"/g)].map((m) => [m[1], m[2], m[3]]))
+      .filter((r) => r.length === 2)
+    expect(pairs.length).toBe(4)
+    for (const [a, b] of pairs) expect([a[2], b[2]]).toEqual([b[0], a[0]])
   })
 })
 
@@ -1407,6 +1417,12 @@ describe('Health and Flow: every axis as wide as its widest label, at any size o
     expect(P.autoAxisTicks([0, 1], [0, (d) => d])).toEqual([0, 0.25, 0.5, 0.75, 1])
     expect(P.autoAxisLabels([0, 1], [0, 'auto'], String)).toEqual(['0', '0.25', '0.5', '0.75', '1'])
     expect(P.autoAxisTicks([0, 1], [0, 'auto'], false)).toEqual([0, 1, 2, 3, 4])
+  })
+  it('the labels follow allowDecimals as recharts does: whole numbers when decimals are not allowed, quarter steps when they are', () => {
+    // Health's percent and cents axes ask for whole numbers; the labels measured for their width must be the whole ones
+    expect(P.autoAxisLabels([0, 1], [0, 'auto'], String, false)).toEqual(['0', '1', '2', '3', '4'])
+    expect(P.autoAxisLabels([0, 1], [0, (d) => d], String, false)).toEqual(['0', '1'])
+    expect(P.autoAxisLabels([0, 1], [0, 'auto'], String, true)).toEqual(['0', '0.25', '0.5', '0.75', '1'])
   })
   it('a number high end reaches at least that far, and as far as the data goes past it, as recharts draws it (no axis passes one today)', () => {
     // recharts 2 without allowDataOverflow: the larger of the number and the data's highest value

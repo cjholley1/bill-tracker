@@ -13,11 +13,17 @@ import { SheetUndo } from './MissedSheet'
 import { pastAskedOf, pastWroteOf, notePastSave, _clearPastAsked } from '../lib/pastAsked'
 import { useLongWait } from './useLongWait'
 
-// The waiting line once the wait has gone on (useLongWait): that it can end by itself
-// with signal, and, only if Save is still off a minute after signal is back, what
-// clears it and what that costs on this sheet. In place of the line that says Save
-// comes on by itself, never beside it.
-export const SHEET_LONG_WAIT = "Still waiting for the server's copy, so Save is off. It can come on by itself with signal. If still off a minute after signal is back, close every copy of this app (installed app, browser tabs) and reopen it. That loses the start month, months kept and amounts typed; saved changes stay, even unsent."
+// The waiting line: why Save waits, and that it comes on by itself.
+export const SHEET_WAIT = "Waiting for the saved copy online, so another phone's months are never written over. Your typing is kept; Save comes on by itself."
+// The waiting line once the wait has gone on (useLongWait), in place of the line above,
+// never beside it: still waiting (a saved copy exists online; this phone has not had it
+// yet); Save can still come on by itself, said first, so waiting is not mistaken for broken;
+// only if it is still off a minute after signal is back, what clears it; that doing so loses
+// what is set on this sheet (only then), and that what was saved stays, saves made with no
+// signal included (the phone keeps them and sends them later). It promises nothing about text
+// typed elsewhere and not saved: drafts live in memory only (lib/drafts.js), so closing the
+// app forgets them. The short line is at most three lines at 360 wide, this one five.
+export const SHEET_LONG_WAIT = 'Still waiting for the saved copy online. Save can still come on by itself. If it stays off a minute after signal is back, close every copy of the app and reopen it. That loses what you set here; all you saved stays, offline saves too.'
 
 const PROBLEM = {
   blank: 'Type an amount, or leave this one out.',
@@ -408,8 +414,7 @@ export function PastMonthsSheet({ t, onClose }) {
         {undoAction && undoAction.at >= openedAt && <SheetUndo action={undoAction} retireUndo={retireUndo} />}
         {listed && waiting && !longWait && (
           <p role="status" className="mb-2 text-pretty text-xs font-bold text-amber-200">
-            Waiting for the server&apos;s copy, so a month another phone filled in is never written over.
-            What you type is kept; Save comes on by itself.
+            {SHEET_WAIT}
           </p>
         )}
         {listed && longWait && (

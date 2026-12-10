@@ -48,19 +48,17 @@ const CAT_ROOM = 90 // the widest a name may draw, left of the tick
 // keeps until its width is known.
 const LABEL_OFF = 5
 const CAT_LEFT = 8
-// how far a figure may end past the chart's edge and still count as fitting in the 36 px the chart has
-// always kept: half a pixel, inside the last letter's own blank side (the page check's allowance too)
-const EDGE_SLACK = 0.5
 export const catRight = (values) => Math.max(36, Math.ceil(Math.max(0, ...values.map((v) => textWidth(axisMoney(v), 10)))) + LABEL_OFF + 1)
 /**
  * The room right of the category chart's plot, for a chart drawn `svgWidth` px wide. recharts' default
  * scale runs from the lowest tick to the highest (autoAxisTicks on RECHARTS_DOMAIN); a bar at a fraction f
  * of it ends f of the plot's width past the plot's left, the plot being the chart less the left margin,
  * the names' axis and this room r. Its figure ends LABEL_OFF and its own width past that, so it ends
- * `slack` px past the chart's edge or less when r >= A - (A - LABEL_OFF - width + slack) / f, A the chart
- * less the left margin and the axis. 36 px where every figure fits in it to EDGE_SLACK (as before);
- * else the least room where every figure ends inside the chart, with no slack (the measure can be a
- * tenth of a pixel out).
+ * inside the chart's edge when r >= A - (A - LABEL_OFF - width) / f, A the chart less the left margin
+ * and the axis. 36 px where every figure ends inside it (as before), else the least room where every
+ * figure does (the measure can be a tenth of a pixel out). No figure may end past the edge, not even
+ * by half a pixel: the svg cuts it there, and a "k" has only a quarter of a pixel of blank side
+ * (measured in Chrome), so half a pixel cut the end of its stroke.
  * (A figure of a bar below zero is drawn left of its end, inside the plot.)
  */
 export function catRightFor(values, svgWidth) {
@@ -72,9 +70,8 @@ export function catRightFor(values, svgWidth) {
   if (!(hi > lo)) return worst
   const A = svgWidth - CAT_LEFT - CAT_AXIS
   const bars = v.filter((x) => x >= 0 && x > lo).map((x) => [Math.min(1, (x - lo) / (hi - lo)), textWidth(axisMoney(x), 10)])
-  const need = (slack) => Math.max(36, ...bars.map(([f, w]) => A - (A - LABEL_OFF - w + slack) / f))
-  if (need(EDGE_SLACK) <= 36) return 36
-  return Math.min(worst, Math.ceil(need(0) - 1e-9))
+  const need = Math.max(36, ...bars.map(([f, w]) => A - (A - LABEL_OFF - w) / f))
+  return Math.min(worst, Math.ceil(need - 1e-9))
 }
 export { textWidth }
 /** The name as the axis shows it: whole when it fits on one line, else cut with an ellipsis. */

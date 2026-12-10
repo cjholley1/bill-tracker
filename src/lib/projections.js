@@ -534,7 +534,7 @@ export function committedFrom(templates) {
       how = 'current value you entered'
     } else {
       v = 0
-      how = 'no usual amount: type one to commit to it'
+      how = 'no usual amount: type one to set what you save'
     }
     sum += v
     detail.push({ name: t.name, value: v, how })

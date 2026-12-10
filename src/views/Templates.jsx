@@ -39,7 +39,7 @@ const ACCOUNT = 'Account'
 const VALUE_UNUSED = {
   oneoff: 'Not used while One-off is on: a one-off is kept out of the forecast.',
   amount: 'Not used: your savings contribution is counted from its usual amount.',
-  unmarked: 'Not used: only the transfer marked as your savings contribution counts toward Committed.',
+  unmarked: 'Not used: only the transfer marked as your savings contribution counts toward “Set to save” on the Missions tab.',
 }
 // A marked contribution with no usual amount takes this figure as the contribution
 // itself (projections' committedFrom), as a size: it always counts as going in.
@@ -562,7 +562,7 @@ export function TemplateSheet({ t, isNew = false, open, onClose, onPastMonths })
           </div>
           <p className="-mt-2 mb-4 text-pretty text-xs text-slate-500">
             Turn this on for the transfer that is your regular saving. It is then due and ticked off
-            like a bill, and its usual amount is what the Missions tab counts as committed.
+            like a bill, and its usual amount is what the Missions tab shows as “Set to save”.
           </p>
         </>
       )}
