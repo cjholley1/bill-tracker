@@ -10,8 +10,29 @@ service cloud.firestore {
           'you@example.com'
         ];
     }
+
+    // The write pass. Every save the app sends also writes one document,
+    // meta/writer, holding the app's write generation and the server's time
+    // (src/lib/writePass.js). A save is taken only when that document, as it
+    // will be once this request is applied, was written by this same request
+    // and by a build at or above the floor below.
+    //
+    // A copy of the app too old to know the pass can therefore change nothing:
+    // not a set, not an update, not a delete. That is the point: a device that
+    // has not opened the app for months still runs its old code once, against
+    // its old offline copy, before it updates itself.
+    //
+    // To retire a later build the same way, raise the floor here and
+    // WRITE_GEN in src/lib/writePass.js together, release the app first, and
+    // publish these rules after.
+    function carriesPass() {
+      let pass = getAfter(/databases/$(database)/documents/meta/writer).data;
+      return pass.gen is int && pass.gen >= 1 && pass.at == request.time;
+    }
+
     match /{document=**} {
-      allow read, write: if isHousehold();
+      allow read: if isHousehold();
+      allow write: if isHousehold() && carriesPass();
     }
   }
 }

@@ -14,6 +14,7 @@ import { needsAmountList, gapMonths, serverMonthUnopened } from './calc'
 import { writeSlots, refusedByServer } from './offerWrite'
 import { limitHit, limitNotSaved, limitResetText } from './usageLimit'
 import { runWithin, TX_LIMIT_MS, TOO_SLOW } from './txLimit'
+import { addPass, withPass } from './writePass'
 import { saveBalancesWith } from './balances'
 import { signed, newTemplateDoc, billKeyOf, templateChanges, dormantRemovable, autopayDue, oneOffRow, planInstanceEdit, withoutId, missionSettlement, missionEditUndo } from './writeGuards'
 import { payAheadPlan } from './payAhead'
@@ -40,13 +41,16 @@ export const DEFAULT_ENVELOPES = [
 
 // Firestore caps a batch at 500 writes. Each op is `(batch) => void`. The
 // batches are built at once; nothing here waits for the server.
+// Every batch also carries the write pass (lib/writePass): the database takes
+// no save without it, so every write this app makes goes through here or
+// through runTx below.
 const BATCH_LIMIT = 400
-function buildBatches(ops) {
+export function buildBatches(ops) {
   const out = []
   for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
     const batch = writeBatch(db)
     for (const op of ops.slice(i, i + BATCH_LIMIT)) op(batch)
-    out.push(batch)
+    out.push(addPass(db, batch))
   }
   return out
 }
@@ -366,7 +370,14 @@ export function DataProvider({ children }) {
       return await runWithin(TX_LIMIT_MS, async ({ guard, stop }) => {
         while (restarting.current) await restarting.current
         stop()
-        return runTransaction(db, (tx) => fn(guard(tx)))
+        // The pass (lib/writePass) goes in after the update function's own writes, through the
+        // same guard: a try that comes to it after the app stopped waiting stages nothing.
+        return runTransaction(db, async (tx) => {
+          const sealed = withPass(db, guard(tx))
+          const out = await fn(sealed)
+          sealed.seal()
+          return out
+        })
       }, late)
     } finally {
       txLive.current--

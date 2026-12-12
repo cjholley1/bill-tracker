@@ -3,6 +3,7 @@
 // DataContext.wiring.test.jsx: adding a property and marking one sold, their
 // Undo, and what is said when the server refuses either. Made-up household.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { expectPassesRight, resetCommitLog } from '../testing/passLog.js'
 
 vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
 vi.mock('../firebase', () => ({ auth: {}, db: {} }))
@@ -13,7 +14,9 @@ vi.mock('firebase/auth', () => ({
   onAuthStateChanged: (_auth, cb) => { fb.authCb = cb; return () => {} },
   signOut: async () => {},
 }))
-vi.mock('firebase/firestore', () => ({
+// The write pass (lib/writePass) is noted in testing/passLog and kept out of this mock's own record
+// of commits, which stays the household data a save wrote.
+vi.mock('firebase/firestore', async () => (await import('../testing/passLog.js')).withPassLog({
   collection: (_db, name) => ({ path: name }),
   doc: (_db, a, b) => ({ path: `${a}/${b}`, id: b }),
   onSnapshot: (ref, a, b) => {
@@ -97,12 +100,14 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 const writes = () => fb.commits.flat()
 
 beforeEach(() => {
+  resetCommitLog()
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2026, 11, 4, 12, 0, 0))
   globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+// Every save in a test carried the write pass, last in its batch (testing/passLog).
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); expectPassesRight() })
 
 
 const ELM = { id: 'elm-street', name: 'Elm Street', isRental: true, rentAmount: 1200 }

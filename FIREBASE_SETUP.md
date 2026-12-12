@@ -25,6 +25,15 @@ times over.
    not commit them. These rules are what keep the data private to
    the two of you.
 
+   The rules also hold the **write pass**: the database takes a save only from
+   a copy of the app new enough to send the pass with it, so a phone or
+   computer that still holds an old build cannot write from its old offline
+   copy (the comment in `firestore.rules` and `src/lib/writePass.js` say how).
+   Publish these rules only once the build that sends the pass is live. To
+   retire a later build the same way, raise `WRITE_GEN` in the app and the
+   floor in the rules together: release the app first, publish the rules
+   after. Any tool that writes to the database must send the pass too.
+
 ## 4. Get the web app config
 1. Click the ⚙️ gear (top left) → **Project settings**.
 2. Scroll to **Your apps** → click the `</>` (web) icon → nickname `bill-tracker`

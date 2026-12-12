@@ -15,9 +15,10 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { initializeApp } from 'firebase/app'
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth'
-import { getFirestore, doc, getDoc, setDoc } from 'firebase/firestore'
+import { getFirestore, doc, getDoc, writeBatch } from 'firebase/firestore'
 import { firebaseConfig, isConfigured } from '../src/firebaseConfig.js'
 import { resolveGroups } from '../src/lib/status.js'
+import { addPass } from '../src/lib/writePass.js'
 import { getLogin } from './prompt.mjs'
 
 const KNOWN = ['--apply', '--help', '-h']
@@ -60,7 +61,8 @@ console.log(`\n  will become:\n${show(groups)}\n`)
 
 if (!APPLY) { console.log('  DRY RUN -- nothing written. Re-run with --apply.\n'); process.exit(0) }
 
-await setDoc(ref, { groups })
+// With the write pass (src/lib/writePass.js): the database takes no save without it.
+await addPass(db, writeBatch(db).set(ref, { groups })).commit()
 const after = await getDoc(ref)
 const ok = JSON.stringify(after.data()?.groups) === JSON.stringify(groups)
 console.log(ok ? `  ✅ written and read back: ${groups.length} groups\n` : '  ❌ read-back does not match what was written\n')

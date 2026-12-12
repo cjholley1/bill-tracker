@@ -5,6 +5,7 @@
 // that an ended session's answers are dropped, when the saved copy is shown, and
 // what a bill edit made from an unconfirmed view writes, now and later.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { expectPassesRight, resetCommitLog } from '../testing/passLog.js'
 
 vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
 vi.mock('../firebase', () => ({ auth: {}, db: {} }))
@@ -15,7 +16,9 @@ vi.mock('firebase/auth', () => ({
   onAuthStateChanged: (_auth, cb) => { fb.authCb = cb; return () => {} },
   signOut: async () => {},
 }))
-vi.mock('firebase/firestore', () => ({
+// The write pass (lib/writePass) is noted in testing/passLog and kept out of this mock's own record
+// of commits, which stays the household data a save wrote.
+vi.mock('firebase/firestore', async () => (await import('../testing/passLog.js')).withPassLog({
   collection: (_db, name) => ({ path: name }),
   doc: (_db, a, b) => ({ path: `${a}/${b}`, id: b }),
   onSnapshot: (ref, a, b) => {
@@ -104,12 +107,14 @@ const writes = () => fb.commits.flat()
 const wrote = (pred) => writes().some(pred)
 
 beforeEach(() => {
+  resetCommitLog()
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2026, 11, 4, 12, 0, 0))
   globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+// Every save in a test carried the write pass, last in its batch (testing/passLog).
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); expectPassesRight() })
 
 describe('which answers each kind of write waits for', () => {
   it('a ledger with nothing pending, every answer from the server: nothing is written', () => {

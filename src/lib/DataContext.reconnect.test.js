@@ -6,6 +6,7 @@
 // DataProvider runs on stand-in hooks and an in-memory Firestore, with a stand-in
 // window, document and fetch. Made-up data only.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { expectPassesRight, resetCommitLog } from '../testing/passLog.js'
 
 
 
@@ -150,7 +151,12 @@ const F = vi.hoisted(() => {
   return f
 })
 
-vi.mock('firebase/firestore', () => F.api)
+// The write pass (lib/writePass) is noted in testing/passLog and kept out of F's own records of
+// writes, which stay the household data a save wrote.
+vi.mock('firebase/firestore', async () => (await import('../testing/passLog.js')).withPassLog(F.api))
+// Every save in a test carried the write pass, last in its batch (testing/passLog).
+beforeEach(resetCommitLog)
+afterEach(expectPassesRight)
 // Signed in as u1 at once; AUTH.cb signs in someone else later.
 const AUTH = vi.hoisted(() => ({ cb: null }))
 vi.mock('firebase/auth', () => ({ onAuthStateChanged: (_a, cb) => { AUTH.cb = cb; cb({ uid: 'u1' }); return () => {} }, signOut: () => {} }))

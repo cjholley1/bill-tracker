@@ -3,7 +3,7 @@
 // once that puts the database back byte for byte; a refusal said in the offline
 // branch's words, its Undo withdrawn, and the screen told so it can drop what
 // it showed ahead of the store. Made-up household.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
 // The in-memory store, with two switches a test can throw: the next commit is
@@ -55,6 +55,7 @@ vi.mock('./dates', async (orig) => ({ ...(await orig()), todayParts: () => ({ y:
 
 const { mount } = await import('../testing/mountForm.js')
 const { resetStore, storeDump } = await import('../testing/fakeFirestore.js')
+const { expectPassesRight } = await import('../testing/passLog.js')
 const { DataProvider, DEFAULT_ENVELOPES } = await import('./DataContext.jsx')
 
 const ENV = [{ id: 'groc', name: 'Groceries', pct: 30 }, { id: 'gas', name: 'Gasoline', pct: 10 }]
@@ -78,6 +79,8 @@ beforeEach(() => {
   Object.assign(sw, { refuse: null, refuseNext: 0, breakSet: false, planFromCache: false, planDelay: 0, commits: 0 })
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
+// Every save in a test carried the write pass (lib/writePass), last in its batch.
+afterEach(() => expectPassesRight())
 
 describe('a plan change with Undo', () => {
   it('a delete: one write, handed over and not waited for, Undo at once; Undo puts the plan back byte for byte', async () => {

@@ -6,6 +6,7 @@
 // tries), and an error the app's own function throws is not retried. Fake timers stand in for the
 // clock. Made-up data only.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { expectPassesRight, resetCommitLog } from '../testing/passLog.js'
 
 // ---- a minimal hooks runner: enough for one component with no children ----
 const H = vi.hoisted(() => {
@@ -139,7 +140,12 @@ const F = vi.hoisted(() => {
   f.open = () => f.held.shift().open()
   return f
 })
-vi.mock('firebase/firestore', () => F.api)
+// The write pass (lib/writePass) is noted in testing/passLog and kept out of F's own records of
+// writes, which stay the household data a save wrote.
+vi.mock('firebase/firestore', async () => (await import('../testing/passLog.js')).withPassLog(F.api))
+// Every save in a test carried the write pass, last in its batch (testing/passLog).
+beforeEach(resetCommitLog)
+afterEach(expectPassesRight)
 const AUTH = vi.hoisted(() => ({ cb: null }))
 vi.mock('firebase/auth', () => ({ onAuthStateChanged: (_a, cb) => { AUTH.cb = cb; cb({ uid: 'u1' }); return () => {} }, signOut: () => {} }))
 vi.mock('../firebase', () => ({ auth: {}, db: {} }))

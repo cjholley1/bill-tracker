@@ -24,6 +24,7 @@ import { getFirestore, collection, getDocs, doc, writeBatch } from 'firebase/fir
 import { firebaseConfig, isConfigured } from '../src/firebaseConfig.js'
 import { fmtCents } from '../src/lib/money.js'
 import { MONTHS, cmpMonth } from '../src/lib/dates.js'
+import { addPass } from '../src/lib/writePass.js'
 import { getLogin } from './prompt.mjs'
 
 // ---------------------------------------------------------------- arguments
@@ -334,7 +335,7 @@ try {
     const chunk = writes.slice(i, i + BATCH_LIMIT)
     const batch = writeBatch(db)
     for (const w of chunk) batch.update(doc(db, w.coll, w.id), w.data)
-    await batch.commit()
+    await addPass(db, batch).commit() // the write pass: the database takes no save without it
     written += chunk.length
     console.log(`  committed ${written}/${writes.length}`)
   }

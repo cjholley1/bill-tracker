@@ -3,7 +3,7 @@
 // so "pay ahead, then open the month" leaves the database byte-identical to
 // "open the month, then tick". Today is pinned to 5 Dec 2026; January 2027 is
 // a month nobody has opened.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
 vi.mock('firebase/firestore', async () => (await import('../testing/fakeFirestore.js')).firestore)
@@ -13,6 +13,7 @@ vi.mock('./dates', async (orig) => ({ ...(await orig()), todayParts: () => ({ y:
 
 const { mount } = await import('../testing/mountForm.js')
 const { resetStore, storeDump } = await import('../testing/fakeFirestore.js')
+const { expectPassesRight } = await import('../testing/passLog.js')
 const { DataProvider } = await import('./DataContext.jsx')
 
 const tpl = (key, name, type, extra) => ({
@@ -65,6 +66,8 @@ beforeEach(async () => {
   await flush()
   expect(ctx().ready).toBe(true)
 })
+// Every save in a test carried the write pass (lib/writePass), last in its batch.
+afterEach(() => expectPassesRight())
 
 // Open a month the way the Month screen does, then tick rows the way a tap does.
 async function openThenTick(months, ids) {

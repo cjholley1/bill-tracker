@@ -2,7 +2,8 @@
 // server, what its Undo takes back, what a row that appeared since does, and
 // how the saved rows read. DataProvider runs on a small stand-in for React's
 // hooks and an in-memory Firestore, as in DataContext.cards.test.js. Made-up data only.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { expectPassesRight, resetCommitLog } from '../testing/passLog.js'
 
 // ---- a minimal hooks runner: enough for one component with no children ----
 const H = vi.hoisted(() => {
@@ -130,7 +131,12 @@ const F = vi.hoisted(() => {
   f.DEL = DEL
   return f
 })
-vi.mock('firebase/firestore', () => F.api)
+// The write pass (lib/writePass) is noted in testing/passLog and kept out of F's own records of
+// writes, which stay the household data a save wrote.
+vi.mock('firebase/firestore', async () => (await import('../testing/passLog.js')).withPassLog(F.api))
+// Every save in a test carried the write pass, last in its batch (testing/passLog).
+beforeEach(resetCommitLog)
+afterEach(expectPassesRight)
 // The sign-in callback, so a test can sign out (AUTH.cb(null)).
 const AUTH = vi.hoisted(() => ({ cb: null }))
 vi.mock('firebase/auth', () => ({ onAuthStateChanged: (_a, cb) => { AUTH.cb = cb; cb({ uid: 'u1' }); return () => {} }, signOut: () => {} }))

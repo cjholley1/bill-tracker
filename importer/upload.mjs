@@ -33,6 +33,7 @@ import {
 import { firebaseConfig, isConfigured } from '../src/firebaseConfig.js'
 import { getLogin, hasTerminal, askLine, Cancelled } from '../tools/prompt.mjs'
 import { runImport } from './run.mjs'
+import { addPass } from '../src/lib/writePass.js'
 
 const args = process.argv.slice(2)
 if (args.includes('--help') || args.includes('-h')) {
@@ -72,7 +73,7 @@ try {
     commit: async (name, entries) => {
       const batch = writeBatch(db)
       for (const { id, data } of entries) batch.set(doc(db, name, id), data)
-      await batch.commit()
+      await addPass(db, batch).commit() // the write pass: the database takes no save without it
     },
   }
 

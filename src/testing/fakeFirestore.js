@@ -10,6 +10,15 @@
 // missing document fails, a field set to deleteField() is removed, and
 // listeners hear about a change after the write returns, never during it.
 // Only `==` filters are understood.
+//
+// The write pass: meta/writer is stored like any document (serverTimestamp()
+// gives the SERVER_TS sentinel of passLog.js), so a test can read it back with
+// storeDump('meta'). A dump of no collection in particular leaves it out, so a
+// suite that compares whole dumps compares household data only; every commit,
+// pass included, is also noted in passLog's commitLog, which is where a test
+// asks whether a save carried the pass.
+import { SERVER_TS, record, resetCommitLog } from './passLog.js'
+
 const store = new Map()   // 'collection/id' -> data
 const listeners = new Set()
 const DELETE = Symbol('deleteField')
@@ -19,18 +28,30 @@ const clone = (v) => structuredClone(v)
 export function resetStore(seed = {}) {
   store.clear()
   listeners.clear()
+  resetCommitLog()
+  control.retryTx = 0
   for (const [col, docs] of Object.entries(seed)) {
     for (const [id, data] of Object.entries(docs)) store.set(`${col}/${id}`, clone(data))
   }
 }
 
+// A test's switches. retryTx: this many attempts of the next transaction are
+// thrown away after the update function has run, as the SDK does when the
+// server turns a commit down because what it read has changed; the function
+// then runs again from the start.
+export const control = { retryTx: 0 }
+
 // Every document, in path order, as JSON: two stores are byte-identical when
-// their dumps are equal strings.
+// their dumps are equal strings. With no collection named, the write pass
+// (meta/writer) is left out: it is not household data.
 export function storeDump(col) {
   return JSON.stringify([...store.entries()]
-    .filter(([p]) => !col || p.startsWith(`${col}/`))
+    .filter(([p]) => (col ? p.startsWith(`${col}/`) : p !== 'meta/writer'))
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
 }
+
+// A commit as passLog sees it: every write in staging order, by path.
+const noted = (kind, writes) => record(kind, writes.map((w) => ({ op: w.op, path: w.ref.path, data: w.data })))
 
 const notify = () => queueMicrotask(() => { for (const l of [...listeners]) l() })
 
@@ -86,14 +107,34 @@ export const firestore = {
   updateDoc: async (ref, data) => apply([{ op: 'update', ref, data }]),
   deleteDoc: async (ref) => apply([{ op: 'delete', ref }]),
   deleteField: () => DELETE,
+  serverTimestamp: () => SERVER_TS,
   writeBatch() {
     const writes = []
     const batch = {
       set: (ref, data) => { writes.push({ op: 'set', ref, data }); return batch },
       update: (ref, data) => { writes.push({ op: 'update', ref, data }); return batch },
       delete: (ref) => { writes.push({ op: 'delete', ref }); return batch },
-      commit: async () => apply(writes),
+      commit: async () => { noted('batch', writes); return apply(writes) },
     }
     return batch
+  },
+  // The update function gets a transaction whose reads see the store as it is;
+  // what it stages is applied whole when it returns, or thrown away and run
+  // again (control.retryTx). Each attempt that returns is noted, as a batch is.
+  async runTransaction(_db, fn) {
+    for (;;) {
+      const writes = []
+      const tx = {
+        get: async (ref) => snapOf(ref),
+        set: (ref, data) => { writes.push({ op: 'set', ref, data }); return tx },
+        update: (ref, data) => { writes.push({ op: 'update', ref, data }); return tx },
+        delete: (ref) => { writes.push({ op: 'delete', ref }); return tx },
+      }
+      const result = await fn(tx)
+      noted('tx', writes)
+      if (control.retryTx > 0) { control.retryTx--; continue }
+      apply(writes)
+      return result
+    }
   },
 }
