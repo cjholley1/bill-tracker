@@ -287,12 +287,21 @@ export function StepChart({ d, zone = null }) {
   )
 }
 
+/**
+ * What the row calls the line's end. The row sits right under the summary card's After bills, which counts card
+ * payments whole: with everyday spending on a card the two differ, and the row says by what.
+ */
+export const endWords = (d) => (d.cardEveryday > 0 ? 'month end, before card spending' : 'month end, bills only')
+
+/** The legend's name for the zone. A finished month is judged against the envelopes as they are now, and the legend says so. */
+export const zoneKey = (d) => (d.rel < 0 ? 'Green zone: everyday spending within today\'s envelopes' : 'Green zone: everyday spending within the envelopes')
+
 /** What a month with no line says in its place. */
 export function lackWords(d) {
   const month = MONTHS_FULL[d.m - 1]
   return d.why === 'not-begun'
-    ? { row: 'Not begun yet', text: `${month} has not begun. Its line starts from the checking balances on its 1st, once they are on record.` }
-    : { row: 'No checking balance on record', text: `No checking balance is on record for ${month}. Enter what the accounts held on the 1st on this screen and the line starts from there.` }
+    ? { row: 'Not begun yet', text: `${month} has not begun. Its line starts from the checking balances on its 1st.` }
+    : { row: 'No checking balance on record', text: `No checking balance is on record for ${month}, so there is no line to draw.` }
 }
 
 const toggle = 'flex min-h-11 w-full items-center gap-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400'
@@ -318,8 +327,8 @@ export function CheckingView({ d, zone = null, open = false, words = false, onOp
           <span className="block text-xs font-black uppercase tracking-widest text-slate-300">{title}</span>
           {d.ok
             ? <span className="mt-0.5 block text-xs text-slate-400">
-                <span className="font-mono text-sm font-bold text-slate-100">{fmtSigned(d.start)}</span> on the 1st <span aria-hidden="true">→</span>{' '}
-                <span className="font-mono text-sm font-bold text-slate-100" data-testid="checking-end">{fmtSigned(end)}</span> month end, bills only
+                <span className="font-mono text-sm font-bold text-slate-100">{fmtSigned(d.start)}{d.carried > 0 && <span className="text-amber-400" title="Carried forward from last month, not recorded">*</span>}</span> on the 1st <span aria-hidden="true">→</span>{' '}
+                <span className="font-mono text-sm font-bold text-slate-100" data-testid="checking-end">{fmtSigned(end)}</span> {endWords(d)}
               </span>
             : <span className="mt-0.5 block text-xs text-slate-400">{lack.row}</span>}
         </span>
@@ -329,11 +338,11 @@ export function CheckingView({ d, zone = null, open = false, words = false, onOp
       {open && d.ok && (
         <div className="pb-2" data-checking-body="">
           <Chip tone={w.tone} className="whitespace-nowrap">{w.icon && <span aria-hidden="true">{w.icon}</span>}{w.word}</Chip>
-          <div className="mt-2"><StepChart d={d} zone={depth} /></div>
+          <div className="mt-2"><StepChart key={`${d.y}-${d.m}`} d={d} zone={depth} /></div>
           <p className="mt-1 text-center text-[11px] text-slate-400">Tap or hover on a step to see what it is.</p>
           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1" data-legend="">
             <Key color={LINE} line>Checking, bills and income only</Key>
-            {depth != null && <Key color="rgba(52,211,153,.45)">Green zone: everyday spending within the envelopes</Key>}
+            {depth != null && <Key color="rgba(52,211,153,.45)">{zoneKey(d)}</Key>}
             {d.cardEveryday > 0 && <Key color={AMBER} line>After card payments (everyday spending already paid)</Key>}
             {current && <span className="inline-flex items-center gap-1.5 text-xs text-slate-300"><span className="inline-block w-4 border-t-2 border-dashed border-sky-400" />Still to come</span>}
             {d.events.some((e) => e.guess) && <span className="inline-flex items-center gap-1.5 text-xs text-slate-300"><span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-sky-400" />A guessed amount</span>}
@@ -363,8 +372,8 @@ export function CheckingView({ d, zone = null, open = false, words = false, onOp
 }
 
 /**
- * The Month screen's Checking card, for the month the screen is on. It starts folded, and what is
- * open stays open as the month is stepped. The envelopes' typical month takes real work (every
+ * The Month screen's Checking card, for the month the screen is on. It starts folded, what is open
+ * stays open as the month is stepped, and folding it puts the words away with the chart. The envelopes' typical month takes real work (every
  * complete month on record), so it is worked out only while the card is open.
  */
 export function CheckingFold({ y, m }) {
@@ -383,5 +392,5 @@ export function CheckingFold({ y, m }) {
     const figures = typicalFigures({ templates, instances, today, anchor, minBurnOverride, basis })
     return zoneOf(figures, plan?.envelopes?.length ? plan.envelopes : DEFAULT_ENVELOPES)
   }, [open, templates, instances, today, anchorKey, minBurnOverride, plan])
-  return <CheckingView d={d} zone={zone} open={open} words={words} onOpen={() => setOpen((v) => !v)} onWords={() => setWords((v) => !v)} />
+  return <CheckingView d={d} zone={zone} open={open} words={words} onOpen={() => { if (open) setWords(false); setOpen(!open) }} onWords={() => setWords((v) => !v)} />
 }

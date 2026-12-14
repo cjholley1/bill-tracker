@@ -2,6 +2,8 @@
 // Made-up household.
 import { describe, it, expect, vi, beforeAll } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { readFileSync, existsSync } from 'node:fs'
+import path from 'node:path'
 
 const ctx = { current: null }
 const TODAY = { y: 2026, m: 12, day: 4 }
@@ -38,6 +40,44 @@ const draw = (y, m) => {
   return renderToString(<Month ym={{ y, m }} setYm={() => {}} onEditTemplate={() => {}} onNeedsReview={() => {}} />).replace(/<!-- -->/g, '')
 }
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+
+// Every file the Month screen loads when the app starts: its static imports, followed all the way down.
+function loadedWith(entry) {
+  const seen = new Map()
+  const visit = (file) => {
+    if (seen.has(file)) return
+    const src = readFileSync(file, 'utf8')
+    const names = [...src.matchAll(/^\s*(?:import|export)\b[^'"]*?from\s+['"]([^'"]+)['"]/gm), ...src.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)].map((m) => m[1])
+    seen.set(file, names)
+    for (const n of names.filter((x) => x.startsWith('.'))) {
+      const base = path.resolve(path.dirname(file), n)
+      const hit = [base, base + '.js', base + '.jsx'].find((f) => existsSync(f) && /\.jsx?$/.test(f))
+      if (hit) visit(hit)
+    }
+  }
+  visit(entry)
+  return seen
+}
+
+describe('the Month screen stays light and the card writes nothing (ISC-66, ISC-68)', () => {
+  const here = path.dirname(new URL(import.meta.url).pathname)
+  const graph = loadedWith(path.join(here, 'Month.jsx'))
+  it('nothing the Month screen loads at start imports the charting library', () => {
+    const files = [...graph.keys()].map((f) => path.relative(path.join(here, '..'), f))
+    expect(files).toContain('components/CheckingMonth.jsx')
+    expect(files).toContain('components/chartParts.jsx')
+    expect(files).not.toContain('views/trends/parts.jsx')
+    const heavy = [...graph].filter(([, names]) => names.some((n) => /^recharts/.test(n))).map(([f]) => path.relative(path.join(here, '..'), f))
+    expect(heavy).toEqual([])
+  })
+  it('the card and its arithmetic import no database and set nothing in storage', () => {
+    for (const f of ['../components/CheckingMonth.jsx', '../components/chartParts.jsx', '../lib/checkingMonth.js']) {
+      const src = readFileSync(path.join(here, f), 'utf8')
+      expect(src).not.toMatch(/from\s+['"][^'"]*firebase/)
+      expect(src).not.toMatch(/setItem|removeItem|indexedDB/)
+    }
+  })
+})
 
 describe('the Checking card on the Month screen (ISC-62, ISC-64)', () => {
   it('sits folded between the summary card and the list, with the two ends of this month\'s line', () => {
