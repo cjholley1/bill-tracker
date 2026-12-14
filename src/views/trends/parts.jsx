@@ -5,13 +5,11 @@ import { getNiceTickValues, getTickValuesFixedDomain } from 'recharts-scale' // 
 import { Card, Chip } from '../../components/ui'
 import { fmt, fmtSigned } from '../../lib/money'
 import { monthName, monthShort, niceStep, spanName, dollars, roundToTotal } from '../../lib/advisor'
+import { GOOD, BAD, LINE, MUTED, GRID, textWidth, plural, Key, tipBox, Lacks } from '../../components/chartParts'
 
-// The app's own good and bad; neither is ever the only signal (a sign, mark or word goes with it).
-export const GOOD = '#34d399'
-export const BAD = '#f87171'
-export const LINE = '#38bdf8'
-export const MUTED = '#64748b'
-export const GRID = '#1e293b'
+// The pieces with no charting library in them live in components/chartParts; every Trends view takes them from here.
+export { GOOD, BAD, LINE, MUTED, GRID, textWidth, plural, Key, tipBox, Lacks }
+
 // Labels and values in text colours, at 11 px or more.
 export const tick = { fill: '#94a3b8', fontSize: 11 }
 /** A yardstick line's label. `others`: the values of the chart's other yardstick lines, which its text keeps clear of. */
@@ -82,26 +80,6 @@ export const axisUsd = (c) => {
   return `${sign}$${(a / 1000).toFixed(a < 10000 ? 1 : 0).replace(/\.0$/, '')}k`
 }
 /**
- * How wide a line of axis text draws at `px`: measured with the page's own font where a canvas can,
- * else estimated on the wide side, so a label is taken for too wide whenever it might be.
- */
-let measureCtx, measureFamily
-export function textWidth(s, px = 11) {
-  if (measureCtx === undefined) {
-    try {
-      measureCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null
-      if (measureCtx) measureFamily = getComputedStyle(document.body).fontFamily
-    } catch { measureCtx = null }
-  }
-  if (measureCtx) {
-    measureCtx.font = `${px}px ${measureFamily}`
-    return measureCtx.measureText(s).width
-  }
-  let em = 0
-  for (const ch of s) em += /[iljtfrI.,;:!|' ()]/.test(ch) ? 0.32 : /[mwMW@%]/.test(ch) ? 0.9 : /[A-Z]/.test(ch) ? 0.7 : /[0-9]/.test(ch) ? 0.58 : 0.56
-  return em * px
-}
-/**
  * The width a y axis needs so its widest label (11 px) is drawn whole: `least` (44 px, or the 40 px
  * Health's share axes always had) unless a label needs more. `room` is the space the label needs past
  * its own width inside the axis: the tick and its gap (8 px) less any chart margin left of the axis.
@@ -131,7 +109,6 @@ export function autoAxisTicks(values, [lo, hi], allowDecimals = true) {
   const ends = [end(lo, Math.min(...v), Math.min), end(hi, Math.max(...v), Math.max)]
   return lo === 'auto' || hi === 'auto' ? getNiceTickValues(ends, 5, allowDecimals) : getTickValuesFixedDomain(ends, 5, allowDecimals)
 }
-export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
  * A money axis (cents) that always holds $0: its ends are whole steps past the highest and
@@ -297,16 +274,6 @@ export function ChartBox({ height = 150, children }) {
   return <ResponsiveContainer width="100%" height={height}>{children}</ResponsiveContainer>
 }
 
-/** A swatch and a name, for a chart's legend. `hollow` draws a dashed outline. */
-export function Key({ color, children, hollow = false, line = false }) {
-  const swatch = line
-    ? <span className="inline-block h-0.5 w-4" style={{ background: color }} />
-    : <span className="inline-block h-3 w-3 rounded-sm" style={hollow ? { border: `2px dashed ${color}` } : { background: color }} />
-  return <span className="inline-flex items-center gap-1.5 text-xs text-slate-300">{swatch}{children}</span>
-}
-
-export const tipBox = { background: '#0f172a', border: '1px solid #334155', borderRadius: 12, padding: '8px 10px', fontSize: 12 }
-
 /**
  * A tooltip that names the month in full, then the lines `lines(point)` gives
  * as [label, value]. Every point carries its own { y, m }.
@@ -338,7 +305,3 @@ export function ReadingDot({ cx, cy, payload, dataKey, stroke = LINE }) {
     : <circle cx={cx} cy={cy} r={2} fill={stroke} />
 }
 
-/** A short line of what the card lacks, in place of a chart or figure. */
-export function Lacks({ children }) {
-  return <p className="mt-2 rounded-xl bg-slate-800/60 px-3 py-2 text-xs text-slate-400">{children}</p>
-}

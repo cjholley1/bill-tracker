@@ -21,6 +21,7 @@ import { EditInstanceSheet } from '../components/EditInstanceSheet'
 import { Card, AmountEditor } from '../components/ui'
 import { MonthBar, AlertPills, SummaryCard, CardBillsLine } from '../components/MonthTop'
 import { withCards, cardBillsOf, cardHoldsRow } from '../lib/paidWith'
+import { CheckingFold } from '../components/CheckingMonth'
 
 const VIEW_KEY = 'bt.monthView'
 
@@ -138,6 +139,8 @@ export function Month({ ym, setYm, onEditTemplate, onNeedsReview }) {
       </SummaryCard>
       <BalancesSheet open={balancesOpen} onClose={() => setBalancesOpen(false)} accounts={accounts} y={y} m={m}
         note={<EstimateNote y={y} m={m} fix="Check each against the bank: tick the ones that match, type the ones that differ, then Save." />} />
+      {/* Checking through this month, folded until asked for (components/CheckingMonth). */}
+      <CheckingFold y={y} m={m} />
 
       {view === 'sequential'
         ? <MonthTriage list={monthList} y={y} m={m} today={today} isCurrent={isCurrent} rel={rel} contributionKeys={contributionKeys}

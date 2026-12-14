@@ -1,6 +1,6 @@
-// "Checking this month", the first card of Trends: what the checking accounts
-// hold from the 1st to month end if nothing but the bills and the income on
-// record moved. Display only; nothing here is stored.
+// The Month screen's Checking card (components/CheckingMonth): what the checking
+// accounts hold from the 1st of a month to its end if nothing but the bills and
+// the income on record moved. Display only; nothing here is stored.
 //
 // The line is the Month screen's own arithmetic (lib/afterBills, 'spendable')
 // laid out day by day, with three things read differently, each said on the card:

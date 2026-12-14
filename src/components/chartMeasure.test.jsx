@@ -5,7 +5,7 @@ import { renderToString } from 'react-dom/server'
 
 vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
 const ctx = { current: null }
-vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current, DEFAULT_ENVELOPES: [] }))
+vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current }))
 vi.mock('../lib/useToday', () => ({ useToday: () => ({ y: 2026, m: 12, day: 6 }) }))
 const spy = vi.hoisted(() => ({ calls: 0 }))
 vi.mock('./chartMeasure', async (orig) => {

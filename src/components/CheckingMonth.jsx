@@ -1,17 +1,20 @@
-// Checking this month: the first card of Trends. A stepped line from the
-// checking balances on the 1st to month end, down on each bill and up on each
-// income, with the green zone the envelopes allow under it. Every figure comes
-// from lib/checkingMonth. Display-only: nothing here is stored.
+// Checking through a month, on the Month screen: a folded row under the summary
+// card. One tap opens a stepped line from the checking balances on the 1st to
+// month end, down on each bill and up on each income, with the green zone the
+// envelopes allow under it; a second control opens the words. It is for the
+// month the screen is on. Every figure comes from lib/checkingMonth.
+// Display-only: nothing here is stored, and nothing here loads the charting
+// library (the pieces it shares with Trends are in ./chartParts).
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useData, DEFAULT_ENVELOPES } from '../../lib/DataContext'
-import { useToday } from '../../lib/useToday'
-import { BASIS_KEY, typicalFigures } from '../../lib/projections'
-import { checkingMonth, lineOf, zoneOf, readingOf, zoneFloor } from '../../lib/checkingMonth'
-import { addMonths, MONTHS_FULL } from '../../lib/dates'
-import { fmt, fmtSigned, sumCents } from '../../lib/money'
-import { axisMoney } from '../../lib/trends'
-import { Chip } from '../../components/ui'
-import { Panel, Fold, Lacks, Key, textWidth, plural, tipBox, GOOD, BAD, LINE, GRID, MUTED } from './parts'
+import { useData, DEFAULT_ENVELOPES } from '../lib/DataContext'
+import { useToday } from '../lib/useToday'
+import { BASIS_KEY, typicalFigures } from '../lib/projections'
+import { checkingMonth, lineOf, zoneOf, readingOf, zoneFloor } from '../lib/checkingMonth'
+import { addMonths, MONTHS_FULL } from '../lib/dates'
+import { fmt, fmtSigned, sumCents } from '../lib/money'
+import { axisMoney } from '../lib/trends'
+import { Card, Chip } from './ui'
+import { Lacks, Key, textWidth, plural, tipBox, GOOD, BAD, LINE, GRID, MUTED } from './chartParts'
 
 export const AMBER = '#fbbf24'
 const CARD_BG = '#0f172a'
@@ -65,8 +68,8 @@ export function noteWords(n) {
 }
 
 /**
- * The rule, the same for every household, folded under "How this is counted". It names no figure of
- * this household's: those are countedWords, which stay in sight.
+ * The rule, the same for every household, under "How this is counted". It names no figure of
+ * this household's: those are countedWords.
  */
 export const RULE = 'The line is what checking would hold if only the bills and income on record moved, from the balances entered for the 1st; savings accounts are not in it. '
   + 'A card payment is split: bills marked as paid with a card are steps on the line in the payment of the month after, and the rest is everyday spending, drawn in amber inside the zone. '
@@ -91,7 +94,7 @@ export function countedWords(d, zone) {
       ? `Card payments (${fmt(d.cardTotal)}) are not on the bills line, apart from ${fmt(held)} of bills marked as paid with a card. The other ${fmt(d.cardEveryday)} is everyday spending, so it is drawn inside the zone.`
       : `Card payments (${fmt(d.cardTotal)}) are not on the bills line: all of it is everyday spending, so it is drawn inside the zone.`)
   }
-  if (zone?.ok) out.push(`The envelopes are ${zone.pct}% of the ${fmt(zone.left)} a typical month leaves after bills and savings${zone.cardEveryday > 0 ? ', with the cards\' everyday spending not counted as a bill. The Plan tab counts card payments as bills, so its envelopes total less.' : '.'}`)
+  if (zone?.ok) out.push(`The envelopes are ${zone.pct}% of the ${fmt(zone.left)} a typical month leaves after bills and savings${d.rel < 0 ? ', as the Plan stands today' : ''}${zone.cardEveryday > 0 ? ', with the cards\' everyday spending not counted as a bill. The Plan tab counts card payments as bills, so its envelopes total less.' : '.'}`)
   if (d.onCards) out.push(`${plural(d.onCards, 'bill')} on a card this month ${d.onCards === 1 ? 'is' : 'are'} in next month's card payment, not here.`)
   if (d.noFigure) out.push(`${plural(d.noFigure, 'row')} with no figure yet and too little history to draw ${d.noFigure === 1 ? 'it' : 'them'} from ${d.noFigure === 1 ? 'is' : 'are'} not in the line.`)
   return out
@@ -284,79 +287,101 @@ export function StepChart({ d, zone = null }) {
   )
 }
 
-/** One month's card. `d` is lib/checkingMonth's month, `zone` is zoneOf's answer. */
-export function CheckingCard({ d, zone }) {
+/** What a month with no line says in its place. */
+export function lackWords(d) {
+  const month = MONTHS_FULL[d.m - 1]
+  return d.why === 'not-begun'
+    ? { row: 'Not begun yet', text: `${month} has not begun. Its line starts from the checking balances on its 1st, once they are on record.` }
+    : { row: 'No checking balance on record', text: `No checking balance is on record for ${month}. Enter what the accounts held on the 1st on this screen and the line starts from there.` }
+}
+
+const toggle = 'flex min-h-11 w-full items-center gap-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400'
+const Turn = ({ open }) => <span aria-hidden="true" className={`inline-block w-3 shrink-0 text-center text-slate-400 transition-transform ${open ? 'rotate-90' : ''}`}>›</span>
+
+/**
+ * The card as drawn. Folded it is one row: the month and the two ends of its line. `open` adds the
+ * chart with its legend; `words` (only when open) adds the explanation under it. `d` is
+ * lib/checkingMonth's month; `zone` is zoneOf's answer, wanted only when open.
+ */
+export function CheckingView({ d, zone = null, open = false, words = false, onOpen, onWords }) {
   const title = `Checking · ${MONTHS_FULL[d.m - 1]} ${d.y}`
-  if (!d.ok) {
-    return (
-      <Panel title={title} chip={<Chip tone="slate" className="shrink-0 whitespace-nowrap"><span aria-hidden="true">–</span>No start</Chip>}>
-        <Lacks>{`No checking balance is on record for ${MONTHS_FULL[d.m - 1]}. Enter what the accounts held on the 1st on the Month screen and the line starts from there.`}</Lacks>
-      </Panel>
-    )
-  }
+  const lack = d.ok ? null : lackWords(d)
+  const end = d.ok ? lineOf(d).end : null
   const depth = zone?.ok ? zone.zone : null
-  const { end } = lineOf(d)
-  const r = readingOf(d, depth)
-  const w = readingWords(d, r)
   const current = d.rel === 0
+  const r = d.ok && open ? readingOf(d, depth) : null
+  const w = r ? readingWords(d, r) : null
   return (
-    <Panel title={title} chip={<Chip tone={w.tone} className="shrink-0 whitespace-nowrap">{w.icon && <span aria-hidden="true">{w.icon}</span>}{w.word}</Chip>}>
-      <div className="mt-2 flex items-end justify-between gap-2">
-        <div>
-          <div className="font-mono text-2xl font-extrabold text-slate-100">{fmtSigned(d.start)}</div>
-          <div className="text-xs text-slate-400">on the 1st</div>
+    <Card className="mt-2 px-4">
+      <button type="button" onClick={onOpen} aria-expanded={open} className={`${toggle} justify-between py-2`} data-checking-row="">
+        <span className="min-w-0">
+          <span className="block text-xs font-black uppercase tracking-widest text-slate-300">{title}</span>
+          {d.ok
+            ? <span className="mt-0.5 block text-xs text-slate-400">
+                <span className="font-mono text-sm font-bold text-slate-100">{fmtSigned(d.start)}</span> on the 1st <span aria-hidden="true">→</span>{' '}
+                <span className="font-mono text-sm font-bold text-slate-100" data-testid="checking-end">{fmtSigned(end)}</span> month end, bills only
+              </span>
+            : <span className="mt-0.5 block text-xs text-slate-400">{lack.row}</span>}
+        </span>
+        <Turn open={open} />
+      </button>
+      {open && !d.ok && <div className="pb-3" data-checking-body=""><Lacks>{lack.text}</Lacks></div>}
+      {open && d.ok && (
+        <div className="pb-2" data-checking-body="">
+          <Chip tone={w.tone} className="whitespace-nowrap">{w.icon && <span aria-hidden="true">{w.icon}</span>}{w.word}</Chip>
+          <div className="mt-2"><StepChart d={d} zone={depth} /></div>
+          <p className="mt-1 text-center text-[11px] text-slate-400">Tap or hover on a step to see what it is.</p>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1" data-legend="">
+            <Key color={LINE} line>Checking, bills and income only</Key>
+            {depth != null && <Key color="rgba(52,211,153,.45)">Green zone: everyday spending within the envelopes</Key>}
+            {d.cardEveryday > 0 && <Key color={AMBER} line>After card payments (everyday spending already paid)</Key>}
+            {current && <span className="inline-flex items-center gap-1.5 text-xs text-slate-300"><span className="inline-block w-4 border-t-2 border-dashed border-sky-400" />Still to come</span>}
+            {d.events.some((e) => e.guess) && <span className="inline-flex items-center gap-1.5 text-xs text-slate-300"><span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-sky-400" />A guessed amount</span>}
+          </div>
+          <button type="button" onClick={onWords} aria-expanded={words} className={`${toggle} mt-1 text-xs font-bold text-slate-300`} data-checking-explain="">
+            <Turn open={words} />What this shows
+          </button>
+          {words && (
+            <div className="pb-2" data-checking-words="">
+              {depth != null
+                ? <p className="text-xs text-slate-400">Green zone at month end: <span className="font-bold text-emerald-400">{fmtSigned(end - depth)} to {fmtSigned(end)}</span>. The envelopes come to {fmt(depth)} a month.</p>
+                : <p className="text-xs text-slate-400">No green zone yet: the envelopes are sized from a typical month, and there are too few complete months on record for one.</p>}
+              <p className="mt-2 text-xs text-slate-400" data-reading=""><span className="font-bold text-slate-300">Reading: </span>{w.text}</p>
+              {d.notes.length > 0 && (
+                <p className="mt-1 text-xs text-slate-400" data-guesses=""><span className="font-bold text-slate-300">Guessed: </span>{d.notes.map(noteWords).join(' ')}</p>
+              )}
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-400" data-facts="">
+                {countedWords(d, zone).map((s) => <li key={s}>{s}</li>)}
+              </ul>
+              <p className="mt-2 text-xs text-slate-400" data-rule=""><span className="font-bold text-slate-300">How this is counted: </span>{RULE}</p>
+            </div>
+          )}
         </div>
-        <div aria-hidden="true" className="pb-5 text-lg text-slate-500">→</div>
-        <div className="text-right">
-          <div className="font-mono text-2xl font-extrabold text-slate-100" data-testid="checking-end">{fmtSigned(end)}</div>
-          <div className="text-xs text-slate-400">{current ? 'month end, bills only' : 'bills only'}</div>
-        </div>
-      </div>
-      {depth != null
-        ? <p className="mt-1 text-xs text-slate-400">Green zone at month end: <span className="font-bold text-emerald-400">{fmtSigned(end - depth)} to {fmtSigned(end)}</span>. The envelopes come to {fmt(depth)} a month.</p>
-        : <p className="mt-1 text-xs text-slate-400">No green zone yet: the envelopes are sized from a typical month, and there are too few complete months on record for one.</p>}
-      <div className="mt-3"><StepChart d={d} zone={depth} /></div>
-      <p className="mt-1 text-center text-[11px] text-slate-400">Tap or hover on a step to see what it is.</p>
-      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
-        <Key color={LINE} line>Checking, bills and income only</Key>
-        {depth != null && <Key color="rgba(52,211,153,.45)">Green zone: everyday spending within the envelopes</Key>}
-        {d.cardEveryday > 0 && <Key color={AMBER} line>After card payments (everyday spending already paid)</Key>}
-        {current && <span className="inline-flex items-center gap-1.5 text-xs text-slate-300"><span className="inline-block w-4 border-t-2 border-dashed border-sky-400" />Still to come</span>}
-        {d.events.some((e) => e.guess) && <span className="inline-flex items-center gap-1.5 text-xs text-slate-300"><span className="inline-block h-2.5 w-2.5 rounded-full border-2 border-sky-400" />A guessed amount</span>}
-      </div>
-      <p className="mt-2 text-xs text-slate-400" data-reading=""><span className="font-bold text-slate-300">Reading: </span>{w.text}</p>
-      {d.notes.length > 0 && (
-        <p className="mt-1 text-xs text-slate-400" data-guesses=""><span className="font-bold text-slate-300">Guessed: </span>{d.notes.map(noteWords).join(' ')}</p>
       )}
-      <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-400" data-facts="">
-        {countedWords(d, zone).map((s) => <li key={s}>{s}</li>)}
-      </ul>
-      <Fold>{RULE}</Fold>
-    </Panel>
+    </Card>
   )
 }
 
-/** This month, then last month finished with where checking landed (when it has a start). */
-export function CheckingCards() {
+/**
+ * The Month screen's Checking card, for the month the screen is on. It starts folded, and what is
+ * open stays open as the month is stepped. The envelopes' typical month takes real work (every
+ * complete month on record), so it is worked out only while the card is open.
+ */
+export function CheckingFold({ y, m }) {
   const { instances, templates, plan, prefs } = useData()
   const today = useToday()
+  const [open, setOpen] = useState(false)
+  const [words, setWords] = useState(false)
+  const d = useMemo(() => checkingMonth({ instances, templates, today, y, m }), [instances, templates, today, y, m])
   const anchor = prefs?.regimeAnchor || null
   const anchorKey = anchor ? `${anchor.year}-${anchor.month}` : ''
   const minBurnOverride = prefs?.minBurnOverride ?? null
   const zone = useMemo(() => {
+    if (!open) return null
     let basis = null
     try { basis = localStorage.getItem(BASIS_KEY) } catch { /* no storage: the last 12 months */ }
     const figures = typicalFigures({ templates, instances, today, anchor, minBurnOverride, basis })
     return zoneOf(figures, plan?.envelopes?.length ? plan.envelopes : DEFAULT_ENVELOPES)
-  }, [templates, instances, today, anchorKey, minBurnOverride, plan])
-  const months = useMemo(() => {
-    const last = addMonths(today.y, today.m, -1)
-    return [checkingMonth({ instances, templates, today, y: today.y, m: today.m }), checkingMonth({ instances, templates, today, ...last })]
-  }, [instances, templates, today])
-  return (
-    <>
-      <CheckingCard d={months[0]} zone={zone} />
-      {months[1].ok && <CheckingCard d={months[1]} zone={zone} />}
-    </>
-  )
+  }, [open, templates, instances, today, anchorKey, minBurnOverride, plan])
+  return <CheckingView d={d} zone={zone} open={open} words={words} onOpen={() => setOpen((v) => !v)} onWords={() => setWords((v) => !v)} />
 }

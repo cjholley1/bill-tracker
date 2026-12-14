@@ -1,29 +1,35 @@
-// The "Checking this month" card: what it says and draws for a made-up household, the tip a step
-// opens, and where it sits on Trends. Rendered to markup, and the chart run under the test mount so
-// a step's own handlers can be pressed. Synthetic data only.
+// The Month screen's Checking card: the folded row, the chart one tap opens, the words a second control
+// opens, the tip a step opens, and that it follows the month on show. Rendered to markup, and the card and
+// chart run under the test mount so their own handlers can be pressed. Synthetic data only.
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 const ctx = { current: null }
 const clock = vi.hoisted(() => ({ today: { y: 2031, m: 3, day: 12 } }))
-vi.mock('react', async (orig) => (await import('../../testing/mountForm.js')).shimReact(await orig()))
-vi.mock('../../lib/DataContext', () => ({ useData: () => ctx.current, DEFAULT_ENVELOPES: [{ id: 'all', name: 'All', pct: 80 }] }))
-vi.mock('../../lib/useToday', () => ({ useToday: () => clock.today }))
+vi.mock('react', async (orig) => (await import('../testing/mountForm.js')).shimReact(await orig()))
+vi.mock('../lib/DataContext', () => ({ useData: () => ctx.current, DEFAULT_ENVELOPES: [{ id: 'all', name: 'All', pct: 80 }] }))
+vi.mock('../lib/useToday', () => ({ useToday: () => clock.today }))
 vi.mock('recharts', () => {
   const none = () => null, box = ({ children }) => <>{children}</>
   return { ResponsiveContainer: box, Tooltip: none, LineChart: none, BarChart: none, ComposedChart: none, AreaChart: none, PieChart: none,
     ReferenceLine: none, ReferenceArea: none, ReferenceDot: none, Customized: none, Line: none, Bar: none, Area: none, Pie: none, Cell: none,
     XAxis: none, YAxis: none, CartesianGrid: none, LabelList: none, Legend: none }
 })
-const { CheckingCard, CheckingCards, StepChart, tipOf, readingWords, countedWords, noteWords, axisStep, ord, RULE, DEFAULT_WIDTH } = await import('./CheckingMonth.jsx')
-const { Trends } = await import('../Trends.jsx')
-const { checkingMonth, lineOf, readingOf, zoneOf } = await import('../../lib/checkingMonth.js')
-const { mount, textOf } = await import('../../testing/mountForm.js')
-const { addMonths } = await import('../../lib/dates.js')
+// The typical month is the costly part: counted, so a test can say when it is worked out.
+const typical = vi.hoisted(() => ({ calls: 0 }))
+vi.mock('../lib/projections', async (orig) => {
+  const real = await orig()
+  return { ...real, typicalFigures: (...a) => { typical.calls++; return real.typicalFigures(...a) } }
+})
+const { CheckingView, CheckingFold, StepChart, tipOf, readingWords, countedWords, noteWords, lackWords, axisStep, ord, RULE, DEFAULT_WIDTH } = await import('./CheckingMonth.jsx')
+const { Trends } = await import('../views/Trends.jsx')
+const { checkingMonth, lineOf, readingOf, zoneOf } = await import('../lib/checkingMonth.js')
+const { mount, textOf } = await import('../testing/mountForm.js')
+const { addMonths } = await import('../lib/dates.js')
 
 const store = new Map()
 beforeAll(() => { globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) } })
-beforeEach(() => store.clear())
+beforeEach(() => { store.clear(); typical.calls = 0 })
 
 const templates = [
   { key: 'chk', name: 'Cedar Checking Balance', type: 'Balance', category: 'Balance' },
@@ -62,7 +68,8 @@ function household({ balances = true, landing = 3100 } = {}) {
 const march = (rows = household(), today = clock.today) => checkingMonth({ instances: rows, templates, today, y: 2031, m: 3 })
 const february = (rows = household()) => checkingMonth({ instances: rows, templates, today: clock.today, y: 2031, m: 2 })
 const ZONE = { ok: true, zone: 2400, left: 3000, pct: 80, cardEveryday: 700 }
-const html = (d, zone = ZONE) => renderToStaticMarkup(<CheckingCard d={d} zone={zone} />)
+// everything open, unless a test asks for less
+const html = (d, zone = ZONE, state = { open: true, words: true }) => renderToStaticMarkup(<CheckingView d={d} zone={zone} {...state} />)
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, '\'').replace(/\s+/g, ' ')
 
 describe('the card for the month in progress (ISC-50)', () => {
@@ -91,18 +98,18 @@ describe('the card for the month in progress (ISC-50)', () => {
     expect(text(h)).toContain('A guessed amount')
     expect(text(h)).toMatch(/Guessed: Film Club: no amount yet, drawn at \$\d+ \(the middle of its last 6\)\./)
   })
-  it('keeps this household\'s figures in sight and folds only the rule', () => {
+  it('says this household\'s figures as facts, and the rule names none of them', () => {
     const facts = text(h.match(/<ul[^>]*data-facts[^]*?<\/ul>/)[0])
     expect(facts).toContain('Starts from the 1 checking balance on the 1st: $3,100. Savings is not in it.')
     expect(facts).toContain('The $300 to savings is a step down like any bill.')
     expect(facts).toContain('Debt payments due on the 1st go out a few days early, so this month\'s 1 ($900) was already out of the balances on the 1st and is not a step here. Next month\'s 1 ($925) steps down on the 29th.')
     expect(facts).toMatch(/Card payments \(\$\d+\) are not on the bills line, apart from \$\d+ of bills marked as paid with a card\./)
     expect(facts).toContain('The envelopes are 80% of the $3,000 a typical month leaves after bills and savings')
-    const fold = h.match(/<details[^]*?<\/details>/)[0]
-    expect(fold).not.toMatch(/<details[^>]* open/)
+    expect(h).not.toContain('<details')
+    const rule = text(h.match(/<p[^>]*data-rule[^]*?<\/p>/)[0])
     // the rule names no figure and no bill of this household: its only digit is "the 1st"
-    expect(text(fold).replace(/\b1st\b/g, '')).not.toMatch(/\$|\d|Cedar|Mill|Harbor|Juniper|Film/)
-    expect(text(fold)).toContain(RULE)
+    expect(rule.replace(/\b1st\b/g, '')).not.toMatch(/\$|\d|Cedar|Mill|Harbor|Juniper|Film/)
+    expect(rule).toContain(`How this is counted: ${RULE}`)
   })
   it('reads the pace from the card payments that are through (ISC-57)', () => {
     const r = readingOf(d, 2400)
@@ -153,8 +160,11 @@ describe('a month with no start (ISC-59)', () => {
     expect(d).toMatchObject({ ok: false, why: 'no-balance' })
     const h = html(d)
     expect(text(h)).toContain('No checking balance is on record for March.')
-    expect(text(h)).toContain('No start')
     expect(h).not.toContain('<svg')
+    expect(h).not.toContain('data-checking-explain')
+    const folded = html(d, null, {})
+    expect(text(folded)).toContain('Checking · March 2031 No checking balance on record')
+    expect(text(folded)).not.toContain('Enter what the accounts held')
   })
 })
 
@@ -307,38 +317,157 @@ describe('small parts', () => {
   })
   it('the fold says where the early step is drawn, and the hint names both ways in', () => {
     expect(RULE).toContain('two days before the end of the month before, not on its due date.')
-    expect(renderToStaticMarkup(<CheckingCard d={march()} zone={{ ok: false }} />)).toContain('Tap or hover on a step to see what it is.')
+    expect(html(march(), { ok: false }, { open: true })).toContain('Tap or hover on a step to see what it is.')
   })
 })
 
-describe('on the Trends screen (ISC-50, ISC-60)', () => {
-  const page = (rows) => { ctx.current = { instances: rows, templates, missions: [], plan: { envelopes: [{ id: 'a', name: 'Food', pct: 60 }, { id: 'b', name: 'Fuel', pct: 20 }] }, prefs: {} }; return renderToStaticMarkup(<Trends />) }
-  it('Health opens with this month\'s card, then last month\'s, above the verdict', () => {
-    const h = page(household())
-    const at = (s) => h.indexOf(s)
-    expect(at('Checking · March 2031')).toBeGreaterThan(-1)
-    expect(at('Checking · March 2031')).toBeLessThan(at('Checking · February 2031'))
-    expect(at('Checking · February 2031')).toBeLessThan(at('data-testid="verdict"'))
-    // nothing on Health comes before it: the first card heading on the page is this one
-    expect(text(h.slice(h.indexOf('<h2'), h.indexOf('</h2>')))).toContain('Checking · March 2031')
+describe('folded, then the chart, then the words (ISC-62, ISC-63)', () => {
+  const d = march()
+  const { end } = lineOf(d)
+  it('folded it is one row: the month and the two ends, and nothing of the chart', () => {
+    const h = html(d, null, {})
+    expect(text(h)).toContain(`Checking · March 2031 $3,100 on the 1st → $${Math.round(end).toLocaleString()} month end, bills only`)
+    expect(h).toMatch(/<button[^>]*aria-expanded="false"[^>]*data-checking-row/)
+    for (const part of ['<svg', 'data-legend', 'data-checking-body', 'data-checking-explain', 'data-checking-words', 'Tap or hover', 'On pace']) expect(h).not.toContain(part)
   })
-  it('the zone on the page is the envelopes\' share of the Plan tab\'s typical month', async () => {
-    const { typicalFigures } = await import('../../lib/projections.js')
+  it('open it shows the verdict, the chart, the hint and the legend, and no words yet', () => {
+    const h = html(d, ZONE, { open: true })
+    expect(h).toMatch(/<button[^>]*aria-expanded="true"[^>]*data-checking-row/)
+    expect(text(h)).toContain('On pace')
+    expect(h).toContain('<svg')
+    expect(text(h)).toContain('Tap or hover on a step to see what it is.')
+    const legend = text(h.match(/<div[^>]*data-legend[^]*?<\/div>/)[0])
+    for (const k of ['Checking, bills and income only', 'Green zone: everyday spending within the envelopes', 'After card payments', 'Still to come', 'A guessed amount']) expect(legend).toContain(k)
+    expect(h).toMatch(/<button[^>]*aria-expanded="false"[^>]*data-checking-explain/)
+    expect(text(h)).toContain('What this shows')
+    for (const part of ['data-checking-words', 'data-reading', 'data-facts', 'data-rule', 'Green zone at month end']) expect(h).not.toContain(part)
+  })
+  it('the second control opens the words under the legend, in order', () => {
+    const h = html(d)
+    expect(h).toMatch(/<button[^>]*aria-expanded="true"[^>]*data-checking-explain/)
+    const at = (s) => h.indexOf(s)
+    const order = ['<svg', 'data-legend', 'data-checking-explain', 'Green zone at month end', 'data-reading', 'data-guesses', 'data-facts', 'data-rule']
+    for (const s of order) expect(at(s)).toBeGreaterThan(-1)
+    for (let k = 1; k < order.length; k++) expect(at(order[k])).toBeGreaterThan(at(order[k - 1]))
+  })
+  it('both controls are real buttons at least 44 px tall', () => {
+    const h = html(d)
+    const buttons = h.match(/<button[^>]*>/g)
+    expect(buttons).toHaveLength(2)
+    for (const b of buttons) { expect(b).toContain('type="button"'); expect(b).toContain('min-h-11') }
+  })
+})
+
+describe('on the Month screen it follows the month (ISC-64, ISC-65, ISC-66)', () => {
+  const data = (rows = household(), more = {}) => ({ instances: rows, templates, missions: [], plan: { envelopes: [{ id: 'a', name: 'Food', pct: 60 }, { id: 'b', name: 'Fuel', pct: 20 }] }, prefs: {}, ...more })
+  const view = (c) => c.find((e) => e.type === CheckingView).props
+  it('starts folded, and each control opens and closes what it owns', () => {
+    ctx.current = data()
+    const c = mount(CheckingFold, { y: 2031, m: 3 })
+    expect(view(c)).toMatchObject({ open: false, words: false, zone: null })
+    view(c).onOpen()
+    expect(view(c)).toMatchObject({ open: true, words: false })
+    view(c).onWords()
+    expect(view(c)).toMatchObject({ open: true, words: true })
+    view(c).onWords()
+    expect(view(c)).toMatchObject({ open: true, words: false })
+    view(c).onOpen()
+    expect(view(c)).toMatchObject({ open: false, zone: null })
+  })
+  it('is for the month the screen is on, and what is open stays open as the month is stepped', () => {
+    ctx.current = data()
+    const c = mount(CheckingFold, { y: 2031, m: 3 })
+    expect(view(c).d).toMatchObject({ ok: true, y: 2031, m: 3, rel: 0 })
+    view(c).onOpen(); view(c).onWords()
+    for (const k of [1, 2, 7, 13]) {
+      const { y, m } = addMonths(2031, 3, -k)
+      c.rerender({ y, m })
+      const p = view(c)
+      expect(p).toMatchObject({ open: true, words: true })
+      expect(p.d).toMatchObject({ ok: true, y, m })
+      expect(p.d).toEqual(checkingMonth({ instances: ctx.current.instances, templates, today: clock.today, y, m }))
+      const h = renderToStaticMarkup(<CheckingView {...p} />)
+      expect(h).toContain(`Checking · ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][m - 1]} ${y}`)
+      expect(h).toContain('data-landed=""')            // a finished month shows where checking landed
+      expect(h).not.toContain('data-line="to-come"')
+    }
+    c.rerender({ y: 2031, m: 3 })
+    expect(renderToStaticMarkup(<CheckingView {...view(c)} />)).toContain('data-line="to-come"')
+  })
+  it('a finished month says its zone is the Plan as it stands today', () => {
+    const said = (d) => countedWords(d, ZONE).join(' ')
+    expect(said(february())).toContain('a typical month leaves after bills and savings, as the Plan stands today, with the cards\' everyday spending not counted as a bill.')
+    expect(said(march())).not.toContain('as the Plan stands today')
+  })
+  it('a month that has not begun says so and draws no line', () => {
+    ctx.current = data()
+    const c = mount(CheckingFold, { y: 2031, m: 4 })
+    expect(view(c).d).toMatchObject({ ok: false, why: 'not-begun' })
+    const folded = renderToStaticMarkup(<CheckingView {...view(c)} />)
+    expect(text(folded)).toContain('Checking · April 2031 Not begun yet')
+    view(c).onOpen()
+    const h = renderToStaticMarkup(<CheckingView {...view(c)} />)
+    expect(text(h)).toContain('April has not begun. Its line starts from the checking balances on its 1st, once they are on record.')
+    expect(h).not.toContain('<svg')
+    expect(lackWords({ m: 4, why: 'not-begun' }).row).toBe('Not begun yet')
+  })
+  it('a past month with no checking balance says what is missing', () => {
+    ctx.current = data(household({ balances: false }))
+    const c = mount(CheckingFold, { y: 2031, m: 1 })
+    view(c).onOpen()
+    const h = renderToStaticMarkup(<CheckingView {...view(c)} />)
+    expect(text(h)).toContain('No checking balance is on record for January. Enter what the accounts held on the 1st on this screen and the line starts from there.')
+    expect(h).not.toContain('<svg')
+  })
+  it('the typical month is not worked out while the card is folded, only once it is open', () => {
+    ctx.current = data()
+    const c = mount(CheckingFold, { y: 2031, m: 3 })
+    c.rerender({ y: 2031, m: 2 }); c.rerender({ y: 2031, m: 3 })
+    expect(typical.calls).toBe(0)
+    view(c).onOpen()
+    expect(typical.calls).toBe(1)
+    c.rerender({ y: 2031, m: 2 })                       // stepping the month does not work it out again
+    expect(typical.calls).toBe(1)
+    view(c).onOpen()
+    expect(view(c).zone).toBe(null)
+  })
+  it('the zone is the envelopes\' share of the Plan tab\'s typical month', async () => {
+    const { typicalFigures } = await import('../lib/projections.js')
     const rows = household()
-    const figures = typicalFigures({ templates, instances: rows, today: clock.today })
-    const zone = zoneOf(figures, [{ pct: 60 }, { pct: 20 }])
+    ctx.current = data(rows)
+    const zone = zoneOf(typicalFigures({ templates, instances: rows, today: clock.today }), [{ pct: 60 }, { pct: 20 }])
     expect(zone.ok).toBe(true)
     expect(zone.zone).toBeGreaterThan(0)
-    expect(text(page(rows))).toContain(`The envelopes come to $${Math.round(zone.zone).toLocaleString()} a month.`)
+    const c = mount(CheckingFold, { y: 2031, m: 3 })
+    view(c).onOpen(); view(c).onWords()
+    expect(view(c).zone).toEqual(zone)
+    expect(text(renderToStaticMarkup(<CheckingView {...view(c)} />))).toContain(`The envelopes come to $${Math.round(zone.zone).toLocaleString()} a month.`)
   })
-  it('with no plan stored it uses the default envelopes, and with no balances it says so once', () => {
-    ctx.current = { instances: household({ balances: false }), templates, missions: [] }
-    const h = renderToStaticMarkup(<CheckingCards />)
-    expect(text(h)).toContain('No checking balance is on record for March.')
-    expect(h).not.toContain('Checking · February 2031')
+  it('with no plan stored it uses the default envelopes', () => {
+    ctx.current = { instances: household(), templates, missions: [] }
+    const c = mount(CheckingFold, { y: 2031, m: 3 })
+    view(c).onOpen()
+    expect(view(c).zone).toMatchObject({ ok: true, pct: 80 })
   })
-  it('the other views do not show it, and looking stores nothing but the view', () => {
-    for (const v of ['flow', 'long', 'all']) { store.set('bt.trendsView', v); expect(page(household())).not.toContain('Checking · March') }
-    expect([...store.keys()]).toEqual(['bt.trendsView'])
+  it('looking stores nothing (ISC-68)', () => {
+    ctx.current = data()
+    const c = mount(CheckingFold, { y: 2031, m: 3 })
+    view(c).onOpen(); view(c).onWords(); c.rerender({ y: 2031, m: 2 }); view(c).onOpen()
+    expect([...store.keys()]).toEqual([])
+  })
+})
+
+describe('Trends no longer shows it (ISC-67)', () => {
+  it('no view of Trends holds the Checking card, and Health opens with its verdict', () => {
+    ctx.current = { instances: household(), templates, missions: [], plan: { envelopes: [{ id: 'a', name: 'Food', pct: 60 }] }, prefs: {} }
+    const health = renderToStaticMarkup(<Trends />)
+    expect(health).toContain('data-testid="verdict"')
+    for (const v of [null, 'flow', 'long', 'all']) {
+      if (v) store.set('bt.trendsView', v)
+      const h = renderToStaticMarkup(<Trends />)
+      expect(h).not.toContain('Checking · ')
+      expect(h).not.toContain('data-checking')
+    }
+    expect(typical.calls).toBe(0)
   })
 })
