@@ -289,7 +289,9 @@ export function StepChart({ d, zone = null }) {
 
 /**
  * What the row calls the line's end. The row sits right under the summary card's After bills, which counts card
- * payments whole: with everyday spending on a card the two differ, and the row says by what.
+ * payments whole: with everyday spending on a card the two differ, and the row names that. The two can also
+ * differ by a debt payment due on the 1st that starts, ends or changes, or by a guessed amount; the row does not
+ * name those, the words under "What this shows" do.
  */
 export const endWords = (d) => (d.cardEveryday > 0 ? 'month end, before card spending' : 'month end, bills only')
 
