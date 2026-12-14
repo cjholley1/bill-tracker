@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useData, DEFAULT_ENVELOPES } from '../lib/DataContext'
 import { useToday } from '../lib/useToday'
 import { trailingMonths, monthKey, MONTHS_FULL, MONTHS } from '../lib/dates'
-import { BASIS_KEY, buildHistory, planFigures } from '../lib/projections'
+import { BASIS_KEY, typicalFigures } from '../lib/projections'
 import { fmt, fmtSigned, isNegative } from '../lib/money'
 import { forMonth, monthTotals, byMonth } from '../lib/calc'
 import { Card, Btn, Sheet, Field, TextInput } from '../components/ui'
@@ -85,11 +85,7 @@ export function Plan() {
   const anchorKey = anchor ? `${anchor.year}-${anchor.month}` : ''
   const minBurnOverride = prefs?.minBurnOverride ?? null
   const figures = useMemo(() => {
-    const args = { templates, instances, today, anchor, minBurnOverride }
-    const chosen = localStorage.getItem(BASIS_KEY) || '12m'
-    let h = buildHistory({ ...args, basis: chosen })
-    if (!h.ok) h = buildHistory({ ...args, basis: '12m' })
-    return planFigures(h)
+    return typicalFigures({ templates, instances, today, anchor, minBurnOverride, basis: localStorage.getItem(BASIS_KEY) })
   }, [templates, instances, today, anchorKey, minBurnOverride])
 
   // Before there is enough history for that, a plain average of what is on

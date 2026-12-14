@@ -1177,6 +1177,22 @@ export function buildProjection(args) {
  * Plan can say how its envelopes compare with what the household really spends.
  */
 export function planFigures(h) {
+  return planFiguresOf(h)
+}
+
+/**
+ * The typical month as the Plan tab reads it: on the basis chosen on Missions
+ * (`basis`, the stored choice), or the last 12 months when that basis holds
+ * nothing. One call for every screen that shows the envelopes in dollars.
+ */
+export function typicalFigures({ templates, instances, today, anchor = null, minBurnOverride = null, basis = null }) {
+  const args = { templates, instances, today, anchor, minBurnOverride }
+  let h = buildHistory({ ...args, basis: basis || '12m' })
+  if (!h.ok) h = buildHistory({ ...args, basis: '12m' })
+  return planFiguresOf(h)
+}
+
+function planFiguresOf(h) {
   if (!h || !h.ok) return null
   const { income, bills } = h.baselines
   const cardPayments = round2(h.baselines.rows

@@ -7,6 +7,7 @@ import { useData } from '../lib/DataContext'
 import { buildLedger } from '../lib/advisor'
 import { accountKindOf } from '../lib/projections'
 import { Health } from './trends/Health'
+import { CheckingCards } from './trends/CheckingMonth'
 import { Flow } from './trends/Flow'
 import { LongView } from './trends/LongView'
 import { textWidth, axisWidthFor, autoAxisLabels, autoAxisTicks } from './trends/parts'
@@ -212,7 +213,7 @@ export function Trends() {
           </button>
         ))}
       </div>
-      {view === 'health' && <Health L={ledger} />}
+      {view === 'health' && <><CheckingCards /><Health L={ledger} /></>}
       {view === 'flow' && <Flow L={ledger} missions={missions} />}
       {view === 'long' && <LongView L={ledger} />}
       {view === 'all' && <AllCharts />}
