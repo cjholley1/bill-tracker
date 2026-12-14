@@ -256,6 +256,22 @@ describe('small parts', () => {
     expect(said).toContain('It is carried forward from last month, not recorded yet.')
     expect(said).not.toContain('The envelopes are')
   })
+  it('card payments that hold no bills are said without an empty figure', () => {
+    const said = countedWords({ ...march(), cardTotal: 700, cardEveryday: 700 }, { ok: false }).join(' ')
+    expect(said).toContain('Card payments ($700) are not on the bills line: all of it is everyday spending, so it is drawn inside the zone.')
+    expect(said).not.toContain('apart from')
+  })
+  it('a debt payment taken as out early in a finished month says its row is not marked', () => {
+    const d = { ...march(), rel: -1 }
+    const g = { day: 29, future: false, after: 0, afterCard: 0, events: [{ id: 'x', day: 29, delta: -925, name: 'Juniper Loan', kind: 'bill', future: false, paid: true, ticked: false, due: 1, nextMonth: true }] }
+    expect(tipOf(d, g).rows[0].note).toBe('taken as paid, not marked yet · due Apr 1, paid a few days early')
+    g.events[0].ticked = true
+    expect(tipOf(d, g).rows[0].note).toBe('paid · due Apr 1, paid a few days early')
+  })
+  it('the fold says where the early step is drawn, and the hint names both ways in', () => {
+    expect(RULE).toContain('two days before the end of the month before, not on its due date.')
+    expect(renderToStaticMarkup(<CheckingCard d={march()} zone={{ ok: false }} />)).toContain('Tap or hover on a step to see what it is.')
+  })
 })
 
 describe('on the Trends screen (ISC-50, ISC-60)', () => {

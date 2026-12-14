@@ -8,7 +8,7 @@ import { useToday } from '../../lib/useToday'
 import { BASIS_KEY, typicalFigures } from '../../lib/projections'
 import { checkingMonth, lineOf, zoneOf, readingOf } from '../../lib/checkingMonth'
 import { addMonths, MONTHS_FULL } from '../../lib/dates'
-import { fmt, fmtSigned } from '../../lib/money'
+import { fmt, fmtSigned, sumCents } from '../../lib/money'
 import { axisMoney } from '../../lib/trends'
 import { Chip } from '../../components/ui'
 import { Panel, Fold, Lacks, Key, textWidth, plural, tipBox, GOOD, BAD, LINE, GRID, MUTED } from './parts'
@@ -70,7 +70,7 @@ export function noteWords(n) {
  */
 export const RULE = 'The line is what checking would hold if only the bills and income on record moved, from the balances entered for the 1st; savings accounts are not in it. '
   + 'A card payment is split: bills marked as paid with a card are steps on the line in the payment of the month after, and the rest is everyday spending, drawn in amber inside the zone. '
-  + 'A debt payment due on the 1st is taken to go out a few days early, so it is drawn two days before the month before ends. '
+  + 'A debt payment due on the 1st is taken to go out a few days early, so it is drawn two days before the end of the month before, not on its due date. '
   + 'In the month in progress a bill or income with no amount yet is drawn at the middle of its recent figures once it has three, and ringed. '
   + 'The green zone is the envelopes\' share of what a typical month leaves after bills and savings, as on the Plan tab, opening evenly through the month. '
   + 'Everyday spending has no rows of its own: it shows as how far under the line checking lands on the next 1st.'
@@ -85,9 +85,12 @@ export function countedWords(d, zone) {
     out.push(`Debt payments due on the 1st go out a few days early, so this month's ${d.early.count} (${fmt(d.early.own)}) ${d.early.count === 1 ? 'was' : 'were'} already out of the balances on the 1st and ${d.early.count === 1 ? 'is not a step' : 'are not steps'} here. Next month's ${d.early.movedCount} (${fmt(d.early.moved)}) ${d.early.movedCount === 1 ? 'steps' : 'step'} down on the ${ord(d.early.day)}${d.early.standIn ? ', drawn at this month\'s figures' : ''}.`)
   }
   if (d.cardTotal) {
-    out.push(`Card payments (${fmt(d.cardTotal)}) are not on the bills line, apart from ${fmt(d.cardTotal - d.cardEveryday)} of bills marked as paid with a card. The other ${fmt(d.cardEveryday)} is everyday spending, so it is drawn inside the zone.`)
+    const held = sumCents([d.cardTotal, -d.cardEveryday])
+    out.push(held > 0
+      ? `Card payments (${fmt(d.cardTotal)}) are not on the bills line, apart from ${fmt(held)} of bills marked as paid with a card. The other ${fmt(d.cardEveryday)} is everyday spending, so it is drawn inside the zone.`
+      : `Card payments (${fmt(d.cardTotal)}) are not on the bills line: all of it is everyday spending, so it is drawn inside the zone.`)
   }
-  if (zone?.ok) out.push(`The envelopes are ${zone.pct}% of the ${fmt(zone.left)} a typical month leaves after bills and savings, with the cards' everyday spending not counted as a bill (the typical month on the Plan tab).`)
+  if (zone?.ok) out.push(`The envelopes are ${zone.pct}% of the ${fmt(zone.left)} a typical month leaves after bills and savings, with the cards' everyday spending not counted as a bill. The Plan tab counts card payments as bills, so its envelopes total less.`)
   if (d.onCards) out.push(`${plural(d.onCards, 'bill')} on a card this month ${d.onCards === 1 ? 'is' : 'are'} in next month's card payment, not here.`)
   if (d.noFigure) out.push(`${plural(d.noFigure, 'row')} with no figure yet and too little history to draw ${d.noFigure === 1 ? 'it' : 'them'} from ${d.noFigure === 1 ? 'is' : 'are'} not in the line.`)
   return out
@@ -101,6 +104,7 @@ export function tipOf(d, g) {
     if (e.kind === 'income') notes.push(e.paid ? 'received' : 'expected')
     else if (e.kind === 'savings') notes.push(e.delta < 0 ? (e.paid ? 'moved to savings' : 'to move to savings') : (e.paid ? 'back from savings' : 'to come back from savings'))
     else if (e.delta > 0) notes.push(e.paid ? 'refund received' : 'refund expected')
+    else if (e.nextMonth && e.paid && !e.ticked) notes.push('taken as paid, not marked yet')
     else notes.push(e.paid ? 'paid' : 'to pay')
     if (e.nextMonth) notes.push(`due ${nextMon} 1, paid a few days early`)
     else if (e.due == null) notes.push('no date set')
@@ -311,7 +315,7 @@ export function CheckingCard({ d, zone }) {
         ? <p className="mt-1 text-xs text-slate-400">Green zone at month end: <span className="font-bold text-emerald-400">{fmtSigned(end - depth)} to {fmtSigned(end)}</span>. The envelopes come to {fmt(depth)} a month.</p>
         : <p className="mt-1 text-xs text-slate-400">No green zone yet: the envelopes are sized from a typical month, and there are too few complete months on record for one.</p>}
       <div className="mt-3"><StepChart d={d} zone={depth} /></div>
-      <p className="mt-1 text-center text-[11px] text-slate-400">Tap a step to see what it is.</p>
+      <p className="mt-1 text-center text-[11px] text-slate-400">Tap or hover on a step to see what it is.</p>
       <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
         <Key color={LINE} line>Checking, bills and income only</Key>
         {depth != null && <Key color="rgba(52,211,153,.45)">Green zone: everyday spending within the envelopes</Key>}

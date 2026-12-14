@@ -85,12 +85,14 @@ export function checkingMonth({ instances, templates, today, y, m }) {
   for (const i of list) {
     if (i.type === 'Balance') continue
     const t = byKey.get(i.templateKey)
-    if (i.onCard && i.type === 'Expense') { if (amt(i)) onCards++; continue }
+    if (i.onCard && i.type === 'Expense') { if (amt(i) && !i.isCredit) onCards++; continue }
     let amount = amt(i), guess = false
+    // A debt payment due on the 1st is not on this month's line at all (below), so it is never guessed.
+    const early = i.type === 'Expense' && !i.isCredit && !isTransfer(i) && i.dueDay === 1 && isDebtPayment(t)
     // Only a live bill with a rhythm is guessed: one that is switched off, or comes when the owner says
     // (a one-off, an episodic bill), has no figure to expect, so its empty row is no part of the line.
     if (rel === 0 && !amount && !i.paid && (i.type === 'Expense' || i.type === 'Income') && !i.isCredit && !isTransfer(i)
-      && t && t.active !== false && !isEpisodic(t)) {
+      && !early && t && t.active !== false && !isEpisodic(t)) {
       const usual = billHistory(i, instances)
       if (usual?.usual) { amount = Math.round(usual.usual * 100) / 100; guess = true; notes.push({ name: i.name, what: 'amount', figure: Math.abs(amount), of: usual.recent.length }) }
       else noFigure++
@@ -113,19 +115,27 @@ export function checkingMonth({ instances, templates, today, y, m }) {
     } else if (day == null) day = days
     const ev = { id: i.id, day, delta, name: i.name, kind, future, paid: !!i.paid, due }
     if (guess) ev.guess = true
-    if (kind === 'card' && delta < 0) {
-      ev.held = Math.min(-delta, Math.max(0, heldBy.get(i.templateKey) || 0))
-      ev.everyday = sumCents([-delta, -ev.held])
-    }
-    if (kind === 'bill' && delta < 0 && i.dueDay === 1 && isDebtPayment(t)) ev.early = true
+    if (kind === 'card' && delta < 0) ev.cardKey = i.templateKey
+    if (kind === 'bill' && delta < 0 && early) ev.early = true
     events.push(ev)
+  }
+  // Each card's bills are held once: its payments take them in the order they go out, and what a payment
+  // holds beyond them is everyday spending.
+  for (const ev of events.filter((e) => e.cardKey != null).sort(order)) {
+    const left = Math.max(0, heldBy.get(ev.cardKey) || 0)
+    ev.held = Math.min(-ev.delta, left)
+    ev.everyday = sumCents([-ev.delta, -ev.held])
+    heldBy.set(ev.cardKey, sumCents([left, -ev.held]))
+    delete ev.cardKey
   }
 
   // Debt payments due on the 1st: this month's out, next month's in.
   const own = events.filter((e) => e.early)
   const nextRows = instances.filter((i) => i.year === next.y && i.month === next.m && i.type === 'Expense' && !i.onCard
     && !i.isCredit && !isTransfer(i) && i.dueDay === 1 && amt(i) && isDebtPayment(byKey.get(i.templateKey)))
-  const standIn = !nextRows.length
+  // This month's figures stand in only while next month has no rows at all. Once it has them, a debt with no
+  // row there is over, and one with no figure there is not drawn.
+  const standIn = own.length > 0 && !instances.some((i) => i.year === next.y && i.month === next.m)
   const earlyDay = Math.max(1, days - EARLY_DAYS)
   const moved = (standIn ? own.map((e) => ({ id: e.id, name: e.name, size: -e.delta, paid: false }))
     : nextRows.map((i) => ({ id: i.id, name: i.name, size: Math.abs(amt(i)), paid: !!i.paid })))
@@ -133,7 +143,7 @@ export function checkingMonth({ instances, templates, today, y, m }) {
       const through = rel < 0 || (x.paid && !standIn)
       const future = !through
       const day = through ? Math.min(earlyDay, now) : earlyDay > now ? earlyDay : Math.min(now + 1, days)
-      return { id: `next:${x.id}`, day, delta: -x.size, name: x.name, kind: 'bill', future, paid: through, due: 1, nextMonth: true }
+      return { id: `next:${x.id}`, day, delta: -x.size, name: x.name, kind: 'bill', future, paid: through, ticked: x.paid, due: 1, nextMonth: true }
     })
   const kept = [...events.filter((e) => !e.early), ...moved].sort(order)
 

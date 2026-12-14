@@ -279,3 +279,45 @@ describe('the line is the Month screen\'s arithmetic (ISC-51)', () => {
     expect(drawn).toBeGreaterThan(1000)
   })
 })
+
+describe('review round 1', () => {
+  it('a debt paid off this month draws no payment for next month once next month has rows (ISC-54)', () => {
+    const rows = [...balances(Y, M), row('loan', Y, M, -900, { dueDay: 1 }), ...balances(N.y, N.m, 3700, 1000), row('pay', N.y, N.m, 3000, { dueDay: 5 })]
+    const d = read(rows)
+    expect(d.early).toMatchObject({ own: 900, count: 1, moved: 0, movedCount: 0, standIn: false })
+    expect(d.events).toEqual([])
+    expect(lineOf(d).end).toBe(5000)
+    expect(readingOf(d, 1000)).toMatchObject({ state: 'in-zone' })
+  })
+  it('next month\'s row with no figure yet is not drawn at this month\'s (ISC-54)', () => {
+    const rows = [...balances(Y, M), row('loan', Y, M, -900, { dueDay: 1 }), row('loan', N.y, N.m, 0, { dueDay: 1, paid: false }), row('pay', N.y, N.m, 3000, { dueDay: 5 })]
+    expect(read(rows).early).toMatchObject({ moved: 0, movedCount: 0, standIn: false })
+  })
+  it('two payments to one card hold its bills once between them, the earlier first (ISC-52)', () => {
+    const rows = [...balances(Y, M), row('power', P.y, P.m, -600, { dueDay: 9, onCard: { key: 'card' } }),
+      row('card', Y, M, -500, { dueDay: 20 }), row('card', Y, M, -500, { dueDay: 6 }), ...balances(N.y, N.m, 2700, 1000)]
+    const d = read(rows)
+    expect(d.events.map((e) => [e.day, e.held, e.everyday])).toEqual([[6, 500, 0], [20, 100, 400]])
+    expect(d).toMatchObject({ cardTotal: 1000, cardEveryday: 400 })
+    expect(lineOf(d).end).toBe(4400)
+    expect(readingOf(d, 500)).toMatchObject({ state: 'below' })
+  })
+  it('a debt payment due on the 1st with no figure is never guessed: it reads back as After bills (ISC-51, ISC-55)', () => {
+    const past = [1, 2, 3].map((k) => { const a = addMonths(Y, M, -k); return row('loan', a.y, a.m, -900, { dueDay: 1 }) })
+    const rows = [...past, ...balances(Y, M), row('loan', Y, M, 0, { dueDay: 1, paid: false }), row('pay', Y, M, 3000, { dueDay: 5 })]
+    const d = read(rows, during(1))
+    expect(d.early).toMatchObject({ own: 0, count: 0, moved: 0 })
+    expect(d.notes).toEqual([])
+    expect(reconcile(d)).toBe(d.afterBills)
+  })
+  it('a refund on a card is not counted as a bill on a card', () => {
+    const rows = [...balances(Y, M), row('power', Y, M, -60, { dueDay: 9, onCard: { key: 'card' } }), row('water', Y, M, 20, { dueDay: 9, onCard: { key: 'card' }, isCredit: true })]
+    expect(read(rows).onCards).toBe(1)
+  })
+  it('next month\'s debt payment in a finished month says whether its own row was ticked', () => {
+    const rows = [...balances(Y, M), row('loan', N.y, N.m, -950, { dueDay: 1, paid: false })]
+    expect(read(rows).events[0]).toMatchObject({ nextMonth: true, paid: true, ticked: false, future: false })
+    const ticked = [...balances(Y, M), row('loan', N.y, N.m, -950, { dueDay: 1 })]
+    expect(read(ticked).events[0]).toMatchObject({ ticked: true })
+  })
+})
