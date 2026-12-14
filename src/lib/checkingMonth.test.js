@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { checkingMonth, lineOf, reconcile, zoneOf, readingOf, EARLY_DAYS } from './checkingMonth'
+import { checkingMonth, lineOf, reconcile, zoneOf, readingOf, zoneFloor, EARLY_DAYS } from './checkingMonth'
 import { addMonths } from './dates'
 
 // A made-up household. Transfers are stored the owner's way: negative is money INTO savings.
@@ -255,12 +255,13 @@ describe('the line is the Month screen\'s arithmetic (ISC-51)', () => {
       for (const key of ['power', 'water']) if (maybe(0.9)) rows.push(row(key, at.y, at.m, -cents(20, 600), f()))
       if (maybe(0.3)) rows.push(row('water', at.y, at.m, cents(5, 60), { ...f(), isCredit: true }))
       if (maybe(0.8)) rows.push(row('stream', at.y, at.m, here && maybe(0.4) ? 0 : -cents(5, 40), { ...f(), ...(here ? { paid: false } : { paid: true }), ...(maybe(0.5) ? { onCard: { key: 'card' } } : {}) }))
-      if (maybe(0.8)) rows.push(row('loan', at.y, at.m, -cents(300, 2000), { ...f(), dueDay: pick([1, 1, 15]) }))
-      if (maybe(0.8)) rows.push(row('card', at.y, at.m, -cents(10, 2500), f()))
+      if (maybe(0.8)) rows.push(row('loan', at.y, at.m, maybe(0.15) ? 0 : -cents(300, 2000), { ...f(), dueDay: pick([1, 1, 15]) }))
+      for (let k = 0; k < 2; k++) if (maybe(k ? 0.3 : 0.8)) rows.push(row('card', at.y, at.m, -cents(10, 2500), f()))
       if (maybe(0.7)) rows.push(row('save', at.y, at.m, pick([-1, -1, 1]) * cents(50, 1000), f()))
     }
     return rows
   }
+  const cents100 = (xs) => xs.reduce((s, x) => s + Math.round((x || 0) * 100), 0) / 100
   it('reads back as After bills to the cent, finished or in progress, over 400 households', () => {
     let drawn = 0
     for (let seed = 1; seed <= 400; seed++) {
@@ -270,6 +271,21 @@ describe('the line is the Month screen\'s arithmetic (ISC-51)', () => {
         if (!d.ok) continue
         drawn++
         expect(reconcile(d), `seed ${seed}, day ${today.day}`).toBe(d.afterBills)
+        // What reconcile cannot see, worked out here from the rows themselves.
+        // The card's bills of last month are held once across its payments, and each payment is all accounted for.
+        const holds = Math.max(0, cents100(rows.filter((i) => i.onCard && i.year === P.y && i.month === P.m && i.amount).map((i) => (i.isCredit ? -1 : 1) * Math.abs(i.amount))))
+        const cards = d.events.filter((e) => e.kind === 'card')
+        const paidOut = cents100(cards.map((e) => -e.delta))
+        expect(cents100(cards.map((e) => e.held)), `seed ${seed}: held`).toBe(Math.min(paidOut, holds))
+        expect(cards.every((e) => cents100([e.held, e.everyday]) === -e.delta)).toBe(true)
+        expect(d.cardEveryday).toBe(cents100([paidOut, -Math.min(paidOut, holds)]))
+        // Next month's debt payments due on the 1st, at their own figures; this month's only while next month has no rows.
+        const loans = (y, m) => rows.filter((i) => i.templateKey === 'loan' && i.year === y && i.month === m && i.dueDay === 1 && i.amount)
+        const nextHasRows = rows.some((i) => i.year === N.y && i.month === N.m)
+        const ownLoans = loans(Y, M)
+        expect(d.early.own, `seed ${seed}: own`).toBe(cents100(ownLoans.map((i) => -i.amount)))
+        expect(d.early.moved, `seed ${seed}: moved`).toBe(cents100((nextHasRows ? loans(N.y, N.m) : ownLoans).map((i) => -i.amount)))
+        expect(d.events.some((e) => e.guess && e.name === 'Juniper Loan' && e.due === 1)).toBe(false)
         const { points, split } = lineOf(d)
         expect(points.every((p, k) => k === 0 || p.u >= points[k - 1].u), `seed ${seed}: the line never runs backwards`).toBe(true)
         expect(points.every((p) => p.u >= 0 && p.u <= d.days)).toBe(true)
@@ -319,5 +335,13 @@ describe('review round 1', () => {
     expect(read(rows).events[0]).toMatchObject({ nextMonth: true, paid: true, ticked: false, future: false })
     const ticked = [...balances(Y, M), row('loan', N.y, N.m, -950, { dueDay: 1 })]
     expect(read(ticked).events[0]).toMatchObject({ ticked: true })
+  })
+})
+
+describe('the zone opens evenly (ISC-56)', () => {
+  it('is nothing at the start of the 1st, half its depth at mid-month and all of it at month end', () => {
+    expect(zoneFloor({ u: 0, top: 5000 }, 1200, 30)).toBe(5000)
+    expect(zoneFloor({ u: 15, top: 5000 }, 1200, 30)).toBe(4400)
+    expect(zoneFloor({ u: 30, top: 6100 }, 1200, 30)).toBe(4900)
   })
 })

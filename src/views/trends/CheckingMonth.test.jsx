@@ -189,9 +189,31 @@ describe('a step\'s tip (ISC-58)', () => {
     expect(steps(c)[k].props['aria-expanded']).toBe(true)
     steps(c)[0].props.onClick({ nativeEvent: { pointerType: 'touch' } })
     expect(textOf(tip(c)[0])).toContain(`Mar ${groups[0].day}`)
-    steps(c)[0].props.onPointerDown()
+    steps(c)[0].props.onPointerDown({ pointerType: 'touch' })
     steps(c)[0].props.onClick({ nativeEvent: { pointerType: 'touch' } })
     expect(tip(c)).toHaveLength(0)
+  })
+  it('a mouse click on a step it is already hovering keeps the tip, whatever the click event carries', () => {
+    const c = mount(StepChart, { d, zone: 2400 })
+    steps(c)[1].props.onPointerEnter({ pointerType: 'mouse' })
+    steps(c)[1].props.onPointerDown({ pointerType: 'mouse' })
+    steps(c)[1].props.onClick({ nativeEvent: {} })        // no pointer type on the click, as some browsers send it
+    expect(tip(c)).toHaveLength(1)
+  })
+  it('pressing anywhere off a step closes the tip, and pressing a step does not', () => {
+    const heard = new Map()
+    globalThis.document = { addEventListener: (t, fn) => heard.set(t, fn), removeEventListener: (t) => heard.delete(t) }
+    try {
+      const c = mount(StepChart, { d, zone: 2400 })
+      expect(heard.has('pointerdown')).toBe(false)          // nothing to close, nothing listened for
+      steps(c)[1].props.onFocus()
+      expect(tip(c)).toHaveLength(1)
+      heard.get('pointerdown')({ target: { closest: (sel) => (sel === '[data-step]' ? {} : null) } })
+      expect(tip(c)).toHaveLength(1)
+      heard.get('pointerdown')({ target: { closest: () => null } })
+      expect(tip(c)).toHaveLength(0)
+      expect(heard.has('pointerdown')).toBe(false)          // and the listener is taken away with it
+    } finally { delete globalThis.document }
   })
   it('a mouse opens it by hovering and closes it by leaving; a finger passing over does neither', () => {
     const c = mount(StepChart, { d, zone: 2400 })
@@ -261,6 +283,11 @@ describe('small parts', () => {
     expect(said).toContain('Card payments ($700) are not on the bills line: all of it is everyday spending, so it is drawn inside the zone.')
     expect(said).not.toContain('apart from')
   })
+  it('a card payment of a cent does not repeat the line after it', () => {
+    const g = { day: 9, future: false, after: 4000, afterCard: 3999.99, events: [] }
+    expect(tipOf(march(), g).afterCard).toBe(null)
+    expect(tipOf(march(), { ...g, afterCard: 3300 }).afterCard).toBe('$3,300')
+  })
   it('a debt payment taken as out early in a finished month says its row is not marked', () => {
     const d = { ...march(), rel: -1 }
     const g = { day: 29, future: false, after: 0, afterCard: 0, events: [{ id: 'x', day: 29, delta: -925, name: 'Juniper Loan', kind: 'bill', future: false, paid: true, ticked: false, due: 1, nextMonth: true }] }
@@ -282,6 +309,8 @@ describe('on the Trends screen (ISC-50, ISC-60)', () => {
     expect(at('Checking · March 2031')).toBeGreaterThan(-1)
     expect(at('Checking · March 2031')).toBeLessThan(at('Checking · February 2031'))
     expect(at('Checking · February 2031')).toBeLessThan(at('data-testid="verdict"'))
+    // nothing on Health comes before it: the first card heading on the page is this one
+    expect(text(h.slice(h.indexOf('<h2'), h.indexOf('</h2>')))).toContain('Checking · March 2031')
   })
   it('the zone on the page is the envelopes\' share of the Plan tab\'s typical month', async () => {
     const { typicalFigures } = await import('../../lib/projections.js')

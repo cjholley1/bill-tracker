@@ -244,3 +244,6 @@ export function readingOf(d, zone) {
   const allowed = Math.round(zone * split / d.days * 100) / 100
   return { verdict: soFar <= allowed ? 'ok' : 'watch', state: soFar <= allowed ? 'on-pace' : 'ahead', soFar, allowed, day: d.today }
 }
+
+/** The green zone's lower edge under a point of the line: it opens evenly, from nothing at the start of the 1st to its full depth at month end. */
+export const zoneFloor = (p, depth, days) => p.top - depth * p.u / days

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useData, DEFAULT_ENVELOPES } from '../../lib/DataContext'
 import { useToday } from '../../lib/useToday'
 import { BASIS_KEY, typicalFigures } from '../../lib/projections'
-import { checkingMonth, lineOf, zoneOf, readingOf } from '../../lib/checkingMonth'
+import { checkingMonth, lineOf, zoneOf, readingOf, zoneFloor } from '../../lib/checkingMonth'
 import { addMonths, MONTHS_FULL } from '../../lib/dates'
 import { fmt, fmtSigned, sumCents } from '../../lib/money'
 import { axisMoney } from '../../lib/trends'
@@ -117,7 +117,7 @@ export function tipOf(d, g) {
     head: `${shortOf(d.m)} ${g.day}${g.future ? ' · still to come' : ''}`,
     rows,
     after: fmtSigned(g.after),
-    afterCard: g.after !== g.afterCard ? fmtSigned(g.afterCard) : null,
+    afterCard: fmtSigned(g.after) !== fmtSigned(g.afterCard) ? fmtSigned(g.afterCard) : null,   // the same to the dollar is said once
   }
 }
 
@@ -156,7 +156,7 @@ export function StepChart({ d, zone = null }) {
   const line = useMemo(() => lineOf(d), [d])
   const { points, groups, split, end } = line
   const depth = zone ?? 0
-  const floorAt = (p) => p.top - depth * p.u / d.days
+  const floorAt = (p) => zoneFloor(p, depth, d.days)
   const values = [...points.map((p) => p.top), ...points.map((p) => p.top - p.card), ...(zone != null ? points.map(floorAt) : []), ...(d.landed != null ? [d.landed] : [])]
   const least = Math.min(...values), most = Math.max(...values)
   const step = axisStep(Math.max(most - least, 500))
@@ -248,11 +248,11 @@ export function StepChart({ d, zone = null }) {
             <rect key={`${x.day}:${x.future}`} data-step={k} x={left} y={T} width={Math.max(1, right - left)} height={H - T - B} fill="transparent"
               tabIndex={0} role="button" aria-expanded={open === k} style={{ cursor: 'pointer', outline: 'none' }}
               aria-label={`${shortOf(d.m)} ${x.day}${x.future ? ', still to come' : ''}: ${x.events.map((e) => `${e.name} ${signed(e.delta)}`).join(', ')}`}
-              onPointerDown={() => { wasOpen.current = open === k }}
+              onPointerDown={(e) => { wasOpen.current = open === k && e?.pointerType !== 'mouse' }}
               onPointerEnter={(e) => { if (e.pointerType === 'mouse') show() }}
               onPointerLeave={(e) => { if (e.pointerType === 'mouse') setOpen(null) }}
               onFocus={show} onBlur={() => setOpen((cur) => (cur === k ? null : cur))}
-              onClick={(e) => { if (wasOpen.current && e.nativeEvent?.pointerType !== 'mouse') setOpen(null); else show(); wasOpen.current = false }}
+              onClick={() => { if (wasOpen.current) setOpen(null); else show(); wasOpen.current = false }}
               onKeyDown={(e) => { if (e.key === 'Escape') setOpen(null) }} />
           )
         })}
