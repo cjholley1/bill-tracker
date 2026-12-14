@@ -13,6 +13,7 @@ const templates = [
   { key: 'stream', name: 'Film Club', type: 'Expense', category: 'Subscription' },
   { key: 'loan', name: 'Juniper Loan', type: 'Expense', category: 'Bill', debtPayment: true },
   { key: 'card', name: 'Harbor Card', type: 'Expense', category: 'Credit Card' },
+  { key: 'store', name: 'Quay Card', type: 'Expense', category: 'Credit Card', debtPayment: true },   // a card being paid down
   { key: 'save', name: 'To savings', type: 'Transfer', category: 'Transfer' },
   { key: 'bonus', name: 'Windfalls', type: 'Income', category: 'Income', frequency: 'manual' },
   { key: 'repairs', name: 'Repairs', type: 'Expense', category: 'Bill', episodic: true },
@@ -119,7 +120,7 @@ describe('debt payments due on the 1st (ISC-54)', () => {
   const own = row('loan', Y, M, -900, { dueDay: 1 })
   it('leaves this month\'s out and draws next month\'s before the month ends', () => {
     const d = read([...balances(Y, M), own, row('loan', N.y, N.m, -950, { dueDay: 1, paid: false })])
-    expect(d.early).toEqual({ own: 900, count: 1, moved: 950, movedCount: 1, day: 31 - EARLY_DAYS, standIn: false })
+    expect(d.early).toEqual({ own: 900, count: 1, moved: 950, movedCount: 1, day: 31 - EARLY_DAYS, standIn: false, blank: 0 })
     expect(d.events).toHaveLength(1)
     expect(d.events[0]).toMatchObject({ day: 29, delta: -950, name: 'Juniper Loan', nextMonth: true, due: 1, future: false })
     expect(lineOf(d).end).toBe(4050)
@@ -258,6 +259,7 @@ describe('the line is the Month screen\'s arithmetic (ISC-51)', () => {
       if (maybe(0.8)) rows.push(row('loan', at.y, at.m, maybe(0.15) ? 0 : -cents(300, 2000), { ...f(), dueDay: pick([1, 1, 15]) }))
       for (let k = 0; k < 2; k++) if (maybe(k ? 0.3 : 0.8)) rows.push(row('card', at.y, at.m, -cents(10, 2500), f()))
       if (maybe(0.7)) rows.push(row('save', at.y, at.m, pick([-1, -1, 1]) * cents(50, 1000), f()))
+      if (maybe(0.4)) rows.push(row('store', at.y, at.m, -cents(50, 900), { ...f(), dueDay: pick([1, 1, 12]) }))
     }
     return rows
   }
@@ -275,10 +277,13 @@ describe('the line is the Month screen\'s arithmetic (ISC-51)', () => {
         // The card's bills of last month are held once across its payments, and each payment is all accounted for.
         const holds = Math.max(0, cents100(rows.filter((i) => i.onCard && i.year === P.y && i.month === P.m && i.amount).map((i) => (i.isCredit ? -1 : 1) * Math.abs(i.amount))))
         const cards = d.events.filter((e) => e.kind === 'card')
-        const paidOut = cents100(cards.map((e) => -e.delta))
-        expect(cents100(cards.map((e) => e.held)), `seed ${seed}: held`).toBe(Math.min(paidOut, holds))
+        const harbor = cents100(cards.filter((e) => e.name === 'Harbor Card').map((e) => -e.delta)), paidOut = cents100(cards.map((e) => -e.delta))
+        expect(cents100(cards.map((e) => e.held)), `seed ${seed}: held`).toBe(Math.min(harbor, holds))
         expect(cards.every((e) => cents100([e.held, e.everyday]) === -e.delta)).toBe(true)
-        expect(d.cardEveryday).toBe(cents100([paidOut, -Math.min(paidOut, holds)]))
+        expect(d.cardEveryday).toBe(cents100([paidOut, -Math.min(harbor, holds)]))
+        // every card payment of this month with a figure is one card step, a card being paid down included, and none is moved
+        expect(d.cardTotal, `seed ${seed}: card total`).toBe(cents100(rows.filter((i) => (i.templateKey === 'card' || i.templateKey === 'store') && i.year === Y && i.month === M && i.amount).map((i) => -i.amount)))
+        expect(d.events.some((e) => e.nextMonth && e.name === 'Quay Card')).toBe(false)
         // Next month's debt payments due on the 1st, at their own figures; this month's only while next month has no rows.
         const loans = (y, m) => rows.filter((i) => i.templateKey === 'loan' && i.year === y && i.month === m && i.dueDay === 1 && i.amount)
         const nextHasRows = rows.some((i) => i.year === N.y && i.month === N.m)
@@ -343,5 +348,20 @@ describe('the zone opens evenly (ISC-56)', () => {
     expect(zoneFloor({ u: 0, top: 5000 }, 1200, 30)).toBe(5000)
     expect(zoneFloor({ u: 15, top: 5000 }, 1200, 30)).toBe(4400)
     expect(zoneFloor({ u: 30, top: 6100 }, 1200, 30)).toBe(4900)
+  })
+})
+
+describe('review round 2', () => {
+  it('a card being paid down and due on the 1st is a card payment once, in its own month (ISC-52, ISC-54)', () => {
+    const rows = [...balances(Y, M), row('store', Y, M, -400, { dueDay: 1 }), ...balances(N.y, N.m, 3600, 1000), row('store', N.y, N.m, -400, { dueDay: 1 })]
+    const d = read(rows)
+    expect(d.events.map((e) => [e.day, e.delta, e.kind, e.everyday])).toEqual([[1, -400, 'card', 400]])
+    expect(d.early).toMatchObject({ own: 0, count: 0, moved: 0, movedCount: 0 })
+    expect(lineOf(d).end).toBe(5000)
+  })
+  it('next month\'s debt payment with no figure yet is counted, so the card can say it is not drawn', () => {
+    const rows = [...balances(Y, M), row('loan', Y, M, -900, { dueDay: 1 }), row('loan', N.y, N.m, 0, { dueDay: 1, paid: false })]
+    expect(read(rows).early).toMatchObject({ moved: 0, movedCount: 0, blank: 1 })
+    expect(read([...balances(Y, M), row('loan', N.y, N.m, -950, { dueDay: 1 })]).early.blank).toBe(0)
   })
 })

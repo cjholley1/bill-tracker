@@ -52,7 +52,7 @@ const neg = (xs) => xs.map((x) => -x)
  *                  everyday  the rest of a card payment
  *                  nextMonth a debt payment due on the 1st of next month
  *   early        { own, count, moved, movedCount, day, standIn }: this month's debt payments due
- *                on the 1st left out, next month's drawn on `day`; standIn when next month has no
+ *                on the 1st left out, next month's drawn on `day` (blank: those with no figure yet, not drawn); standIn when next month has no
  *                rows yet and this month's figures are used
  *   toSavings    what goes into savings this month
  *   cardTotal    this month's card payments; cardEveryday the part that is everyday spending
@@ -62,6 +62,10 @@ const neg = (xs) => xs.map((x) => -x)
  *   landed       what checking held on the 1st of the next month, when every balance there is recorded
  *   afterBills   the Month screen's figure for this month, for reconcile
  */
+// The rows the early rule is about: a debt payment due on the 1st. A card being paid down is not one of them:
+// its payment is a card payment, split and drawn in its own month like any other card's.
+const isEarly = (i, t) => i.type === 'Expense' && !i.isCredit && !isTransfer(i) && i.dueDay === 1 && isDebtPayment(t) && !isCard(t)
+
 export function checkingMonth({ instances, templates, today, y, m }) {
   const rel = cmpMonth(y, m, today.y, today.m)
   const byKey = new Map((templates || []).map((t) => [t.key, t]))
@@ -88,7 +92,7 @@ export function checkingMonth({ instances, templates, today, y, m }) {
     if (i.onCard && i.type === 'Expense') { if (amt(i) && !i.isCredit) onCards++; continue }
     let amount = amt(i), guess = false
     // A debt payment due on the 1st is not on this month's line at all (below), so it is never guessed.
-    const early = i.type === 'Expense' && !i.isCredit && !isTransfer(i) && i.dueDay === 1 && isDebtPayment(t)
+    const early = isEarly(i, t)
     // Only a live bill with a rhythm is guessed: one that is switched off, or comes when the owner says
     // (a one-off, an episodic bill), has no figure to expect, so its empty row is no part of the line.
     if (rel === 0 && !amount && !i.paid && (i.type === 'Expense' || i.type === 'Income') && !i.isCredit && !isTransfer(i)
@@ -131,8 +135,8 @@ export function checkingMonth({ instances, templates, today, y, m }) {
 
   // Debt payments due on the 1st: this month's out, next month's in.
   const own = events.filter((e) => e.early)
-  const nextRows = instances.filter((i) => i.year === next.y && i.month === next.m && i.type === 'Expense' && !i.onCard
-    && !i.isCredit && !isTransfer(i) && i.dueDay === 1 && amt(i) && isDebtPayment(byKey.get(i.templateKey)))
+  const nextEarly = instances.filter((i) => i.year === next.y && i.month === next.m && !i.onCard && isEarly(i, byKey.get(i.templateKey)))
+  const nextRows = nextEarly.filter((i) => amt(i))
   // This month's figures stand in only while next month has no rows at all. Once it has them, a debt with no
   // row there is over, and one with no figure there is not drawn.
   const standIn = own.length > 0 && !instances.some((i) => i.year === next.y && i.month === next.m)
@@ -154,7 +158,7 @@ export function checkingMonth({ instances, templates, today, y, m }) {
     ok: true, y, m, days, rel, today: now,
     start: ab.start, accounts: list.filter((i) => i.type === 'Balance' && kindOf(i) !== 'savings').length, carried: ab.carried,
     events: kept,
-    early: { own: sumCents(own.map((e) => -e.delta)), count: own.length, moved: sumCents(moved.map((e) => -e.delta)), movedCount: moved.length, day: earlyDay, standIn },
+    early: { own: sumCents(own.map((e) => -e.delta)), count: own.length, moved: sumCents(moved.map((e) => -e.delta)), movedCount: moved.length, day: earlyDay, standIn, blank: nextEarly.length - nextRows.length },
     toSavings: sumCents(kept.filter((e) => e.kind === 'savings' && e.delta < 0).map((e) => -e.delta)),
     cardTotal: sumCents(kept.filter((e) => e.kind === 'card' && e.delta < 0).map((e) => -e.delta)),
     cardEveryday: sumCents(kept.map((e) => e.everyday || 0)),

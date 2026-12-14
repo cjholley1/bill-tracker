@@ -84,13 +84,14 @@ export function countedWords(d, zone) {
   if (d.early.count || d.early.movedCount) {
     out.push(`Debt payments due on the 1st go out a few days early, so this month's ${d.early.count} (${fmt(d.early.own)}) ${d.early.count === 1 ? 'was' : 'were'} already out of the balances on the 1st and ${d.early.count === 1 ? 'is not a step' : 'are not steps'} here. Next month's ${d.early.movedCount} (${fmt(d.early.moved)}) ${d.early.movedCount === 1 ? 'steps' : 'step'} down on the ${ord(d.early.day)}${d.early.standIn ? ', drawn at this month\'s figures' : ''}.`)
   }
+  if (d.early.blank) out.push(`${plural(d.early.blank, 'debt payment')} due on the 1st of next month ${d.early.blank === 1 ? 'has' : 'have'} no figure yet, so ${d.early.blank === 1 ? 'it is' : 'they are'} not drawn.`)
   if (d.cardTotal) {
     const held = sumCents([d.cardTotal, -d.cardEveryday])
     out.push(held > 0
       ? `Card payments (${fmt(d.cardTotal)}) are not on the bills line, apart from ${fmt(held)} of bills marked as paid with a card. The other ${fmt(d.cardEveryday)} is everyday spending, so it is drawn inside the zone.`
       : `Card payments (${fmt(d.cardTotal)}) are not on the bills line: all of it is everyday spending, so it is drawn inside the zone.`)
   }
-  if (zone?.ok) out.push(`The envelopes are ${zone.pct}% of the ${fmt(zone.left)} a typical month leaves after bills and savings, with the cards' everyday spending not counted as a bill. The Plan tab counts card payments as bills, so its envelopes total less.`)
+  if (zone?.ok) out.push(`The envelopes are ${zone.pct}% of the ${fmt(zone.left)} a typical month leaves after bills and savings${zone.cardEveryday > 0 ? ', with the cards\' everyday spending not counted as a bill. The Plan tab counts card payments as bills, so its envelopes total less.' : '.'}`)
   if (d.onCards) out.push(`${plural(d.onCards, 'bill')} on a card this month ${d.onCards === 1 ? 'is' : 'are'} in next month's card payment, not here.`)
   if (d.noFigure) out.push(`${plural(d.noFigure, 'row')} with no figure yet and too little history to draw ${d.noFigure === 1 ? 'it' : 'them'} from ${d.noFigure === 1 ? 'is' : 'are'} not in the line.`)
   return out

@@ -283,6 +283,16 @@ describe('small parts', () => {
     expect(said).toContain('Card payments ($700) are not on the bills line: all of it is everyday spending, so it is drawn inside the zone.')
     expect(said).not.toContain('apart from')
   })
+  it('says a next-month debt payment with no figure is not drawn, and compares with the Plan tab only when they differ', () => {
+    const d = march()
+    const said = (dd, zone) => countedWords(dd, zone).join(' ')
+    expect(said({ ...d, early: { ...d.early, blank: 1 } }, { ok: false })).toContain('1 debt payment due on the 1st of next month has no figure yet, so it is not drawn.')
+    expect(said(d, { ok: false })).not.toContain('has no figure yet, so')
+    const zone = { ok: true, zone: 800, left: 1000, pct: 80, cardEveryday: 0 }
+    expect(said(d, zone)).toContain('The envelopes are 80% of the $1,000 a typical month leaves after bills and savings.')
+    expect(said(d, zone)).not.toContain('Plan tab counts')
+    expect(said(d, { ...zone, cardEveryday: 300 })).toContain('with the cards\' everyday spending not counted as a bill. The Plan tab counts card payments as bills, so its envelopes total less.')
+  })
   it('a card payment of a cent does not repeat the line after it', () => {
     const g = { day: 9, future: false, after: 4000, afterCard: 3999.99, events: [] }
     expect(tipOf(march(), g).afterCard).toBe(null)
